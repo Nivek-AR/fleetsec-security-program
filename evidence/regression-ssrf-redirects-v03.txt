@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_ssrf_redirects.py --json-output local/results/regression-ssrf.json
-# date_utc: 2026-12-24T21:34:21Z
-# commit: f143337
+# date_utc: 2026-12-24T22:40:13Z
+# commit: a49747f
 # exit_code: 0
 
 Caso                                                          Resultado Detalle
@@ -11,6 +11,8 @@ redirect to loopback hostname rejected                        PASS      HTTP 400
 redirect to private IP 10.0.0.5 rejected                      PASS      HTTP 400 body={"error":"url_not_allowed"}
 redirect to private IP 192.168.1.10 rejected                  PASS      HTTP 400 body={"error":"url_not_allowed"}
 redirect to link-local 169.254.169.254 rejected               PASS      HTTP 400 body={"error":"url_not_allowed"}
+redirect to IPv6 metadata fd00:ec2::254 rejected              PASS      HTTP 400 body={"error":"url_not_allowed"}
+redirect to IPv4-mapped metadata ::ffff:169.254.169.254 rejectedPASS      HTTP 400 body={"error":"url_not_allowed"}
 redirect to fleetpay internal rejected                        PASS      HTTP 400 body={"error":"url_not_allowed"}
 redirect to external not allowed rejected                     PASS      HTTP 400 body={"error":"url_not_allowed"}
 redirect to external allowlisted-lookalike rejected           PASS      HTTP 400 body={"error":"url_not_allowed"}
@@ -23,10 +25,19 @@ direct target rejected: http://localhost:8080/status          PASS      HTTP 400
 direct target rejected: http://127.0.0.1:8080/status          PASS      HTTP 400
 direct target rejected: http://[::1]:8080/status              PASS      HTTP 400
 direct target rejected: http://10.0.0.5/status                PASS      HTTP 400
+direct target rejected: http://[fd00:ec2::254]/latest/meta-data/PASS      HTTP 400
+direct target rejected: http://[::ffff:169.254.169.254]/latest/meta-dataPASS      HTTP 400
+direct target rejected: http://[::ffff:127.0.0.1]/x           PASS      HTTP 400
+direct target rejected: http://[::ffff:10.0.0.1]/x            PASS      HTTP 400
+direct target rejected: http://100.64.0.1/x                   PASS      HTTP 400
+direct target rejected: http://224.0.0.1/x                    PASS      HTTP 400
+direct target rejected: http://[fc00::1]/x                    PASS      HTTP 400
+direct target rejected: http://[fe80::1]/x                    PASS      HTTP 400
+direct target rejected: http://0.0.0.0/x                      PASS      HTTP 400
 direct target rejected: http://fleetpay-sim:8081/internal/configPASS      HTTP 400
 direct target rejected: http://metadata-sim:8082/latest/meta-data/iam/sePASS      HTTP 400
 allowed redirect (diag-sim -> /status) is followed            PASS      HTTP 200 body={"status":"ok","node":"diag-sim-1"}
 allowed host direct request still works                       PASS      HTTP 200
 upstream failure returns generic 502 without internals        PASS      HTTP 502 body={"error":"fetch_failed"}
 
-V-03 redirect regression PASS: 23 of 23
+V-03 redirect regression PASS: 34 of 34

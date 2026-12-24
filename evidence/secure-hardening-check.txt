@@ -1,6 +1,6 @@
 # command: python poc/tests/secure_hardening_check.py --json-output local/results/hardening.json
-# date_utc: 2026-12-24T21:34:26Z
-# commit: f143337
+# date_utc: 2026-12-24T22:40:18Z
+# commit: a49747f
 # exit_code: 0
 
 Caso                                                                  Resultado Detalle
@@ -15,6 +15,8 @@ CORS uses an allowlist, never a wildcard                              PASS      
 error handling is generic: no developer exception page, no exception text in HTTP responsesPASS      UseExceptionHandler present; leaky_lines=none
 JSON deserialization is bounded and typed (System.Text.Json, no binary formatters)PASS      no binary/legacy formatters
 passwords are never logged by Secure                                  PASS      no log statement includes a password
+client IP uses standard forwarded-headers middleware with explicit proxies and bounded limitPASS      UseForwardedHeaders + explicit proxies/networks + ForwardLimit (no manual XFF parsing)
+global volume is detection-only (never blocks) and account keys use separate HMACPASS      GlobalAttemptMonitor detect-only + HMACSHA256 account key from AUTH_ACCOUNT_HMAC_KEY
 Secure builds log messages without personal data fields               PASS      driver.access logs driver_id only
 wrong-typed JSON is rejected with a generic 400                       PASS      HTTP 400 body={"error":"invalid_request"}
 malformed JSON is rejected with a generic 400                         PASS      HTTP 400 body={"error":"invalid_request"}
@@ -25,4 +27,4 @@ TRACE method is not served                                            PASS      
 no Server header and security headers present                         PASS      headers ok
 CORS does not reflect an unknown origin                               PASS      ACAO=None
 
-Secure hardening check PASS: 19 of 19
+Secure hardening check PASS: 21 of 21

@@ -1,16 +1,18 @@
 # command: python poc/tests/secure_startup.py --json-output local/results/startup.json
-# date_utc: 2026-12-24T21:34:27Z
-# commit: f143337
+# date_utc: 2026-12-24T22:40:19Z
+# commit: a49747f
 # exit_code: 0
 
 Caso                                                          Resultado Detalle
 ----------------------------------------------------------------------------------------------------------------------------------
-refuses to start: missing key                                 PASS      FATAL: JWT signing key not supplied: set JWT_SIGNING_KEY or JWT_SIGNING_KEY_FILE. Secure refuses to start without it.
-refuses to start: empty key                                   PASS      FATAL: JWT signing key not supplied: set JWT_SIGNING_KEY or JWT_SIGNING_KEY_FILE. Secure refuses to start without it.
+refuses to start: missing key                                 PASS      FATAL: JWT signing key not supplied: set JWT_SIGNING_KEY, JWT_SIGNING_KEY_FILE or JWT_SIGNING_KEY_URL. Secure refuses to start without it.
+refuses to start: empty key                                   PASS      FATAL: JWT signing key not supplied: set JWT_SIGNING_KEY, JWT_SIGNING_KEY_FILE or JWT_SIGNING_KEY_URL. Secure refuses to start without it.
 refuses to start: short 12-char key                           PASS      FATAL: JWT signing key provides 72 bits of key material (9 bytes); at least 256 bits (32 bytes, measured in bytes) are required.
 refuses to start: 32-char base64 of 24 bytes                  PASS      FATAL: JWT signing key provides 192 bits of key material (24 bytes); at least 256 bits (32 bytes, measured in bytes) are required.
 refuses to start: known development key                       PASS      FATAL: JWT signing key is a known or development key; Secure refuses to start.
 refuses to start: low entropy key                             PASS      FATAL: JWT signing key has too little entropy (1 distinct byte values); Secure refuses to start.
+refuses to start: missing account HMAC key                    PASS      FATAL: AUTH_ACCOUNT_HMAC_KEY not supplied: set AUTH_ACCOUNT_HMAC_KEY, AUTH_ACCOUNT_HMAC_KEY_FILE or AUTH_ACCOUNT_HMAC_KEY_URL. Secure refuses to start without i
+refuses to start: account HMAC key equal to JWT signing key   PASS      FATAL: AUTH_ACCOUNT_HMAC_KEY must be a separate key, never the JWT signing key.
 starts with a valid 32-byte key and validates a legitimate JWTPASS      health=True login=200 me=200 me_user=conductor.demo alg_none=401
 
-Secure startup tests PASS: 7 of 7
+Secure startup tests PASS: 9 of 9

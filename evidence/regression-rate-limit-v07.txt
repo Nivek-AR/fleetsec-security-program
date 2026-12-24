@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_rate_limit.py --json-output local/results/regression-rate-limit.json
-# date_utc: 2026-12-24T21:34:50Z
-# commit: f143337
+# date_utc: 2026-12-24T22:40:45Z
+# commit: a49747f
 # exit_code: 0
 
 Caso                                                                  Resultado Detalle
@@ -14,9 +14,17 @@ valid and unknown users get identical 401 bodies                      PASS      
 valid and unknown users get identical 429 bodies when throttled       PASS      existing={'error': 'too_many_attempts', 'retry_after_seconds': 5} ghost={'error': 'too_many_attempts', 'retry_after_seconds': 5}
 credential stuffing across many accounts from one IP is blocked (per-IP layer)PASS      statuses=[401, 401, 401, 401, 401, 401] then 429 retry_after=5
 a different IP would be unaffected (single client here, so the layer is per IP key)PASS      body={'error': 'too_many_attempts', 'retry_after_seconds': 5}
-global volume layer caps the total attempts                           PASS      statuses=[401, 401, 401, 401, 401] then 429 retry_after=5
+exceeding the global threshold never rejects attempts (detection only)PASS      statuses=[401, 401, 401, 401, 401] then 401
+another legitimate user still logs in after the global threshold is exceededPASS      HTTP 200 role=supervisor
+global threshold emits a detect_only alert/metric log line            PASS      log line present
 blocks grow progressively and never exceed the configured maximum     PASS      first=401 block1=2s block2=2s after_expiry=401 next_block=3s
-two replicas share the rate-limit state through DynamoDB Local        PASS      replica1=401,401 replica2=429 retry_after=10
+two replicas share the IP+account rate-limit state through DynamoDB LocalPASS      replica1=401,401 replica2=429 retry_after=10
 a different account is still served by the second replica             PASS      HTTP 200
+many IPs against the same account hit the per-account layer           PASS      statuses=[401, 401, 401] then 429 retry_after=5
+another account still works while the attacked account is blocked     PASS      HTTP 200
+account HMAC keys never put the plain username in logs                PASS      username absent from logs
+the legitimate user recovers after the temporary account block expiresPASS      HTTP 200
+two replicas share the per-account layer through DynamoDB Local       PASS      replica1=401,401 replica2=429 retry_after=5
+another account is still served by the second replica while one is blockedPASS      HTTP 200
 
-V-07 rate-limit regression PASS: 13 of 13
+V-07 rate-limit regression PASS: 21 of 21

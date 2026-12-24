@@ -1,18 +1,30 @@
 # command: python poc/tests/lab_setup_check.py --json-output local/results/lab-setup.json
-# date_utc: 2026-12-24T21:37:20Z
-# commit: f143337
+# date_utc: 2026-12-24T22:44:35Z
+# commit: a49747f
 # exit_code: 0
 
 Caso                                                                          Resultado Detalle
 --------------------------------------------------------------------------------------------------------------------------------------------
 docker compose config works with no exported variables                        PASS      exit=0 
-compose.yaml needs no exported secret and carries no JWT key default          PASS      required_var=False jwt_default=False
+compose.yaml needs no exported secret and has no top-level volumes            PASS      required_var=False volumes=none
+compose passes no secret values in environment variables (only non-secret _URL sources)PASS      secret_env=none
+compose mounts no volumes (secrets are not stored on disk)                    PASS      services_with_volumes=none
 compose.yaml contains no synthetic credential literal                         PASS      no fpk_live_ literal
-no .env file is stored in the repository                                      PASS      found=none
-synthetic credential appears only in the V-10 vulnerable source, the allowlist and the docsPASS      files=['.gitleaks.toml', 'docs/secrets-policy.md', 'src/FleetSec.Api.Vulnerable/FleetPay.cs']
-ephemeral JWT key exists in the Docker volume                                 PASS      sha256[:16]=479d32c1aed3b227
-FleetPay synthetic key exists in the Docker volume                            PASS      sha256[:16]=0a1be66877e5e2e4
-the JWT key is regenerated on each up (ephemeral, never persisted in the repo)PASS      first=479d32c1aed3b227 second=e097ad493858c1a2
-compose up -d succeeds with the regenerated secrets                           PASS      exit=0
+fleetsec lab containers are running                                           PASS      containers=5
+no running container carries lab secrets in Docker configuration (Config.Env) PASS      env_leaks=none
+no running container mounts a secret file or volume                           PASS      mounts=none
+no running container writes secret files in its writable layer                PASS      file_leaks=none
+broker generates secrets in memory and logs only fingerprints (never values)  PASS      fingerprints=present values_leaked=False
+documented shutdown `docker compose down` succeeds                            PASS      exit=0
+after shutdown: no fleetsec containers remain                                 PASS      containers=none
+after shutdown: no lab-secrets or fleetsec volumes remain                     PASS      volumes=none
+after shutdown: fleetsec lab network is gone                                  PASS      network_present=False
+after shutdown: repository has no .env or secret-named files                  PASS      env_files=none secret_files=none
+a fresh up regenerates new random JWT and account HMAC keys in memory         PASS      first_jwt=4E3AC0C720082E8D second_jwt=5AEA1DF8E8C63464 first_hmac=354C228BAF4266A8 second_hmac=780B1CD26489684E
+second documented shutdown succeeds                                           PASS      exit=0
+after final shutdown: no fleetsec containers remain                           PASS      containers=none
+after final shutdown: no lab-secrets or fleetsec volumes remain               PASS      volumes=none
+after final shutdown: fleetsec lab network is gone                            PASS      network_present=False
+after final shutdown: repository has no .env or secret-named files            PASS      env_files=none secret_files=none
 
-Lab setup check PASS: 9 of 9
+Lab setup check PASS: 21 of 21
