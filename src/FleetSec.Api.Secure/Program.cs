@@ -544,7 +544,7 @@ app.MapGet("/api/v1/fleet/payments", async (HttpContext ctx) =>
 
     try
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var http = OutboundHttp.CreateClient();
         using var request = new HttpRequestMessage(HttpMethod.Get, FleetPay.BaseUrl + "/v1/payouts/summary");
         request.Headers.Add("X-Api-Key", apiKey);
         using var response = await http.SendAsync(request);

@@ -20,11 +20,7 @@ public static class DiagnosticsClient
 {
     private const int MaxRedirects = 2;
 
-    public static HttpClient CreateClient() =>
-        new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }, disposeHandler: true)
-        {
-            Timeout = TimeSpan.FromSeconds(5),
-        };
+    public static HttpClient CreateClient() => OutboundHttp.CreateClient();
 
     public static bool IsAllowedTarget(string? raw, IReadOnlySet<string> allowedHosts, out Uri? uri)
     {
