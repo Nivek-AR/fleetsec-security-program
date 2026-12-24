@@ -115,6 +115,14 @@ var reportsDir = Path.Combine(AppContext.BaseDirectory, "reports");
 var platePattern = new Regex(@"^[A-Z0-9-]{3,10}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 var reportFilePattern = new Regex(@"^[a-z0-9][a-z0-9-]*\.csv$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+// Unhandled errors return a generic JSON body: no stack traces, file paths or exception text.
+app.UseExceptionHandler(errorApp => errorApp.Run(async errorContext =>
+{
+    errorContext.Response.StatusCode = StatusCodes.Status500InternalServerError;
+    errorContext.Response.ContentType = "application/json";
+    await errorContext.Response.WriteAsJsonAsync(new { error = "internal_error" });
+}));
+
 // V-12 remediation: security headers on every response; Kestrel Server header disabled above.
 app.Use(async (ctx, next) =>
 {
@@ -346,23 +354,15 @@ app.MapGet("/api/v1/diagnostics/fetch", async (HttpContext ctx, string? url) =>
         return Results.Json(new { error = "unauthenticated" }, statusCode: StatusCodes.Status401Unauthorized);
     }
 
-    // V-03 remediation: absolute http/https URL with host allowlist; no IP literals/localhost.
-    if (!IsAllowedDiagnosticsUrl(url))
+    // V-03 remediation: allowlisted absolute http/https URL, no IP literals/localhost, and no
+    // automatic redirect following: every redirect hop is re-validated with the same allowlist.
+    var result = await DiagnosticsClient.FetchAsync(url!, allowedDiagHosts, cancellationToken: ctx.RequestAborted);
+    return result.Outcome switch
     {
-        return Results.Json(new { error = "url_not_allowed" }, statusCode: StatusCodes.Status400BadRequest);
-    }
-
-    try
-    {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        using var response = await http.GetAsync(url);
-        var body = await response.Content.ReadAsStringAsync();
-        return Results.Json(new { url, status = (int)response.StatusCode, body });
-    }
-    catch (Exception ex)
-    {
-        return Results.Json(new { error = "fetch_failed", message = ex.Message }, statusCode: StatusCodes.Status502BadGateway);
-    }
+        FetchOutcome.UrlNotAllowed => Results.Json(new { error = "url_not_allowed" }, statusCode: StatusCodes.Status400BadRequest),
+        FetchOutcome.Ok => Results.Json(new { url = result.Url, status = result.Status, body = result.Body }),
+        _ => Results.Json(new { error = "fetch_failed" }, statusCode: StatusCodes.Status502BadGateway),
+    };
 }).RequireAuthorization();
 
 app.MapPost("/api/v1/telemetry/import", async (HttpContext ctx) =>
@@ -553,9 +553,9 @@ app.MapGet("/api/v1/fleet/payments", async (HttpContext ctx) =>
         var body = await response.Content.ReadAsStringAsync();
         return Results.Json(new { upstream_status = (int)response.StatusCode, upstream = JsonDocument.Parse(body).RootElement.Clone() });
     }
-    catch (Exception ex)
+    catch (Exception)
     {
-        return Results.Json(new { error = "fleetpay_unavailable", message = ex.Message }, statusCode: StatusCodes.Status502BadGateway);
+        return Results.Json(new { error = "fleetpay_unavailable" }, statusCode: StatusCodes.Status502BadGateway);
     }
 }).RequireAuthorization();
 
@@ -591,51 +591,6 @@ async Task<T?> ReadJson<T>(HttpContext ctx)
     {
         return default;
     }
-}
-
-bool IsAllowedDiagnosticsUrl(string? raw)
-{
-    if (string.IsNullOrWhiteSpace(raw))
-    {
-        return false;
-    }
-
-    if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri))
-    {
-        return false;
-    }
-
-    if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-        !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-    {
-        return false;
-    }
-
-    var host = uri.Host;
-    if (string.IsNullOrWhiteSpace(host))
-    {
-        return false;
-    }
-
-    var normalizedHost = host.TrimEnd('.');
-    if (string.Equals(normalizedHost, "localhost", StringComparison.OrdinalIgnoreCase) ||
-        normalizedHost.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
-    {
-        return false;
-    }
-
-    if (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6)
-    {
-        return false;
-    }
-
-    var hostForIp = host.Trim('[', ']');
-    if (IPAddress.TryParse(hostForIp, out _))
-    {
-        return false;
-    }
-
-    return allowedDiagHosts.Contains(normalizedHost);
 }
 
 static void LogDriverAccess(ILogger logger, DriverRecord driver)

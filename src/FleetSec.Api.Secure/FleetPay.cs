@@ -7,5 +7,5 @@ internal static class FleetPay
         Environment.GetEnvironmentVariable("FLEETPAY_API_KEY");
 
     public static string BaseUrl =>
-        Environment.GetEnvironmentVariable("FLEETPAY_URL") ?? "http://fleetpay-sim:8080";
+        Environment.GetEnvironmentVariable("FLEETPAY_URL") ?? "http://fleetpay-sim:8081";
 }

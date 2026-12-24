@@ -28,6 +28,13 @@ app.Run(async ctx =>
             await ctx.Response.WriteAsJsonAsync(new { status = "ok", node = "diag-sim-1" });
             return;
 
+        case 8080 when HttpMethods.IsGet(ctx.Request.Method) && path == "/redirect":
+            // Redirector on an allowlisted host: used to prove that Secure validates every hop.
+            var target = ctx.Request.Query["to"].ToString();
+            ctx.Response.StatusCode = StatusCodes.Status302Found;
+            ctx.Response.Headers.Location = target;
+            return;
+
         case 8081 when HttpMethods.IsGet(ctx.Request.Method) && path == "/v1/payouts/summary":
             var provided = ctx.Request.Headers["X-Api-Key"].ToString();
             if (fleetPayApiKey.Length == 0 || provided != fleetPayApiKey)
