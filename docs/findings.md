@@ -174,9 +174,11 @@ Supuestos de puntuación (detallados en `poc/vectors.json`):
 - **Doble prueba:** ataque → sin literal recuperable del código de Secure; flujo legítimo →
   `GET /api/v1/fleet/payments` responde `200` con la key del entorno (`resumen de pagos vía FleetPay
   con la key del entorno`).
-- **Escáneres:** Gitleaks detecta el valor sin configuración (`generic-api-key`, entropía 4.12) y la
-  única excepción (`.gitleaks.toml`) está anclada al valor exacto con razón, fecha y responsable. La
-  protección de push de GitHub sigue activa y el valor sintético no es un patrón de credencial real.
+- **Escáneres:** Gitleaks detecta el valor sin configuración (`generic-api-key`, entropía 4.12, exit 1)
+  y la única excepción (`.gitleaks.toml`) está anclada al valor exacto con razón, fecha y responsable
+  (con la excepción, exit 0; un valor distinto sigue detectándose, exit 1). La protección de push de
+  GitHub está **enabled** en el repo (`secret_scanning_push_protection`) y el push de la rama con el
+  valor sintético fue aceptado: no lo bloqueó y no se desactivó nada.
 - **Ley 1581 / negocio:** acceso al servicio de pagos de la flota (integridad financiera y datos).
 
 ## V-11 — CORS mal configurado (CWE-942) · 5.3 MEDIUM (bonus)
