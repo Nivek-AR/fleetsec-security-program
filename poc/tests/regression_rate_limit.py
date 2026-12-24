@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE.parent))
 from common import SEED_PASSWORD, http  # noqa: E402
 
 IMAGE = "fleetsec-lab-secure"
-NETWORK = "fleetsec-lab"
+NETWORK = "fleetsec-secure-edge"
 DYNAMO_URL = "http://dynamodb-local:8000"
 
 BASE_ENV = {

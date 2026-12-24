@@ -3,6 +3,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:e70cdb7f80b0348f5cb85f19a8f670fca061f033d57eed12fa003d58b0e06317 AS build
 WORKDIR /src
 COPY global.json ./
+COPY lab/FleetSec.Protocol/ lab/FleetSec.Protocol/
 COPY src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj src/FleetSec.Api.Secure/
 COPY src/FleetSec.Api.Secure/packages.lock.json src/FleetSec.Api.Secure/
 COPY docs/openapi/fleetsec-openapi-v1.yaml docs/openapi/

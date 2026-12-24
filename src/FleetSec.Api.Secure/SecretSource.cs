@@ -1,4 +1,5 @@
 using System.Net.Http;
+using FleetSec.Lab.Protocol;
 
 namespace FleetSec.Api.Secure;
 
@@ -28,7 +29,16 @@ public static class SecretSource
         var url = get(name + "_URL");
         if (!string.IsNullOrWhiteSpace(url))
         {
-            return FetchWithRetry(url.Trim(), name);
+            var trimmedUrl = url.Trim();
+            var caUrl = get("SECRETS_BROKER_CA_URL");
+            if (!string.IsNullOrWhiteSpace(caUrl) &&
+                Uri.TryCreate(trimmedUrl, UriKind.Absolute, out var secretUri) &&
+                secretUri.Scheme == Uri.UriSchemeHttps)
+            {
+                return BrokerSecretClient.GetSecret(trimmedUrl, caUrl.Trim());
+            }
+
+            return FetchWithRetry(trimmedUrl, name);
         }
 
         return null;

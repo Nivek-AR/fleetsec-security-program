@@ -3,6 +3,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:e70cdb7f80b0348f5cb85f19a8f670fca061f033d57eed12fa003d58b0e06317 AS build
 WORKDIR /src
 COPY global.json ./
+COPY lab/FleetSec.Protocol/ lab/FleetSec.Protocol/
 COPY lab/FleetSec.Sims/FleetSec.Sims.csproj lab/FleetSec.Sims/
 COPY lab/FleetSec.Sims/packages.lock.json lab/FleetSec.Sims/
 RUN dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode

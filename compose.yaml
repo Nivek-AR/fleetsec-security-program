@@ -4,18 +4,22 @@ name: fleetsec-lab
 #
 #     docker compose up --build
 #
-# No environment variables need be exported and no secret is written into a repository file,
-# filesystem, Docker volume or container environment:
-# the `secrets-broker` service generates in memory an ephemeral JWT signing key (48 random bytes
-# derived into base64), a separate account-key HMAC key (48 random bytes) and derives the synthetic
-# V-10 FleetPay credential from the vulnerable source. It serves them over the internal lab
-# network only (never published to the host). FleetSec.Api.Secure refuses to start without keys.
+# Two isolated zones that share NO network and have NO startup dependency between them:
+#   * vulnerable-zone: Vulnerable + its own sims (diag-sim, fleetpay-sim with the synthetic
+#     credential embedded in Vulnerable, metadata-sim)
+#   * secure-zone: Secure + its authenticated in-memory secrets-broker + its own sims
+#     (diag-sim, fleetpay-sim with an independent random credential, metadata-sim) + DynamoDB Local
+#
+# The broker serves secrets only over mTLS after a consumer enrolls from its explicitly mapped
+# secure-zone source address; identity map below is non-secret (names/addresses only). No secret
+# value is in compose.yaml, images, files, volumes or variables visible with docker inspect.
+#
+# The lab uses 203.0.113.0/24 (RFC 5737 TEST-NET-3) as a SYNTHETIC documentation subnet, split into
+# 203.0.113.0/26 (vulnerable zone), 203.0.113.64/26 (vulnerable edge), 203.0.113.128/26 (secure
+# zone) and 203.0.113.192/26 (secure edge). It is NOT internet-public and represents no public host.
 #
 # Host ports are bound to 127.0.0.1 only (never the LAN):
-#   vulnerable 18001, secure 18002, sims 18080..18082.
-#
-# The lab bridge uses a documentation-range subnet (203.0.113.0/24) so the allowlisted
-# diagnostics host resolves to a non-private address, matching the public-host policy of V-03.
+#   vulnerable 18001, secure 18002, vulnerable-zone sims 18080..18082, dynamodb-local 18000.
 
 services:
   secrets-broker:
@@ -24,29 +28,50 @@ services:
       dockerfile: docker/Dockerfile.secrets
     container_name: fleetsec-secrets-broker
     networks:
-      - lab
+      secure-zone:
+        ipv4_address: 203.0.113.130
+    environment:
+      BROKER_IDENTITY_MAP: "secure@203.0.113.131=jwt-signing-key,account-hmac-key,fleetpay-api-key;sims-secure@203.0.113.132=fleetpay-api-key"
     restart: "no"
 
-  sims:
+  sims-secure:
     build:
       context: .
       dockerfile: docker/Dockerfile.sims
-    container_name: fleetsec-sims
+    container_name: fleetsec-sims-secure
     networks:
-      lab:
+      secure-zone:
+        ipv4_address: 203.0.113.132
         aliases:
           - diag-sim
           - fleetpay-sim
           - metadata-sim
     environment:
-      FLEETPAY_API_KEY_URL: http://secrets-broker:8090/secrets/fleetpay-api-key
+      FLEETPAY_API_KEY_URL: https://secrets-broker:8443/secrets/fleetpay-api-key
+      SECRETS_BROKER_CA_URL: http://secrets-broker:8090/ca
+    depends_on:
+      secrets-broker:
+        condition: service_started
+
+  sims-vulnerable:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.sims-vulnerable
+    container_name: fleetsec-sims-vulnerable
+    networks:
+      vulnerable-zone:
+        ipv4_address: 203.0.113.11
+        aliases:
+          - diag-sim
+          - fleetpay-sim
+          - metadata-sim
+      vulnerable-edge: {}
+    environment:
+      FLEETPAY_API_KEY_DERIVE_FROM_SOURCE: /src/FleetPay.cs
     ports:
       - "127.0.0.1:18080:8080"
       - "127.0.0.1:18081:8081"
       - "127.0.0.1:18082:8082"
-    depends_on:
-      secrets-broker:
-        condition: service_started
 
   vulnerable:
     build:
@@ -54,13 +79,16 @@ services:
       dockerfile: docker/Dockerfile.vulnerable
     container_name: fleetsec-vulnerable
     networks:
-      - lab
+      vulnerable-zone:
+        ipv4_address: 203.0.113.10
+      vulnerable-edge: {}
     environment:
       FLEETPAY_URL: http://fleetpay-sim:8081
     ports:
       - "127.0.0.1:18001:8080"
     depends_on:
-      - sims
+      sims-vulnerable:
+        condition: service_started
 
   secure:
     build:
@@ -68,11 +96,14 @@ services:
       dockerfile: docker/Dockerfile.secure
     container_name: fleetsec-secure
     networks:
-      - lab
+      secure-zone:
+        ipv4_address: 203.0.113.131
+      secure-edge: {}
     environment:
-      JWT_SIGNING_KEY_URL: http://secrets-broker:8090/secrets/jwt-signing-key
-      AUTH_ACCOUNT_HMAC_KEY_URL: http://secrets-broker:8090/secrets/account-hmac-key
-      FLEETPAY_API_KEY_URL: http://secrets-broker:8090/secrets/fleetpay-api-key
+      SECRETS_BROKER_CA_URL: http://secrets-broker:8090/ca
+      JWT_SIGNING_KEY_URL: https://secrets-broker:8443/secrets/jwt-signing-key
+      AUTH_ACCOUNT_HMAC_KEY_URL: https://secrets-broker:8443/secrets/account-hmac-key
+      FLEETPAY_API_KEY_URL: https://secrets-broker:8443/secrets/fleetpay-api-key
       FLEETPAY_URL: http://fleetpay-sim:8081
       DIAG_ALLOWED_HOSTS: diag-sim
       CORS_ALLOWED_ORIGINS: https://app.fleetsec.example.test
@@ -92,7 +123,7 @@ services:
     depends_on:
       secrets-broker:
         condition: service_started
-      sims:
+      sims-secure:
         condition: service_started
 
   dynamodb-local:
@@ -100,14 +131,40 @@ services:
     container_name: fleetsec-dynamodb-local
     command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]
     networks:
-      - lab
+      secure-zone:
+        ipv4_address: 203.0.113.133
+      secure-edge: {}
     ports:
       - "127.0.0.1:18000:8000"
 
 networks:
-  lab:
-    name: fleetsec-lab
+  vulnerable-zone:
+    name: fleetsec-vulnerable-zone
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 203.0.113.0/26
+          gateway: 203.0.113.1
+  vulnerable-edge:
+    name: fleetsec-vulnerable-edge
     driver: bridge
     ipam:
       config:
-        - subnet: 203.0.113.0/24
+        - subnet: 203.0.113.64/26
+          gateway: 203.0.113.65
+  secure-zone:
+    name: fleetsec-secure-zone
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 203.0.113.128/26
+          gateway: 203.0.113.129
+  secure-edge:
+    name: fleetsec-secure-edge
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 203.0.113.192/26
+          gateway: 203.0.113.193

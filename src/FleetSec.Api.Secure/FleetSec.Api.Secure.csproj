@@ -28,4 +28,8 @@
     <Content Include="reports\*.csv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="../../lab/FleetSec.Protocol/LabBrokerProtocol.cs" Link="LabBrokerProtocol.cs" />
+  </ItemGroup>
+
 </Project>

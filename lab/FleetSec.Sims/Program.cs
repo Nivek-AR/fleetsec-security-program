@@ -1,8 +1,11 @@
-// FleetSec.Sims — one process, three simulated internal services of the local lab:
-//   8080 diag-sim      allowed diagnostics endpoint (Secure allowlists this host)
+// FleetSec.Sims — simulated internal services of one lab zone:
+//   8080 diag-sim      allowed diagnostics endpoint (Secure allowlists host diag-sim in its zone)
 //   8081 fleetpay-sim  internal payout service protected by X-Api-Key (+ /internal/config)
-//   8082 metadata-sim  stand-in for the AWS instance metadata service (169.254.254.254 in AWS)
-// Every value is fictitious and only valid inside the lab network.
+//   8082 metadata-sim  stand-in for the AWS instance metadata service (169.254.169.254 in AWS)
+// Every value is fictitious and only valid inside its lab zone.
+
+using System.Text.RegularExpressions;
+using FleetSec.Lab.Protocol;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -13,7 +16,22 @@ var urls = Environment.GetEnvironmentVariable("SIMS_URLS")
            ?? "http://0.0.0.0:8080;http://0.0.0.0:8081;http://0.0.0.0:8082";
 builder.WebHost.UseUrls(urls.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
-var fleetPayApiKey = LoadSecret("FLEETPAY_API_KEY");
+string fleetPayApiKey;
+try
+{
+    fleetPayApiKey = LoadSecret("FLEETPAY_API_KEY");
+}
+catch (Exception ex) when (ex is InvalidOperationException or IOException)
+{
+    Console.Error.WriteLine($"FATAL: FleetPay API key unavailable: {ex.Message}");
+    return 1;
+}
+
+if (string.IsNullOrWhiteSpace(fleetPayApiKey))
+{
+    Console.Error.WriteLine("FATAL: FleetPay API key not configured for this zone");
+    return 1;
+}
 
 var app = builder.Build();
 
@@ -54,7 +72,7 @@ app.Run(async ctx =>
             return;
 
         case 8081 when HttpMethods.IsGet(ctx.Request.Method) && path == "/internal/config":
-            // Internal endpoint: reachable only from inside the lab network (SSRF target).
+            // Internal endpoint: reachable only from inside its own lab zone (SSRF target).
             await ctx.Response.WriteAsJsonAsync(new
             {
                 service = "fleetpay",
@@ -85,6 +103,7 @@ app.Run(async ctx =>
 });
 
 app.Run();
+return 0;
 
 static string LoadSecret(string name)
 {
@@ -101,11 +120,34 @@ static string LoadSecret(string name)
     }
 
     var url = Environment.GetEnvironmentVariable(name + "_URL");
-    if (string.IsNullOrWhiteSpace(url))
+    if (!string.IsNullOrWhiteSpace(url))
     {
-        return string.Empty;
+        var caUrl = Environment.GetEnvironmentVariable("SECRETS_BROKER_CA_URL");
+        if (!string.IsNullOrWhiteSpace(caUrl) &&
+            Uri.TryCreate(url, UriKind.Absolute, out var secretUri) &&
+            secretUri.Scheme == Uri.UriSchemeHttps)
+        {
+            return BrokerSecretClient.GetSecret(url.Trim(), caUrl.Trim());
+        }
+
+        return FetchUrlWithRetry(url.Trim());
     }
 
+    var sourcePath = Environment.GetEnvironmentVariable(name + "_DERIVE_FROM_SOURCE");
+    if (!string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath))
+    {
+        var match = Regex.Match(File.ReadAllText(sourcePath), "fpk_live_[0-9a-f]{32}");
+        if (match.Success)
+        {
+            return match.Value;
+        }
+    }
+
+    return string.Empty;
+}
+
+static string FetchUrlWithRetry(string url)
+{
     using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
     var deadline = DateTime.UtcNow.AddSeconds(30);
     while (DateTime.UtcNow < deadline)
@@ -126,5 +168,5 @@ static string LoadSecret(string name)
         Thread.Sleep(500);
     }
 
-    return string.Empty;
+    throw new InvalidOperationException("secret URL source unavailable before the timeout");
 }

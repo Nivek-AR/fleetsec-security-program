@@ -8,6 +8,7 @@ using FleetSec.Api.Secure;
 using FleetSec.Api.Secure.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -105,6 +106,8 @@ builder.Services
         };
     });
 builder.Services.AddAuthorization();
+// Keep framework data-protection keys ephemeral in memory (no key files in the container layer).
+builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
 
 var rateLimitOptions = RateLimitOptions.FromEnvironment();
 var rateLimitStore = RateLimiter.CreateStore(rateLimitOptions);

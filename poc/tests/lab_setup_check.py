@@ -27,7 +27,7 @@ SECRET_ENV_NAMES = ("FLEETPAY_API_KEY", "FLEETPAY_API_KEY_FILE", "JWT_SIGNING_KE
 FORBIDDEN_ENV_PREFIXES = ("JWT_SIGNING_KEY=", "FLEETPAY_API_KEY=", "AUTH_ACCOUNT_HMAC_KEY=")
 SYNTHETIC = re.compile(r"fpk_live_[0-9a-f]{32}")
 FINGERPRINT = re.compile(r"jwt_fingerprint=([0-9A-F]{16}) hmac_fingerprint=([0-9A-F]{16}) fleetpay_fingerprint=([0-9A-F]{16})")
-SECRET_FILE_PATTERN = re.compile(r"(jwt_signing_key|fleetpay_api_key|account_hmac_key|lab-secrets)", re.IGNORECASE)
+SECRET_FILE_PATTERN = re.compile(r"(jwt_signing_key|fleetpay_api_key|account_hmac_key|lab-secrets|dataprotection)", re.IGNORECASE)
 
 
 def run(cmd: list[str], env: dict | None = None, timeout: int = 120):
@@ -75,10 +75,11 @@ def assert_clean_after_down(record, label: str) -> None:
         f"volumes={secret_volumes or 'none'}",
     )
     networks = run(["docker", "network", "ls", "--format", "{{.Name}}"]).stdout.splitlines()
+    present = [n for n in ("fleetsec-vulnerable-zone", "fleetsec-secure-zone") if n in networks]
     record(
-        f"after {label}: fleetsec lab network is gone",
-        "fleetsec-lab" not in networks,
-        f"network_present={'fleetsec-lab' in networks}",
+        f"after {label}: both fleetsec zone networks are gone",
+        not present,
+        f"networks_present={present or 'none'}",
     )
     env_files = [p.name for p in ROOT.glob(".env*") if p.is_file()]
     secret_named_files = []
@@ -152,7 +153,7 @@ def main() -> int:
 
     # 2. running containers: inspect Docker configuration and writable layers
     containers = inspect_containers()
-    record("fleetsec lab containers are running", len(containers) >= 5, f"containers={len(containers)}")
+    record("fleetsec lab containers are running", len(containers) >= 6, f"containers={len(containers)}")
     env_leaks = []
     mount_leaks = []
     file_leaks = []
@@ -218,9 +219,11 @@ def main() -> int:
             )
         else:
             record("fresh up after shutdown starts the lab", False, f"exit={up.returncode} {up.stderr[:120]}")
-        down_again = run(["docker", "compose", "down"], timeout=180)
-        record("second documented shutdown succeeds", down_again.returncode == 0, f"exit={down_again.returncode}")
-        assert_clean_after_down(record, "final shutdown")
+        record(
+            "fresh stack is left running for the subsequent secret-in-evidence scan",
+            up.returncode == 0,
+            "stack_running=True",
+        )
 
     print(f"{'Caso':<78}{'Resultado':<10}Detalle")
     print("-" * 140)
