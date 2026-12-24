@@ -1,0 +1,34 @@
+# command: python poc/tests/legit_flows.py --json-output local/results/legit-flows.json
+# date_utc: 2026-12-24T21:28:51Z
+# commit: 813a419
+# exit_code: 0
+
+Flujo legítimo                                            Resultado Evidencia
+--------------------------------------------------------------------------------------------------------------
+health reporta el servicio esperado                       PASS      HTTP 200 service=FleetSec.Api.Secure
+OpenAPI v1 servido por la API                             PASS      HTTP 200 bytes=14219
+login con usuario semilla ficticio                        PASS      HTTP 200 role=driver
+login con contraseña incorrecta -> 401                    PASS      HTTP 401
+/auth/me devuelve la sesión                               PASS      HTTP 200 {'id': 1, 'username': 'conductor.demo', 'role': 'driver'}
+búsqueda de vehículo por placa legítima                   PASS      HTTP 200 items=['FLT001']
+placa con formato inválido -> 400                         PASS      HTTP 400 body={"error":"invalid_plate"}
+conductor lee su propia ficha                             PASS      HTTP 200 email=a***@example.test (matched)
+conductor no lee ficha ajena -> 403                       PASS      HTTP 403
+descarga de reporte legítimo                              PASS      HTTP 200 bytes=159
+diagnóstico contra host permitido                         PASS      HTTP 200
+importación XML válida                                    PASS      HTTP 200 {'imported': True, 'plate': 'FLT001', 'speed': 88, 'odometer': 120350}
+supervisor crea usuario con rol forzado a driver          PASS      HTTP 201 role=driver login=200
+campo role en el body -> 400                              PASS      HTTP 400 body={"error":"role_not_assignable"}
+admin lista usuarios                                      PASS      HTTP 200 items=5
+supervisor no lista usuarios -> 403                       PASS      HTTP 403
+resumen de pagos vía FleetPay con la key del entorno      PASS      HTTP 200 upstream_status=200
+redirect relativo permitido                               PASS      HTTP 302 Location=/api/v1/health
+redirect externo -> 400                                   PASS      HTTP 400
+CORS permite el origen de la allowlist                    PASS      ACAO=https://app.fleetsec.example.test
+CORS no refleja origen desconocido                        PASS      ACAO=None
+cabeceras de seguridad presentes                          PASS      missing=[] server=None
+401 sin sesión devuelve JSON                              PASS      HTTP 401 body={"error":"unauthenticated"}
+
+JSON written to local/results/legit-flows.json
+
+Legit flows PASS: 23 of 23

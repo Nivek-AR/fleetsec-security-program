@@ -1,0 +1,28 @@
+# command: python poc/tests/secure_hardening_check.py --json-output local/results/hardening.json
+# date_utc: 2026-12-24T21:29:09Z
+# commit: 813a419
+# exit_code: 0
+
+Caso                                                                  Resultado Detalle
+----------------------------------------------------------------------------------------------------------------------------------
+no fallback JWT signing key in Secure (no ?? default for JWT_SIGNING_KEY)PASS      JWT_SIGNING_KEY has no inline default
+no hardcoded credential literal in Secure                             PASS      no fpk_live_ literal
+outbound HTTP never follows redirects automatically                   PASS      AllowAutoRedirect=false and every client comes from OutboundHttp.CreateClient
+XML parsing prohibits DTDs and uses no resolver                       PASS      DtdProcessing.Prohibit + XmlResolver = null
+no non-cryptographic randomness for secrets                           PASS      RandomNumberGenerator only (Random.Shared used only for retry jitter)
+constant-time comparison for hashes and known keys                    PASS      FixedTimeEquals present
+CORS uses an allowlist, never a wildcard                              PASS      allowlist based on CORS_ALLOWED_ORIGINS
+error handling is generic: no developer exception page, no exception text in HTTP responsesPASS      UseExceptionHandler present; leaky_lines=none
+JSON deserialization is bounded and typed (System.Text.Json, no binary formatters)PASS      no binary/legacy formatters
+passwords are never logged by Secure                                  PASS      no log statement includes a password
+Secure builds log messages without personal data fields               PASS      driver.access logs driver_id only
+wrong-typed JSON is rejected with a generic 400                       PASS      HTTP 400 body={"error":"invalid_request"}
+malformed JSON is rejected with a generic 400                         PASS      HTTP 400 body={"error":"invalid_request"}
+XXE payload is rejected with a generic 400 (no file content, no stack)PASS      HTTP 400 body={"error":"invalid_xml"}
+garbage JWT is rejected with a generic 401                            PASS      HTTP 401 body={"error":"unauthenticated"}
+unknown route leaks no stack trace                                    PASS      HTTP 404 body=''
+TRACE method is not served                                            PASS      HTTP 405
+no Server header and security headers present                         PASS      headers ok
+CORS does not reflect an unknown origin                               PASS      ACAO=None
+
+Secure hardening check PASS: 19 of 19

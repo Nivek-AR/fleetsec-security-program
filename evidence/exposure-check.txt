@@ -1,0 +1,20 @@
+# command: python poc/tests/exposure_check.py --json-output local/results/exposure.json
+# date_utc: 2026-12-24T21:31:01Z
+# commit: 813a419
+# exit_code: 0
+
+Caso                                                        Resultado Detalle
+------------------------------------------------------------------------------------------------------------------------
+loopback 127.0.0.1:18001 answers                            PASS      connected
+loopback 127.0.0.1:18002 answers                            PASS      connected
+loopback 127.0.0.1:18080 answers                            PASS      connected
+loopback 127.0.0.1:18081 answers                            PASS      connected
+loopback 127.0.0.1:18082 answers                            PASS      connected
+192.168.1.15:18001 does NOT answer from the LAN             PASS      connection refused (loopback only)
+192.168.1.15:18002 does NOT answer from the LAN             PASS      connection refused (loopback only)
+192.168.1.15:18080 does NOT answer from the LAN             PASS      connection refused (loopback only)
+192.168.1.15:18081 does NOT answer from the LAN             PASS      connection refused (loopback only)
+192.168.1.15:18082 does NOT answer from the LAN             PASS      connection refused (loopback only)
+docker reports only loopback publish bindings               PASS      bindings=['dynamodb-local:18000->127.0.0.1:8000', 'secure:18002->127.0.0.1:8080', 'sims:18080->127.0.0.1:8080', 'sims:18081->127.0.0.1:8081', 'sims:18082->127.0.0.1:8082', 'vulnerable:18001->127.0.0.1:8080']
+
+Exposure check PASS: 11 of 11 (LAN IP used: 192.168.1.15)

@@ -1,0 +1,18 @@
+# command: python poc/tests/lab_setup_check.py --json-output local/results/lab-setup.json
+# date_utc: 2026-12-24T21:31:57Z
+# commit: 813a419
+# exit_code: 0
+
+Caso                                                                          Resultado Detalle
+--------------------------------------------------------------------------------------------------------------------------------------------
+docker compose config works with no exported variables                        PASS      exit=0 
+compose.yaml needs no exported secret and carries no JWT key default          PASS      required_var=False jwt_default=False
+compose.yaml contains no synthetic credential literal                         PASS      no fpk_live_ literal
+no .env file is stored in the repository                                      PASS      found=none
+synthetic credential appears only in the V-10 vulnerable source, the allowlist and the docsPASS      files=['.gitleaks.toml', 'docs/secrets-policy.md', 'src/FleetSec.Api.Vulnerable/FleetPay.cs']
+ephemeral JWT key exists in the Docker volume                                 PASS      sha256[:16]=27ac0e527ca87081
+FleetPay synthetic key exists in the Docker volume                            PASS      sha256[:16]=0a1be66877e5e2e4
+the JWT key is regenerated on each up (ephemeral, never persisted in the repo)PASS      first=27ac0e527ca87081 second=123536b483a92a25
+compose up -d succeeds with the regenerated secrets                           PASS      exit=0
+
+Lab setup check PASS: 9 of 9
