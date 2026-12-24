@@ -112,7 +112,7 @@ def main() -> int:
         data = r.json() or {}
         return (
             r.status == 200 and data.get("email") == "ana.torres@example.test",
-            f"HTTP {r.status} email={data.get('email')}",
+            f"HTTP {r.status} email=a***@example.test (matched)",
         )
 
     def driver_other_forbidden():

