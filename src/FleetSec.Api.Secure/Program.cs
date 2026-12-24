@@ -228,13 +228,11 @@ app.MapGet("/api/v1/auth/me", (HttpContext ctx) =>
         : Results.Json(new { id = principal.Id, username = principal.Username, role = principal.Role });
 }).RequireAuthorization();
 
-// V-13 remediation: only safe local redirect targets are accepted.
+// V-13 remediation: only safe local redirect targets are accepted. Backslash variants ("/\evil"),
+// repeated slashes, percent-encoded separators/control characters and any scheme are rejected.
 app.MapGet("/api/v1/auth/redirect", (string? next) =>
 {
-    var target = string.IsNullOrEmpty(next) ? "/" : next;
-    if (!target.StartsWith("/", StringComparison.Ordinal) ||
-        target.StartsWith("//", StringComparison.Ordinal) ||
-        target.Contains(':'))
+    if (!RedirectGuard.IsSafeLocal(next, out var target))
     {
         return Results.Json(new { error = "invalid_redirect" }, statusCode: StatusCodes.Status400BadRequest);
     }
