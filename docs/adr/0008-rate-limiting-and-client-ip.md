@@ -92,8 +92,10 @@ Orden: **CloudFront → ALB → ECS Fargate**. El ALB es el proxy inmediato de l
   proxy deben declarar `TRUSTED_PROXIES`/`TRUSTED_PROXY_NETWORKS` y `FORWARDED_HEADERS_LIMIT<=4`.
 - La configuración de Terraform del bloque 4-5 debe crear el ALB con
   `xff_header_processing_mode=preserve`, el SG de ECS aceptando solo el SG del ALB y la alarma de
-  CloudWatch sobre el log `auth.global_volume threshold_exceeded`; el laboratorio local usa el
-  rango `203.0.113.0/24` solo para que `diag-sim` resuelva a una IP no privada.
+  CloudWatch sobre el log `auth.global_volume threshold_exceeded`; el laboratorio local usa
+  `203.0.113.0/24` como red sintética **TEST-NET-3 / RFC 5737 de documentación, no internet
+  público** (dividida en redes internas y de borde por zona), no como representación de un host
+  público productivo.
 - Pruebas: `ForwardedHeadersTests`, `AccountKeyHasherTests`, `RateLimitTests`,
   `DynamoDbRateLimitStoreTests`, `poc/tests/regression_client_ip.py` y
   `poc/tests/regression_rate_limit.py`.

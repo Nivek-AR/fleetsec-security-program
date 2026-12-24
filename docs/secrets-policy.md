@@ -43,10 +43,13 @@ compose.
   secreto y su clave.
 - CMK por servicio (`rds`, `s3`, `ecs`) con rotación anual y key policy sin `Principal "*"` (bloque 4).
 - `JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` del lab: claves aleatorias generadas por
-  `secrets-broker` en memoria en cada `docker compose up` y servidas solo por la red interna; no
-  se escriben en archivos, volúmenes ni variables de entorno de contenedores. En AWS se sirven desde
-  Secrets Manager (claves separadas) y la rotación de la clave JWT invalidaría las sesiones activas.
-- El valor sintético de V-10 no se rota: no abre nada real y está fijado al `fleetpay-sim` local.
+  `secrets-broker` en memoria en cada `docker compose up` y servidas solo por mTLS en la zona segura;
+  no se escriben en archivos, volúmenes ni variables de entorno de contenedores. En AWS se sirven
+  desde Secrets Manager (claves separadas) y la rotación de la clave JWT invalidaría las sesiones
+  activas.
+- La credencial FleetPay de la zona segura también la genera `secrets-broker` en memoria con
+  entropía propia y es distinta de la sintética de V-10. El valor sintético de V-10 no se rota: no
+  abre nada real y solo lo usa el `fleetpay-sim` de la zona vulnerable (derivado del fuente).
 
 ## 5. Excepciones de escáneres
 
@@ -55,17 +58,20 @@ prueba que no oculta fallas de `FleetSec.Api.Secure`. Sin esa justificación, el
 
 | Escáner | Exclusión | Valor | Razón | Fecha | Responsable |
 |---|---|---|---|---|---|
-| Gitleaks | `.gitleaks.toml` → allowlist de un único valor exacto | `fpk_live_5d41402abc4b2a76b9719d911017c592` | Credencial sintética del PoC V-10: solo la acepta el servicio simulado `fleetpay-sim` del compose local, no abre ningún sistema real; el repo es público y el PoC necesita demostrar la explotación | 2026-12-24 | Kevin Avilez |
+| Gitleaks | `.gitleaks.toml` → allowlist `condition = "AND"` de un único valor exacto **y** un único archivo (`src/FleetSec.Api.Vulnerable/FleetPay.cs`) | literal sintético en `src/FleetSec.Api.Vulnerable/FleetPay.cs` (no se imprime aquí) | Credencial sintética del PoC V-10: solo la acepta el `fleetpay-sim` de la zona vulnerable, no abre ningún sistema real; el repo es público y el PoC necesita demostrar la explotación | 2026-12-24 | Kevin Avilez |
 
 Detalles de esa única excepción:
 
-- Es **una sola** entrada, anclada al valor exacto (`regex` = el valor completo, `^...$`), no una regla
-  genérica que silencie `generic-api-key`.
+- Es **una sola** entrada, anclada al valor exacto (`regex` = el valor completo, `^...$`) y a la ruta
+  exacta `src/FleetSec.Api.Vulnerable/FleetPay.cs` con `condition = "AND"`; no es una regla genérica
+  que silencie `generic-api-key`.
 - El valor solo aparece en: el código de `FleetSec.Api.Vulnerable` (la vulnerabilidad), el propio
-  `.gitleaks.toml` y la documentación que lo cita. En `FleetSec.Api.Secure` no hay ningún literal.
-- Prueba de que no oculta una falla de Secure: la excepción está anclada al valor exacto, así que
-  Gitleaks con la excepción activa no reporta nada en todo `src/` (`evidence/gitleaks-with-config.txt`),
-  y un secreto distinto en el mismo árbol sí se sigue detectando (`evidence/gitleaks-other-secret.txt`).
+  `.gitleaks.toml` y la documentación que lo cita. En `FleetSec.Api.Secure` y en el broker seguro no
+  hay ningún literal.
+- Prueba de que no oculta una falla de Secure: Gitleaks con la excepción activa no reporta nada en
+  todo `src/` (`evidence/gitleaks-with-config.txt`), un secreto distinto en el mismo árbol se sigue
+  detectando (`evidence/gitleaks-other-secret.txt`) y el mismo valor copiado a otra ruta también se
+  detecta (`evidence/gitleaks-same-value-other-path.txt`).
 
 ## 6. Remediación de V-10 (referencia)
 
@@ -75,10 +81,21 @@ Detalles de esa única excepción:
   (1) el extractor de la clave sobre el código de Secure no encuentra nada y el PoC no puede
   autenticarse con una clave recuperada del repo; (2) el endpoint `/api/v1/fleet/payments` sigue
   funcionando con la key entregada por el broker en memoria.
-- Laboratorio (punto 4 de la revisión): se eliminó el volumen nombrado `lab-secrets` y cualquier
-  archivo/entorno con el valor. `secrets-broker` mantiene los secretos solo en memoria y los sirve
-  por la red interna `fleetsec-lab` (no publica puerto); `compose.yaml` solo declara URLs no
-  secretas (`*_URL`). `docker compose down` elimina contenedores y red, sin volúmenes ni archivos
-  con secretos; `lab_setup_check.py` lo verifica inspeccionando `docker inspect` (sin valores en
-  `Config.Env`, sin mounts ni archivos en capas), `docker diff`, y tras el apagado no quedan
-  contenedores, volúmenes ni red de FleetSec. Solo se llama efímero porque esa prueba se ejecuta.
+- Laboratorio (revisión de aislamiento): dos zonas sin red compartida ni dependencia de arranque:
+  `fleetsec-vulnerable-zone` (Vulnerable + `sims-vulnerable`) y `fleetsec-secure-zone` (Secure +
+  `secrets-broker` + `sims-secure` + DynamoDB Local). Las redes de zona son `internal: true`; cada
+  zona tiene su propia red de borde solo para publicar puertos en `127.0.0.1` (ningún contenedor se
+  conecta a ambas zonas ni comparte red con la otra). El viejo volumen `lab-secrets` ya no existe.
+  `secrets-broker` guarda los secretos solo en memoria y los sirve únicamente por HTTPS/mTLS (8443)
+  a consumidores enrolados: cada proceso consumidor genera en memoria un keypair/certificado cliente
+  efímero y se enrola desde su IP estática de la zona segura; el broker valida esa IP contra
+  `BROKER_IDENTITY_MAP` (no secreto), registra el certificado, y en cada pedido exige certificado
+  registrado, IP coincidente y autorización explícita por nombre de secreto, denegando por defecto
+  (`secure`: JWT+HMAC+FleetPay; `sims-secure`: solo FleetPay). La CA pública se sirve por HTTP 8090
+  (`/ca` y `/health`); los endpoints de secretos/enrolamiento no responden por ese puerto. Nada de
+  esto deja secretos en `compose.yaml`, imágenes o variables visibles con `docker inspect`. El broker
+  no contiene el fuente vulnerable ni su literal; genera la credencial FleetPay segura aleatoria e
+  independiente. `compose.yaml` solo declara URLs y la CA no secretas. `docker compose down` elimina
+  contenedores, redes de zona/borde y secretos en memoria; `lab_setup_check.py` verifica
+  `docker inspect`/`docker diff`, ausencia de volúmenes/redes/archivos y regeneración de claves;
+  `secret_leak_check.py` verifica que ningún secreto quede en evidencias, resultados ni logs.

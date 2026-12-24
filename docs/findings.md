@@ -106,8 +106,12 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   el hostname original para `Host`, SNI y TLS; `AllowAutoRedirect = false` y cada `Location` se
   resuelve contra la URL actual y se vuelve a validar con la misma política. Cualquier salto no
   permitido → `400 url_not_allowed`; fallos de transporte → `502 {"error":"fetch_failed"}` sin
-  mensajes internos. En el laboratorio la red usa el rango de documentación `203.0.113.0/24` para que
-  `diag-sim` represente un destino público permitido sin tocar las redes bloqueadas.
+  mensajes internos. En el laboratorio la red usa `203.0.113.0/24` (**TEST-NET-3 / RFC 5737, reservado
+  para documentación, NO es internet público**) como red sintética de prueba; permite `diag-sim` sin
+  tocar las redes bloqueadas por la política, pero no representa un host público real. Además, la
+  zona vulnerable está aislada en su propia red: su SSRF ni siquiera alcanza al broker ni a Secure
+  (falla en red/DNS; ver `evidence/isolation-zones.txt`), mientras que Secure rechaza el broker por
+  la política SSRF de la app (`400`) además de estar aislado de la zona vulnerable.
 - **Doble prueba:** ataque directo → `400`; redirección desde el host permitido hacia `metadata-sim`,
   loopback, IP privadas, link-local, host externo, `file://`, `gopher://` → `400` y nunca se sigue;
   redirección permitida (`diag-sim` → `/status`) → `200`; flujo legítimo → `200 {"status":"ok"}`.
@@ -252,9 +256,14 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   `secret_scanning_push_protection: enabled` (consultado por API) y el push de la rama fue aceptado.
   No se afirma nada más allá de eso: no se verificó si GitHub inspeccionó o no el valor.
 - **Laboratorio:** el compose no escribe el valor en ningún archivo, volumen Docker ni variable de
-  entorno de contenedor: el servicio `secrets-broker` deriva la credencial en memoria junto con las
-  claves aleatorias del lab y las sirve solo por la red interna a Secure/sims; tras `docker compose
-  down` no quedan contenedores, volúmenes ni archivos con secretos.
+  entorno de contenedor. La credencial sintética de V-10 vive solo en `FleetSec.Api.Vulnerable/FleetPay.cs`
+  y la usa el `fleetpay-sim` de la **zona vulnerable** (derivada en memoria de ese fuente); el
+  `fleetpay-sim` de la **zona segura** recibe del `secrets-broker` una credencial aleatoria
+  independiente (generada en el broker, que no contiene ni el fuente vulnerable ni su literal). Las
+  zonas no comparten red; el broker exige mTLS con identidad por consumidor y mapa explícito
+  denegado por defecto, por lo que un contenedor no autorizado de la zona segura no obtiene JWT ni
+  HMAC; tras `docker compose down` no quedan contenedores, volúmenes ni archivos con secretos.
+  Pruebas: `evidence/isolation-zones.txt` y `evidence/v10-zones.txt`.
 
 ## V-11 — CORS mal configurado (CWE-942) · 4.3 MEDIUM (bonus)
 
