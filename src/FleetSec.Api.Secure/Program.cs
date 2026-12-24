@@ -593,18 +593,17 @@ async Task<T?> ReadJson<T>(HttpContext ctx)
 
 static void LogDriverAccess(ILogger logger, DriverRecord driver)
 {
-    // Same event text and levels as Vulnerable; the provider decorator redacts the payload.
-    var payload =
-        $"{{\"driver_id\":{driver.Id},\"full_name\":\"{driver.FullName}\",\"document\":\"{driver.Document}\"," +
-        $"\"email\":\"{driver.Email}\",\"phone\":\"{driver.Phone}\"}}";
-    logger.LogTrace("driver.access level=TRACE payload={Payload}", payload);
-    logger.LogDebug("driver.access level=DEBUG payload={Payload}", payload);
-    logger.LogInformation("driver.access level=INFO payload={Payload}", payload);
-    logger.LogWarning("driver.access level=WARN payload={Payload}", payload);
+    // P6: Secure never builds a log message with personal data. Only the non-sensitive identifier
+    // (driver_id) is logged at every level; the redacting logger provider stays as a backup for
+    // accidental leaks (unit tested at every level, in exceptions and in scopes).
+    logger.LogTrace("driver.access level=TRACE driver_id={DriverId}", driver.Id);
+    logger.LogDebug("driver.access level=DEBUG driver_id={DriverId}", driver.Id);
+    logger.LogInformation("driver.access level=INFO driver_id={DriverId}", driver.Id);
+    logger.LogWarning("driver.access level=WARN driver_id={DriverId}", driver.Id);
     logger.LogError(
-        new InvalidOperationException("driver.access simulated failure payload=" + payload),
-        "driver.access level=ERROR payload={Payload}",
-        payload);
+        new InvalidOperationException($"driver.access simulated failure driver_id={driver.Id}"),
+        "driver.access level=ERROR driver_id={DriverId}",
+        driver.Id);
 }
 
 IResult TooManyAttempts(HttpContext ctx, ILogger log, RateLimitDecision decision)

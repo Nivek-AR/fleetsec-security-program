@@ -60,7 +60,25 @@ internal sealed class PiiRedactingLogger : ILogger
         _inner = inner;
     }
 
-    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => _inner.BeginScope(state);
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull
+    {
+        // Scopes are redacted as well: structured scope state and plain-text scopes both pass
+        // through PiiRedactor before reaching the inner logger.
+        switch (state)
+        {
+            case string text:
+                return _inner.BeginScope(PiiRedactor.Redact(text));
+            case IEnumerable<KeyValuePair<string, object?>> pairs:
+                var redacted = pairs
+                    .Select(pair => new KeyValuePair<string, object?>(
+                        pair.Key,
+                        pair.Value is string textValue ? PiiRedactor.Redact(textValue) : pair.Value))
+                    .ToList();
+                return _inner.BeginScope(redacted);
+            default:
+                return _inner.BeginScope(state);
+        }
+    }
 
     public bool IsEnabled(LogLevel logLevel) => _inner.IsEnabled(logLevel);
 

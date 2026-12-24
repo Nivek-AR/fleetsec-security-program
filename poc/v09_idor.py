@@ -14,7 +14,7 @@ def exploit(ctx):
         data = resp.json() or {}
         if data.get("email") == "carlos.mendoza@example.test":
             return True, (
-                f"session of driver 1 (conductor.demo) read driver 2: "
-                f"{data.get('fullName')!r} <{data.get('email')}>"
+                "session of driver 1 (conductor.demo) read driver 2 record "
+                f"(email c***@example.test, document 1*******2)"
             )
     return False, f"HTTP {resp.status}: {resp.body[:140]}"

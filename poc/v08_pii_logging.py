@@ -12,6 +12,7 @@ PII = ("ana.torres@example.test", "1000000001", "+573000000001")
 
 
 def exploit(ctx):
+    ctx_driver_id = 1
     resp = http("GET", ctx.url("/api/v1/drivers/1"), headers=ctx.auth("driver"))
     if resp.status != 200:
         return False, f"driver read answered HTTP {resp.status}"
@@ -30,12 +31,22 @@ def exploit(ctx):
 
     if len(exposed) == len(LEVELS):
         return True, (
-            "plain-text PII at all five levels ("
+            "plain-text personal data (name, document, email, phone) at all five levels: "
             + ", ".join(LEVELS)
-            + f"); sample: {exposed['INFO']}"
         )
 
-    redacted = sum(1 for line in lines if "[REDACTED]" in line)
+    identifier_levels = sorted(
+        {
+            level
+            for line in lines
+            for level in LEVELS
+            if f"level={level}" in line and f"driver_id={ctx_driver_id}" in line
+        }
+    )
     if not exposed:
-        return False, f"no plain-text PII at any level; redacted markers in log: {redacted}"
-    return False, f"partial exposure at {sorted(exposed)}; redacted markers: {redacted}"
+        return False, (
+            "no personal data in logs at any level; only the non-sensitive identifier "
+            f"driver_id={ctx_driver_id} is logged at {len(identifier_levels)}/5 levels"
+        )
+    return False, f"partial exposure at {sorted(exposed)}"
+
