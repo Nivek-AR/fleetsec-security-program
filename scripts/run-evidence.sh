@@ -1,117 +1,122 @@
 #!/usr/bin/env bash
-# Faithful local evidence run for blocks 1-2 (see README, "Evidencia local").
+# Faithful local evidence run for blocks 1-2 (review round).
 #
-#   1. brings the compose stack up (vulnerable 18001, secure 18002, sims 18080..18082)
-#   2. runs the PoC suite once to generate driver-access traffic (V-08 needs real logs)
-#   3. dumps the real container logs
-#   4. dumps logs after a clean restart and runs the full V-01..V-13 matrix with those logs and writes local/results/poc-matrix.json
-#   5. runs the legitimate-flow tests against Secure
-#   6. validates every CVSS v3.1 vector against its reference score
-#   7. proves the single Gitleaks allowlist entry hides only the synthetic V-10 value
+#   1. brings the compose stack up with one command (no exports, no repository secrets)
+#   2. warm-up pass so the real container logs contain a driver-record read (V-08)
+#   3. restarts the APIs for a clean seed DB and clean rate-limit counters, then dumps the logs
+#   4. runs every proof and writes clean, reviewable outputs into evidence/ (committed):
+#      commit, date, command and exit code on each file
+#   5. raw container logs stay in local/logs (never committed: the vulnerable build writes PII)
+#
+# Host ports (loopback only): vulnerable 18001, secure 18002, sims 18080..18082,
+# dynamodb-local 18000.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 RESULTS="local/results"
 LOGS="local/logs"
-mkdir -p "$RESULTS" "$LOGS"
+EVIDENCE="evidence"
+mkdir -p "$RESULTS" "$LOGS" "$EVIDENCE"
+rm -f "$EVIDENCE"/*.txt
 
-if [ -z "${FLEETPAY_API_KEY:-}" ]; then
-  export FLEETPAY_API_KEY="$(grep -o 'fpk_live_[0-9a-f]\{32\}' src/FleetSec.Api.Vulnerable/FleetPay.cs | head -1)"
-fi
+COMMIT="$(git rev-parse --short HEAD)"
+STEP_FAILURES=0
 
-echo "== 1/8 docker compose up --build"
-docker compose up -d --build
-
-for port in 18001 18002; do
-  ready=0
-  for _ in $(seq 1 60); do
-    if curl -fsS "http://127.0.0.1:${port}/api/v1/health" >/dev/null 2>&1; then
-      ready=1
-      break
-    fi
-    sleep 1
-  done
-  if [ "$ready" -ne 1 ]; then
-    echo "service on port ${port} did not become healthy" >&2
-    exit 1
+run_step() {
+  local name="$1"
+  local expected="$2"
+  shift 2
+  local out="$EVIDENCE/$name.txt"
+  local tmp="$out.tmp"
+  {
+    echo "# command: $*"
+    echo "# date_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "# commit: ${COMMIT}"
+    echo "# exit_code: pending"
+    echo
+  } > "$tmp"
+  set +e
+  "$@" >> "$tmp" 2>&1
+  local code=$?
+  set -e
+  sed "s|^# exit_code: .*|# exit_code: ${code}|" "$tmp" > "$out"
+  rm -f "$tmp"
+  if [ "$code" -ne "$expected" ]; then
+    echo "STEP FAILED: ${name} (exit ${code}, expected ${expected})"
+    tail -25 "$out" || true
+    STEP_FAILURES=$((STEP_FAILURES + 1))
+  else
+    echo "ok: ${name} (exit ${code})"
   fi
-done
+}
 
-echo "== 2/8 warm-up pass (generates traffic so the real logs contain driver access)"
-# full suite including V-08 so both apps really log a driver-record read; the missing log file in
-# this pass is expected (the logs are dumped afterwards) and does not abort the script
-python poc/run_pocs.py >/dev/null || true
+wait_healthy() {
+  local port
+  for port in 18001 18002; do
+    local ready=0
+    for _ in $(seq 1 90); do
+      if curl -fsS "http://127.0.0.1:${port}/api/v1/health" >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$ready" -ne 1 ]; then
+      echo "service on port ${port} did not become healthy" >&2
+      exit 1
+    fi
+  done
+}
 
-echo "== 3/8 restart the APIs for a clean state (fresh seed DB and lockout counters)"
+echo "== 1/6 docker compose up --build (one command, clean environment)"
+docker compose down >/dev/null 2>&1 || true
+env -u FLEETPAY_API_KEY -u JWT_SIGNING_KEY -u FLEETPAY_API_KEY_FILE -u JWT_SIGNING_KEY_FILE \
+  docker compose up -d --build >/dev/null
+wait_healthy
+
+echo "== 2/6 warm-up pass (generates driver access so the real logs contain it)"
+python poc/run_pocs.py >/dev/null 2>&1 || true
+
+echo "== 3/6 clean restart and real log dump (logs stay in local/logs, never committed)"
 docker compose restart vulnerable secure >/dev/null
-for port in 18001 18002; do
-  ready=0
-  for _ in $(seq 1 60); do
-    if curl -fsS "http://127.0.0.1:${port}/api/v1/health" >/dev/null 2>&1; then
-      ready=1
-      break
-    fi
-    sleep 1
-  done
-  if [ "$ready" -ne 1 ]; then
-    echo "service on port ${port} did not become healthy after restart" >&2
-    exit 1
-  fi
-done
-
-echo "== 4/8 dump the real container logs"
+wait_healthy
 docker compose logs --no-log-prefix vulnerable > "$LOGS/vulnerable.log"
 docker compose logs --no-log-prefix secure > "$LOGS/secure.log"
 
-echo "== 5/8 full V-01..V-13 matrix (Vulnerable vs Secure)"
-python poc/run_pocs.py \
+echo "== 4/6 evidence steps -> ${EVIDENCE}/"
+run_step "poc-matrix" 0 python poc/run_pocs.py \
   --logs-vulnerable "$LOGS/vulnerable.log" \
   --logs-secure "$LOGS/secure.log" \
-  --json-output "$RESULTS/poc-matrix.json" | tee "$RESULTS/poc-matrix.txt"
+  --json-output "$RESULTS/poc-matrix.json"
+run_step "legit-flows" 0 python poc/tests/legit_flows.py --json-output "$RESULTS/legit-flows.json"
+run_step "cvss-validation" 0 python poc/verify_cvss.py
+run_step "password-cost" 0 python poc/tests/password_cost.py --json-output "$RESULTS/password-cost.json"
+run_step "regression-redirects-v13" 0 python poc/tests/regression_redirects.py --json-output "$RESULTS/regression-redirects.json"
+run_step "regression-ssrf-redirects-v03" 0 python poc/tests/regression_ssrf_redirects.py --json-output "$RESULTS/regression-ssrf.json"
+run_step "regression-logging-v08" 0 python poc/tests/regression_logging.py --json-output "$RESULTS/regression-logging.json"
+run_step "secure-hardening-check" 0 python poc/tests/secure_hardening_check.py --json-output "$RESULTS/hardening.json"
+run_step "secure-startup-jwt-key" 0 python poc/tests/secure_startup.py --json-output "$RESULTS/startup.json"
+run_step "regression-rate-limit-v07" 0 python poc/tests/regression_rate_limit.py --json-output "$RESULTS/regression-rate-limit.json"
+run_step "exposure-check" 0 python poc/tests/exposure_check.py --json-output "$RESULTS/exposure.json"
+run_step "gitleaks-without-config" 1 local/tools/gitleaks.exe dir src --no-banner --redact --verbose --log-level error
+run_step "gitleaks-with-config" 0 local/tools/gitleaks.exe dir src --config .gitleaks.toml --no-banner --redact --log-level error
+mkdir -p local/tmp/gitleaks-probe
+printf 'string api_key = "9f2c7a41d8e64b0fa3c5d1e7b8a2c4d6";\n' > local/tmp/gitleaks-probe/probe.cs
+run_step "gitleaks-other-secret" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-probe --config .gitleaks.toml --no-banner --redact --verbose --log-level error
+run_step "dotnet-restore-locked" 0 bash -c "dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode && dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode && dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode && dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode && dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode"
+run_step "dotnet-test-secure" 0 env DYNAMODB_SERVICE_URL=http://127.0.0.1:18000 \
+  dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj -v q --nologo
 
-echo "== 6/8 legitimate flows against Secure"
-python poc/tests/legit_flows.py \
-  --base-url http://127.0.0.1:18002 \
-  --expect-service FleetSec.Api.Secure \
-  --json-output "$RESULTS/legit-flows.json" | tee "$RESULTS/legit-flows.txt"
+echo "== 5/6 lab setup check (regenerates the ephemeral secrets; runs last)"
+run_step "lab-setup-check" 0 python poc/tests/lab_setup_check.py --json-output "$RESULTS/lab-setup.json"
 
-echo "== 7/8 CVSS v3.1 validation"
-python poc/verify_cvss.py | tee "$RESULTS/cvss-validation.txt"
-
-echo "== 8/8 Gitleaks: the single allowlist entry hides only the synthetic V-10 value"
-GITLEAKS="${GITLEAKS:-local/tools/gitleaks.exe}"
-if [ -x "$GITLEAKS" ]; then
-  echo "-- without config: must find the synthetic value (gitleaks exits 1 when it finds something)"
-  set +e
-  "$GITLEAKS" dir src --no-banner --redact --verbose --log-level error > "$RESULTS/gitleaks-without-config.txt" 2>&1
-  bare=$?
-  set -e
-  echo "gitleaks exit=${bare}"; head -6 "$RESULTS/gitleaks-without-config.txt"
-
-  echo "-- with .gitleaks.toml: must find nothing (exit 0)"
-  set +e
-  "$GITLEAKS" dir src --config .gitleaks.toml --no-banner --redact --log-level error > "$RESULTS/gitleaks-with-config.txt" 2>&1
-  configured=$?
-  set -e
-  echo "gitleaks exit=${configured}"; cat "$RESULTS/gitleaks-with-config.txt"
-
-  echo "-- with config, a DIFFERENT secret must still be flagged (exception is not a blanket allowlist)"
-  mkdir -p local/tmp/gitleaks-probe
-  printf 'string api_key = "9f2c7a41d8e64b0fa3c5d1e7b8a2c4d6";\n' > local/tmp/gitleaks-probe/probe.cs
-  set +e
-  "$GITLEAKS" dir local/tmp/gitleaks-probe --config .gitleaks.toml --no-banner --redact --verbose --log-level error > "$RESULTS/gitleaks-other-secret.txt" 2>&1
-  other=$?
-  set -e
-  echo "gitleaks exit=${other}"; head -6 "$RESULTS/gitleaks-other-secret.txt"
-
-  if [ "$bare" -ne 1 ] || [ "$configured" -ne 0 ] || [ "$other" -ne 1 ]; then
-    echo "Gitleaks evidence unexpected: bare=${bare} configured=${configured} other=${other}" >&2
-    exit 1
-  fi
-else
-  echo "gitleaks binary not found at $GITLEAKS; install it in block 3"
-fi
+echo "== 6/6 stop the lab"
+docker compose down >/dev/null 2>&1 || true
 
 echo
-echo "Evidence written to ${RESULTS}/ and ${LOGS}/"
+if [ "$STEP_FAILURES" -ne 0 ]; then
+  echo "Evidence run FAILED: ${STEP_FAILURES} step(s) failed"
+  exit 1
+fi
+echo "Evidence run PASS: every step produced the expected exit code; outputs in ${EVIDENCE}/"

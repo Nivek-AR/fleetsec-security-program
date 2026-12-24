@@ -63,7 +63,7 @@ class Container:
         deadline = time.time() + 60
         while time.time() < deadline:
             try:
-                status, body = self.json("GET", "/api/v1/health")
+                status, body, _ = self.json("GET", "/api/v1/health")
                 if status == 200 and body.get("service") == "FleetSec.Api.Secure":
                     return
             except Exception:  # noqa: BLE001
