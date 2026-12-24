@@ -14,6 +14,14 @@ var urls = Environment.GetEnvironmentVariable("SIMS_URLS")
 builder.WebHost.UseUrls(urls.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
 var fleetPayApiKey = Environment.GetEnvironmentVariable("FLEETPAY_API_KEY") ?? string.Empty;
+if (string.IsNullOrWhiteSpace(fleetPayApiKey))
+{
+    var keyFile = Environment.GetEnvironmentVariable("FLEETPAY_API_KEY_FILE");
+    if (!string.IsNullOrWhiteSpace(keyFile) && File.Exists(keyFile))
+    {
+        fleetPayApiKey = File.ReadAllText(keyFile).Trim();
+    }
+}
 
 var app = builder.Build();
 
