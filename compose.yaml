@@ -6,7 +6,7 @@ name: fleetsec-lab
 #   export FLEETPAY_API_KEY=$(grep -o 'fpk_live_[0-9a-f]\{32\}' src/FleetSec.Api.Vulnerable/FleetPay.cs)
 #   docker compose up --build
 #
-# Host ports: vulnerable 18001, secure 18002, sims 18080..18082 (see README).
+# Host ports (loopback only, never LAN): vulnerable 18001, secure 18002, sims 18080..18082.
 
 services:
   sims:
@@ -23,9 +23,9 @@ services:
     environment:
       FLEETPAY_API_KEY: ${FLEETPAY_API_KEY:?export FLEETPAY_API_KEY with the synthetic lab key (see README)}
     ports:
-      - "18080:8080"
-      - "18081:8081"
-      - "18082:8082"
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:18081:8081"
+      - "127.0.0.1:18082:8082"
 
   vulnerable:
     build:
@@ -38,7 +38,7 @@ services:
       FLEETPAY_URL: http://fleetpay-sim:8081
       JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-fleetsec-local-dev-signing-key-0123456789abcdef}
     ports:
-      - "18001:8080"
+      - "127.0.0.1:18001:8080"
     depends_on:
       - sims
 
@@ -65,7 +65,7 @@ services:
       AUTH_BLOCK_MAX_SECONDS: "900"
       JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-fleetsec-local-dev-signing-key-0123456789abcdef}
     ports:
-      - "18002:8080"
+      - "127.0.0.1:18002:8080"
     depends_on:
       - sims
 
