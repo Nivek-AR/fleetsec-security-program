@@ -105,6 +105,10 @@ var allowedDiagHosts = (Environment.GetEnvironmentVariable("DIAG_ALLOWED_HOSTS")
 var app = builder.Build();
 Db.Initialize();
 
+// Dummy hash used when the account does not exist, so a failed login costs the same PBKDF2 work
+// (no user enumeration through response time).
+var dummyPasswordHash = PasswordHasher.Hash("fleetsec-dummy-password-not-a-real-account");
+
 var jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 var openApiPath = Path.Combine(AppContext.BaseDirectory, "openapi", "fleetsec-openapi-v1.yaml");
 var reportsDir = Path.Combine(AppContext.BaseDirectory, "reports");
@@ -183,8 +187,9 @@ app.MapPost("/api/v1/auth/login", async (HttpContext ctx, ILogger<Program> log) 
     }
 
     var user = Db.FindUser(req.Username);
-    var hash = user is null ? null : Db.FindPasswordHash(req.Username);
-    if (user is null || hash is null || !Passwords.Verify(req.Username, req.Password, hash))
+    var hash = (user is null ? null : Db.FindPasswordHash(req.Username)) ?? dummyPasswordHash;
+    var passwordOk = PasswordHasher.Verify(req.Password, hash, out var needsRehash);
+    if (user is null || !passwordOk)
     {
         log.LogWarning("auth.login failed for {Username}", req.Username);
         if (lockoutTracker.RecordFailure(req.Username, out var retryAfter))
@@ -196,6 +201,12 @@ app.MapPost("/api/v1/auth/login", async (HttpContext ctx, ILogger<Program> log) 
         }
 
         return Results.Json(new { error = "invalid_credentials" }, statusCode: StatusCodes.Status401Unauthorized);
+    }
+
+    if (needsRehash)
+    {
+        // Stored parameters are below the current defaults: upgrade the hash after a good login.
+        Db.UpdatePasswordHash(user.Username, PasswordHasher.Hash(req.Password!));
     }
 
     lockoutTracker.RecordSuccess(req.Username);
@@ -500,7 +511,7 @@ app.MapPost("/api/v1/users", async (HttpContext ctx, ILogger<Program> log) =>
     }
 
     const string role = "driver";
-    var id = Db.InsertUser(username, Passwords.Hash(username, password), role, displayName ?? username);
+    var id = Db.InsertUser(username, PasswordHasher.Hash(password), role, displayName ?? username);
     log.LogInformation("users.create id={Id} role={Role}", id, role);
     return Results.Json(new { id, username, role }, statusCode: StatusCodes.Status201Created);
 }).RequireAuthorization();

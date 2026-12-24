@@ -1,24 +1,6 @@
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Data.Sqlite;
 
 namespace FleetSec.Api.Secure;
-
-internal static class Passwords
-{
-    public static string Hash(string username, string password) =>
-        Convert.ToHexString(Rfc2898DeriveBytes.Pbkdf2(
-            password,
-            Encoding.UTF8.GetBytes("fleetsec-local-salt:" + username),
-            100_000,
-            HashAlgorithmName.SHA256,
-            32));
-
-    public static bool Verify(string username, string password, string expectedHash) =>
-        CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(Hash(username, password)),
-            Encoding.UTF8.GetBytes(expectedHash));
-}
 
 internal sealed record DriverRecord(
     int Id,
@@ -140,6 +122,16 @@ internal static class Db
             : null;
     }
 
+    public static bool UpdatePasswordHash(string username, string passwordHash)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE users SET password_hash = @password_hash WHERE username = @username";
+        cmd.Parameters.AddWithValue("@password_hash", passwordHash);
+        cmd.Parameters.AddWithValue("@username", username);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
     public static int InsertUser(string username, string passwordHash, string role, string displayName)
     {
         using var conn = Open();
@@ -177,7 +169,7 @@ internal static class Db
         cmd.CommandText = "INSERT INTO users (id, username, password_hash, role, display_name) VALUES (@id, @username, @hash, @role, @name)";
         cmd.Parameters.AddWithValue("@id", id);
         cmd.Parameters.AddWithValue("@username", username);
-        cmd.Parameters.AddWithValue("@hash", Passwords.Hash(username, DemoPassword));
+        cmd.Parameters.AddWithValue("@hash", PasswordHasher.Hash(DemoPassword));
         cmd.Parameters.AddWithValue("@role", role);
         cmd.Parameters.AddWithValue("@name", displayName);
         cmd.ExecuteNonQuery();
