@@ -1,6 +1,6 @@
 # command: python poc/run_pocs.py --logs-vulnerable local/logs/vulnerable.log --logs-secure local/logs/secure.log --json-output local/results/poc-matrix.json
-# date_utc: 2026-12-24T21:28:41Z
-# commit: 813a419
+# date_utc: 2026-12-24T21:33:58Z
+# commit: f143337
 # exit_code: 0
 
 ID    Vulnerabilidad                Vulnerable    Secure        Resultado
@@ -27,7 +27,7 @@ V-03 vulnerable: internal metadata stand-in (http://metadata-sim:8082/latest/met
 V-03 secure    : HTTP 400: {"error":"url_not_allowed"}
 V-04 vulnerable: external entity expanded: plate='FLEETSEC-CANARY-7d41c9e0' from /app/Fixtures/canary.txt
 V-04 secure    : HTTP 400: {"error":"invalid_xml"}
-V-05 vulnerable: supervisor created role=admin user escalated.4b27231f and reached /api/v1/admin/users
+V-05 vulnerable: supervisor created role=admin user escalated.a27bd8d6 and reached /api/v1/admin/users
 V-05 secure    : HTTP 400: {"error":"role_not_assignable"}
 V-06 vulnerable: read /etc/passwd outside the reports directory via ../../../../etc/passwd (root entry present)
 V-06 secure    : HTTP 400: {"error":"invalid_file"}

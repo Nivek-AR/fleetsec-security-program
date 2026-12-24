@@ -10,7 +10,7 @@ ejecutar nada. Cada archivo empieza con:
 # exit_code: código de salida real del comando
 ```
 
-- **Fecha de la corrida:** 2026-12-24 (UTC), `commit 813a419`.
+- **Fecha de la corrida:** 2026-12-24 (UTC), `commit f143337`.
 - **Cómo se regenera:** `bash scripts/run-evidence.sh` (levanta el compose con un comando, corre todo y
   reescribe esta carpeta).
 - **Entorno:** Docker Desktop, contenedores Linux, `.NET 10.0.401`, Python 3.13 (solo stdlib),
