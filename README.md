@@ -4,7 +4,7 @@ Programa de seguridad para **FleetSec S.A.S.** (prueba técnica de Ingeniería d
 Todos los datos, usuarios y credenciales del repositorio son **ficticios**.
 
 Estado de avance: **bloques 1 y 2 ejecutados en local** (base documental + aplicación con V-01..V-13,
-PoC y remediación). Bloques 3 a 9 pendientes (ver "Próximos pasos").
+PoC, remediación y ronda de correcciones de la revisión). Bloques 3 a 9 pendientes (ver "Próximos pasos").
 
 ## 1. Qué hay en este repositorio
 
@@ -16,35 +16,44 @@ PoC y remediación). Bloques 3 a 9 pendientes (ver "Próximos pasos").
 | `docs/threat-model.md` | Modelo de amenazas (activos, STRIDE, controles) |
 | `docs/adr/` | ADRs de la arquitectura congelada: 0001 .NET 10, 0002 OIDC, 0003 cuenta única sin Organizations, 0004 endpoints sin NAT, 0005 buckets separados, 0006 break-glass, 0007 entrega de imagen al laboratorio |
 | `docs/secrets-policy.md` | Política de secretos y la única excepción de Gitleaks |
-| `docs/findings.md` | Fichas V-01..V-13: CVSS v3.1, PoC, remediación y doble prueba |
+| `docs/findings.md` | Fichas V-01..V-13: CVSS v3.1 **independiente**, PoC, remediación y doble prueba |
 | `docs/traceability-matrix.md` | Matriz de trazabilidad por requisito |
-| `poc/` | Suite PoC en Python (stdlib) + calculadora CVSS v3.1 + pruebas de flujo legítimo |
+| `poc/` | Suite PoC en Python (stdlib), calculadora CVSS v3.1, pruebas de flujo legítimo y pruebas de regresión |
+| `tests/FleetSec.Api.Secure.Tests/` | Pruebas unitarias/integración (xunit) de JWT, contraseñas, redirecciones, rate limit, logging y hardening |
 | `lab/FleetSec.Sims/` | Servicios internos simulados: `diag-sim`, `fleetpay-sim`, `metadata-sim` |
+| `lab/FleetSec.Secrets/` | Generador de secretos efímeros del laboratorio (volumen Docker, nunca en archivos del repo) |
 | `compose.yaml`, `docker/` | Entorno local completo (imágenes base pinneadas por digest) |
-| `scripts/run-evidence.sh` | Corrida de evidencia: PoC, logs reales, flujo legítimo, CVSS y Gitleaks |
+| `scripts/run-evidence.sh` | Corrida de evidencia completa: escribe salidas limpias en `evidence/` |
+| `evidence/` | Evidencia revisable por el evaluador: fecha, commit, comando y código de salida de cada prueba |
 
 No se versiona: `.atl/` (carpeta de la herramienta), `local/` (plan de trabajo, logs y resultados) y
 `Prueba/` (enunciado de la prueba). Ver `.gitignore`.
 
 ## 2. Setup local — un comando
 
-Requisitos: Docker Desktop con contenedores Linux y Python 3.11+ (solo stdlib) para el PoC.
+Requisito: **solo Docker** (Docker Desktop en Windows/macOS o Docker Engine con el plugin `compose`
+en Linux) y Python 3.11+ solo para ejecutar los PoC.
 
 ```bash
-export FLEETPAY_API_KEY=$(grep -o 'fpk_live_[0-9a-f]\{32\}' src/FleetSec.Api.Vulnerable/FleetPay.cs)
 docker compose up --build
 ```
 
-La key sintética se **deriva del código vulnerable** (V-10): no se agrega ningún literal nuevo al
-repositorio y `compose.yaml` la toma del entorno.
+No hay que exportar ninguna variable antes. No se escribe ningún secreto en archivos del repositorio:
+- el servicio `secrets-init` genera en un volumen Docker efímero una clave JWT HS256 de 48 bytes
+  aleatorios y deriva la credencial sintética de V-10 del código fuente vulnerable;
+- `FleetSec.Api.Secure` se niega a arrancar si su clave no se le entrega (`JWT_SIGNING_KEY` /
+  `JWT_SIGNING_KEY_FILE`), si tiene menos de 256 bits de material (medidos en bytes) o si es una
+  clave conocida/de desarrollo;
+- el contenedor `secure` corre como usuario no root.
 
-Servicios y puertos en el host:
+Servicios y puertos en el host (todos en **127.0.0.1**, nunca en la interfaz de red):
 
 | Servicio | URL host | Uso |
 |---|---|---|
 | `vulnerable` | http://127.0.0.1:18001 | `FleetSec.Api.Vulnerable` |
 | `secure` | http://127.0.0.1:18002 | `FleetSec.Api.Secure` |
 | `sims` | 18080 (`diag-sim`), 18081 (`fleetpay-sim`), 18082 (`metadata-sim`) | servicios internos simulados |
+| `dynamodb-local` | http://127.0.0.1:18000 | DynamoDB Local para la demo de estado compartido del rate limiter |
 
 Usuarios semilla ficticios (contraseña `FleetSec!Demo2026`):
 
@@ -61,16 +70,30 @@ Usuarios semilla ficticios (contraseña `FleetSec!Demo2026`):
 bash scripts/run-evidence.sh
 ```
 
-El script levanta el compose, genera tráfico, vuelca los logs reales de ambos contenedores y corre:
+Levanta el compose con un entorno limpio, genera tráfico, reinicia las APIs para tener estado limpio,
+vuelca los logs reales (que quedan en `local/logs/`, fuera de git) y ejecuta todas las pruebas. Cada
+salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` y `# exit_code`.
+Índice en `evidence/README.md`. Pasos:
 
-1. `poc/run_pocs.py` → matriz V-01..V-13 (Vulnerable debe EXPLOTAR, Secure debe BLOQUEAR).
-2. `poc/tests/legit_flows.py` → flujos legítimos contra Secure.
-3. `poc/verify_cvss.py` → cada vector CVSS v3.1 contra su puntuación de referencia.
-4. Gitleaks: detecta la key sintética sin configuración, la ignora con `.gitleaks.toml` y sigue
-   detectando otro secreto distinto.
+| Paso | Qué prueba |
+|---|---|
+| `poc-matrix` | Matriz V-01..V-13: Vulnerable explota, Secure bloquea |
+| `legit-flows` | 23 flujos legítimos contra Secure |
+| `cvss-validation` | 13 vectores CVSS v3.1 independientes contra su puntuación declarada |
+| `password-cost` | Costo medido de un login (PBKDF2-HMAC-SHA256, 600.000 iteraciones) |
+| `regression-redirects-v13` | 19 variantes de bypass de open redirect rechazadas + 5 rutas legítimas |
+| `regression-ssrf-redirects-v03` | Redirecciones hacia metadata/loopback/IP privada/externos rechazadas; redirección permitida seguida; 502 sin internos |
+| `regression-logging-v08` | Logs reales: Secure solo registra `driver_id`; Vulnerable sigue filtrando PII |
+| `secure-hardening-check` | Chequeo estático + sondas de runtime de la familia de fallas de Secure |
+| `secure-startup-jwt-key` | Secure no arranca sin clave / con clave débil o conocida; arranca y valida JWT con clave válida |
+| `regression-rate-limit-v07` | Capas por IP, IP+cuenta y volumen global, bloqueo progresivo, expiración, sin enumeración y **dos réplicas con DynamoDB Local** |
+| `exposure-check` | Puertos solo en loopback: no responden en la IP de la LAN |
+| `gitleaks-*` | Detecta la credencial sintética sin config, la ignora con `.gitleaks.toml`, y sigue detectando otro secreto |
+| `dotnet-restore-locked` | `dotnet restore --locked-mode` en los 5 proyectos |
+| `dotnet-test-secure` | Pruebas xunit (77) incluida la integración con DynamoDB Local |
+| `lab-setup-check` | Compose sin variables exportadas, sin `.env`, secretos solo en el volumen y regenerados |
 
-Los resultados quedan en `local/results/` y los logs en `local/logs/` (ambos fuera de git). Para
-bajar el entorno: `docker compose down`.
+Para bajar el entorno: `docker compose down`.
 
 ## 4. Superficie de la API
 
@@ -91,9 +114,9 @@ bajar el entorno: `docker compose down`.
 | `GET /api/v1/fleet/payments` | JWT | V-10 (credencial embebida) |
 | Cualquier respuesta | — | V-11 (CORS), V-12 (cabeceras) |
 
-## 5. Resultados del bloque 2
+## 5. Resultados
 
-Matriz reproducida con `bash scripts/run-evidence.sh` (evidencia en `local/results/poc-matrix.txt`):
+Matriz reproducida con `bash scripts/run-evidence.sh` (evidencia en `evidence/poc-matrix.txt`):
 
 | ID | Vulnerabilidad | Vulnerable | Secure |
 |---|---|---|---|
@@ -111,33 +134,60 @@ Matriz reproducida con `bash scripts/run-evidence.sh` (evidencia en `local/resul
 | V-12 | Cabeceras ausentes (bonus) | EXPLOTADO | BLOQUEADO |
 | V-13 | Open Redirect (bonus) | EXPLOTADO | BLOQUEADO |
 
-Flujos legítimos contra Secure: 23/23 en PASS (ver `local/results/legit-flows.txt`).
-CVSS v3.1: 13/13 vectores coinciden con su puntuación de referencia.
+### CVSS v3.1 independiente
+
+Cada hallazgo se puntúa solo con su vector real según el código (sin encadenar con V-02). La
+cadena `V-02 → endpoints autenticados` se documenta aparte en `docs/findings.md` y no cambia los
+puntajes. Resultado (`evidence/cvss-validation.txt`):
+
+| ID | Vector | Score | PDF ref |
+|---|---|---|---|
+| V-01 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H` | 8.8 | 9.8 |
+| V-02 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N` | 9.1 | 9.1 |
+| V-03 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H` | 8.8 | 8.8 |
+| V-04 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:N/A:N` | 7.7 | 8.6 |
+| V-05 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N` | 8.1 | 8.1 |
+| V-06 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 | 7.5 |
+| V-07 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N` | 7.5 | 7.5 |
+| V-08 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 | 7.5 |
+| V-09 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 | 6.5 |
+| V-10 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N` | 8.6 | 9.0 |
+| V-11 | `CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N` | 3.1 | bonus |
+| V-12 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N` | 4.3 | bonus |
+| V-13 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N` | 6.1 | bonus |
+
+Las diferencias con el PDF (V-01, V-04, V-06, V-08, V-10) se explican ficha por ficha en
+`docs/findings.md`: en todos los casos el PDF asume `PR:N` mientras el endpoint real exige sesión
+(`PR:L`), y en V-10 el servicio simulado solo permite lectura.
 
 ### Mapa herramienta → V-ID (versión de los bloques 1-2)
 
-| V-ID | PoC Python (bloque 2) | Gitleaks | Semgrep / ZAP / Trivy (bloque 3) |
-|---|---|---|---|
-| V-01 | sí | no | Semgrep (regla propia de SQL concatenado); ZAP no cubre en profundidad |
-| V-02 | sí | no | Semgrep (validación JWT); **ZAP no cubre** |
-| V-03 | sí | no | Semgrep (URL sin allowlist) |
-| V-04 | sí | no | Semgrep (XmlResolver activo) |
-| V-05 | sí | no | Semgrep (binding con `role`) |
-| V-06 | sí | no | Semgrep (Path.Combine sin validación) |
-| V-07 | sí | no | ZAP no detecta lockout; **ZAP no cubre** |
-| V-08 | sí (logs reales) | no | Semgrep (interpolación de PII en log); **ZAP no cubre** |
-| V-09 | sí | no | Semgrep (falta de verificación de propiedad) |
-| V-10 | sí | **sí** + excepción | **ZAP no cubre**; Semgrep complementa |
-| V-11 | sí | no | Semgrep (CORS con `*`/reflejo) |
-| V-12 | sí | no | Semgrep (middleware de cabeceras ausente) |
-| V-13 | sí | no | Semgrep (redirect sin allowlist) |
+| V-ID | PoC Python (bloque 2) | Regresión / unitarias | Gitleaks | Semgrep / ZAP / Trivy (bloque 3) |
+|---|---|---|---|---|
+| V-01 | sí | — | no | Semgrep (regla propia de SQL concatenado); ZAP no cubre en profundidad |
+| V-02 | sí | `JwtKeyTests` + `secure-startup-jwt-key` | no | Semgrep (validación JWT); **ZAP no cubre** |
+| V-03 | sí | `DiagnosticsClientTests` + `regression-ssrf-redirects-v03` | no | Semgrep (URL sin allowlist) |
+| V-04 | sí | `secure-hardening-check` | no | Semgrep (XmlResolver activo) |
+| V-05 | sí | — | no | Semgrep (binding con `role`) |
+| V-06 | sí | — | no | Semgrep (Path.Combine sin validación) |
+| V-07 | sí | `RateLimitTests` + `DynamoDbRateLimitStoreTests` + `regression-rate-limit-v07` | no | ZAP no detecta lockout; **ZAP no cubre** |
+| V-08 | sí (logs reales) | `PiiLoggingTests` + `regression-logging-v08` | no | Semgrep (interpolación de PII en log); **ZAP no cubre** |
+| V-09 | sí | — | no | Semgrep (falta de verificación de propiedad) |
+| V-10 | sí | `lab-setup-check` | **sí** + excepción | **ZAP no cubre**; Semgrep complementa |
+| V-11 | sí | `secure-hardening-check` | no | Semgrep (CORS con `*`/reflejo) |
+| V-12 | sí | `secure-hardening-check` | no | Semgrep (middleware de cabeceras ausente) |
+| V-13 | sí | `RedirectGuardTests` + `regression-redirects-v13` | no | Semgrep (redirect sin allowlist) |
 
 ## 6. Secretos
 
 Ver `docs/secrets-policy.md`. Resumen: el repositorio es público y no contiene secretos reales. La
 credencial de V-10 es **sintética**, solo la acepta el `fleetpay-sim` local, y tiene **una única
 excepción** en `.gitleaks.toml` (razón, fecha 2026-12-24, responsable Kevin Avilez), anclada al valor
-exacto. La protección de push de GitHub permanece activa.
+exacto. El `compose.yaml` no contiene secretos: se generan en un volumen Docker efímero al arrancar.
+
+**Push protection (solo lo verificado):** el repositorio tiene `secret_scanning_push_protection`
+`enabled` (consultado por API) y el push de la rama fue aceptado. No se afirma nada más: no se
+verificó si GitHub inspeccionó o no el valor sintético.
 
 ## 7. Reporte de IA
 
@@ -145,32 +195,79 @@ exacto. La protección de push de GitHub permanece activa.
 
 | Herramienta | Tarea | Resultado |
 |---|---|---|
-| Pi (orquestador, modelo DeepSeek) | Estructura del repo, contrato OpenAPI, `FleetSec.Api.Vulnerable`, suite PoC, compose, documentación | Código y evidencia de los bloques 1-2 |
-| Subagente `gentle-ai-worker` (mismo modelo) | `FleetSec.Api.Secure` con las 13 remediaciones a partir de la API vulnerable | Build limpio y remediaciones verificadas con el PoC |
-| Pi | Validación de vectores CVSS v3.1 con calculadora propia | 13/13 puntuaciones coinciden |
+| Pi (orquestador) | Estructura del repo, contrato OpenAPI, `FleetSec.Api.Vulnerable`, suite PoC, compose, documentación, correcciones de la revisión | Código y evidencia de los bloques 1-2 |
+| Subagente `gentle-ai-worker` | `FleetSec.Api.Secure` inicial con las 13 remediaciones a partir de la API vulnerable | Base que luego fue corregida en la revisión |
+| Pi | Validación de vectores CVSS v3.1 con calculadora propia | 13/13 coinciden con la puntuación declarada |
 
 ### 7.2 Errores reales de la IA y cómo se detectaron y corrigieron
 
-1. **Dependencia vulnerable silenciosa.** El primer `dotnet build` falló con `NU1903`:
-   `Microsoft.Data.Sqlite 10.0.0` arrastra `SQLitePCLRaw.lib.e_sqlite3 2.1.11` con la vulnerabilidad
-   alta GHSA-2m69-gcr7-jv3q, y `TreatWarningsAsErrors` lo convirtió en error. Se corrigió subiendo
-   `Microsoft.Data.Sqlite` a 10.0.16 (y en Secure, `Microsoft.AspNetCore.Authentication.JwtBearer`
-   10.0.16 más `Microsoft.Bcl.Cryptography` 10.0.16, que la propia IA agregó tras otro `NU1903`). Lección:
-   la advertencia era un hallazgo real de SCA, no ruido.
-2. **Variable que tapaba un módulo.** `poc/common.py` definía una función `http` sobre
-   `import http.client`; el primer PoC explotó con `AttributeError: 'function' object has no attribute
-   'client'`. Detectado al correr la suite contra la API local (no en revisión de código) y corregido
-   con `import http.client as http_client`.
-3. **PoC de path traversal que dependía del sistema de archivos.** En Windows (host) el payload
-   `../../../../etc/passwd` no existe; la corrida local daba `404` y el PoC lo reportaba como no
-   explotado. Se verificó que en el contenedor Linux sí explota y se decidió que la evidencia oficial
-   corre siempre en el compose: la lección es que un PoC debe declarar su entorno.
-4. **Puertos del host ocupados.** La primera propuesta usaba 8080/8081/8082 en el host; 8080 estaba
-   ocupado por otro servicio y el primer run devolvió el 400 de ese servicio, no el del lab. Se
-   comprobaron los puertos y se movieron a 18001/18002/18080-18082.
-5. **Descarga de imagen bloqueada.** `python:3.13-alpine` nunca terminó de descargarse para el
-   contenedor de servicios simulados. En lugar de reintentar, los simulados se reescribieron en .NET
-   (`lab/FleetSec.Sims`) y el compose solo usa las imágenes `dotnet` ya pinneadas por digest.
+**Ronda inicial (bloques 1-2):**
+
+1. **Dependencia vulnerable silenciosa.** `dotnet build` falló con `NU1903`:
+   `Microsoft.Data.Sqlite 10.0.0` arrastra `SQLitePCLRaw.lib.e_sqlite3 2.1.11` (GHSA-2m69-gcr7-jv3q,
+   HIGH). Corregido subiendo a `Microsoft.Data.Sqlite 10.0.16` y, en Secure, `JwtBearer 10.0.16` +
+   `Microsoft.Bcl.Cryptography 10.0.16`.
+2. **Una función tapaba un módulo.** `poc/common.py` definía `http()` sobre `import http.client`; la
+   suite explotó con `AttributeError`. Corregido con `import http.client as http_client`.
+3. **PoC dependiente del sistema de archivos.** V-06 daba `404` en Windows (no existe `/etc/passwd`);
+   la evidencia oficial corre siempre en el contenedor Linux.
+4. **Puertos del host ocupados.** 8080/8081/8082 estaban tomados; se movieron a 18001/18002/18080-18082.
+5. **Imagen Python que no descargaba.** Los simulados se reescribieron en .NET reutilizando las
+   imágenes `dotnet` pinneadas.
+6. **PoC V-10 resolviendo un hostname del compose desde el host.** Corregido con
+   `http://127.0.0.1:18081` como destino por defecto.
+7. **V-08 sin logs (dos pasadas).** El warm-up excluía V-08 y el lockout ensuciaba el conteo;
+   corregido con warm-up completo + `docker compose restart` + volcado de logs.
+8. **Gitleaks devolviendo 1 y abortando el script.** El exit 1 "con hallazgo" es lo esperado sin
+   config; el script ahora captura y valida códigos (`1/0/1`).
+
+**Ronda de revisión de bloques 1 y 2 (defectos reales en Secure detectados por la revisión):**
+
+9. **Clave de firma JWT de respaldo en el código.** `Jwt.cs` de Secure usaba
+   `JWT_SIGNING_KEY ?? "fleetsec-local-dev-signing-key-0123456789abcdef"`. Detectado en la revisión
+   de código; corregido con `JwtKey.cs` (clave obligatoria y externa, >= 256 bits medidos en bytes,
+   rechazo de claves conocidas y de baja entropía, negativa a arrancar) y pruebas de arranque.
+10. **Hash de contraseña con salt fijo derivado del usuario.** `Passwords.Hash` usaba
+    `"fleetsec-local-salt:" + username` con 100.000 iteraciones. Corregido a PBKDF2-HMAC-SHA256
+    600.000 con salt aleatorio por contraseña y parámetros guardados junto al hash
+    (`pbkdf2-sha256$600000$salt$hash`), rehash tras login si los parámetros quedaron viejos, y hash
+    dummy para no filtrar existencia por tiempo.
+11. **Open redirect se saltaba con `/\evil.example`.** La validación solo miraba `/`, `//` y `:`.
+    Detectado por la revisión (los navegadores normalizan `\` a `/`); corregido con
+    `RedirectGuard.IsSafeLocal` (decodifica hasta dos niveles, rechaza backslash, `//`, `%2f/%5c/%09`,
+    `..`, `:` y esquemas) y 19 casos de regresión.
+12. **SSRF seguía redirecciones automáticamente.** `HttpClient` por defecto sigue 302; una
+    redirección desde el host permitido saltaba la allowlist, y además el error devolvía
+    `ex.Message`. Detectado en la revisión; corregido con `DiagnosticsClient` +
+    `AllowAutoRedirect = false` + validación por salto + errores genéricos (`502 fetch_failed`).
+13. **Rate limiting solo por usuario y en memoria.** No frenaba credential stuffing por IP, permitía
+    bloquear cuentas ajenas y no compartía estado entre réplicas. Detectado en la revisión;
+    rediseñado con tres capas progresivas y temporales (`RateLimiter`), interfaz `IRateLimitStore`,
+    memoria acotada y DynamoDB con TTL, sin enumeración de usuarios.
+14. **Secure construía mensajes de log con PII.** `LogDriverAccess` armaba un payload JSON con
+    nombre/documento/correo/teléfono y lo logueaba en los cinco niveles. Detectado en la revisión;
+    corregido para registrar solo `driver_id`, con la redacción como respaldo (ampliada a scopes) y
+    pruebas en niveles, excepciones y scopes.
+15. **Commit con pruebas en rojo.** En esta ronda se creó el commit `5818e5b` con 5 pruebas de
+    `DiagnosticsClientTests` fallando porque la salida pasaba por `| tail` y el código de salida del
+    pipeline enmascaraba el fallo de `dotnet test`. Detectado al revisar el log de la prueba y
+    corregido con `git commit --amend` tras arreglar el test; a partir de ahí la evidencia valida
+    códigos de salida de forma explícita.
+16. **Bug en el stub de la prueba de redirecciones.** `Query["to=".Length..]` se comía el `?` y
+    generaba `Location: =http://evil...`; detectado porque la prueba falló y corregido con un
+    `QueryValue` explícito.
+17. **Bug en el arnés del rate limit en Python.** `self.json()` devuelve 3 valores y el bucle de
+    health los desempaquetaba en 2 dentro de `try/except`, tragándose el `ValueError` durante 60 s.
+    Detectado al ver el timeout del contenedor y corregido desempaquetando los 3 valores.
+18. **Falso positivo del chequeo de hardening.** Marcaba `ex.Message` del mensaje de arranque por
+    stderr (`FATAL:`) como fuga en respuesta HTTP; refinado para mirar solo líneas que no son
+    `Console.Error`.
+19. **Endpoint de DynamoDB ignorado por orden de configuración.** En la prueba de integración,
+    `new AmazonDynamoDBConfig { ServiceURL = url, RegionEndpoint = ... }` reseteaba el `ServiceURL`
+    al fijar la región y la petición se iba al endpoint público de AWS (error "The security token
+    included in the request is invalid"). Detectado por la corrida de evidencia (`dotnet test` en
+    rojo); corregido centralizando la construcción del cliente (`CreateClient`: región primero,
+    `ServiceURL` después) y usado por la app y las pruebas.
 
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 
@@ -188,11 +285,11 @@ funciona o no está permitido y queda registrado en el archivo local del plan.
 
 ## 9. Desafíos y próximos pasos
 
-Desafíos encontrados: las puntuaciones CVSS de referencia del PDF (V-04 8.6, V-06/V-07/V-08 7.5) no
-alcanzan con `PR:L` sobre HTTP normal, así que los vectores documentan el supuesto de encadenamiento
-con V-02 (`PR:N`); el PoC de V-08 necesita los logs reales del contenedor, lo que obliga a dos pasadas
-de la suite; y el laboratorio local no puede usar `169.254.169.254`, por lo que el recurso interno se
-representa con `metadata-sim`.
+Desafíos encontrados en la revisión: las capas de rate limit necesitan estado compartido y expirar
+siempre (se resolvió con DynamoDB TTL y escrituras condicionales, con fallback conservador ante
+contención); la redirección de la V-13 exige decodificar antes de validar para no dejar pasar `%5c`;
+y el laboratorio local no puede usar `169.254.169.254`, por lo que el recurso interno se representa
+con `metadata-sim`.
 
 Próximos pasos (bloques 3-9):
 

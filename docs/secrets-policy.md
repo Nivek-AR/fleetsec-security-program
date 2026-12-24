@@ -31,7 +31,7 @@ compose.
 |---|---|
 | AWS desde GitHub Actions | OIDC con trust policy restringida a repo + environment, `id-token: write` solo en el job de AWS |
 | AWS desde la sesión de ejecución | credenciales temporales con MFA (propuesta de Pi en la anotación de acceso a AWS); nunca root, nunca access key |
-| API en ejecución | variables de entorno leídas en arranque (`FLEETPAY_API_KEY`, `JWT_SIGNING_KEY`, `FLEETPAY_URL`, `DIAG_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`) |
+| API en ejecución | variables de entorno o archivos montados leídos en arranque (`FLEETPAY_API_KEY`/`FLEETPAY_API_KEY_FILE`, `JWT_SIGNING_KEY`/`JWT_SIGNING_KEY_FILE`, `FLEETPAY_URL`, `DIAG_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`). Secure se niega a arrancar si la clave JWT falta, tiene menos de 256 bits de material (medidos en bytes) o es conocida |
 | API en AWS | Secrets Manager entregado a la tarea ECS por su IAM role (no en la definición desplegada) |
 | Credencial de RDS | Secrets Manager con rotación de 30 días mediante Lambda dentro de la VPC (acceso a RDS y al endpoint de Secrets Manager, permisos solo sobre ese secreto y su clave KMS, SG y logs propios) |
 | Estado de Terraform | bucket dedicado con SSE-KMS, versionado y `use_lockfile` (ADR-0005) |
@@ -61,9 +61,9 @@ Detalles de esa única excepción:
   genérica que silencie `generic-api-key`.
 - El valor solo aparece en: el código de `FleetSec.Api.Vulnerable` (la vulnerabilidad), el propio
   `.gitleaks.toml` y la documentación que lo cita. En `FleetSec.Api.Secure` no hay ningún literal.
-- Prueba de que no oculta una falla de Secure: una corrida de Gitleaks contra el árbol de Secure con la
-  excepción activa no reporta ningún hallazgo nuevo, y el pipeline (bloque 3) verifica además que un
-  secreto temporal no autorizado (canary) sí se bloquea.
+- Prueba de que no oculta una falla de Secure: la excepción está anclada al valor exacto, así que
+  Gitleaks con la excepción activa no reporta nada en todo `src/` (`evidence/gitleaks-with-config.txt`),
+  y un secreto distinto en el mismo árbol sí se sigue detectando (`evidence/gitleaks-other-secret.txt`).
 
 ## 6. Remediación de V-10 (referencia)
 

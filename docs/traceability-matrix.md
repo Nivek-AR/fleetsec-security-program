@@ -1,7 +1,8 @@
 # Matriz de trazabilidad — FleetSec Security Program
 
-Estado al cierre de los bloques 1 y 2 (2026-12-24). Evidencia reproducible con
-`bash scripts/run-evidence.sh`; salidas en `local/results/` (fuera de git).
+Estado al cierre de los bloques 1 y 2 **con la ronda de correcciones de la revisión** (2026-12-24).
+Evidencia reproducible con `bash scripts/run-evidence.sh`; salidas limpias en `evidence/` (versionadas,
+con fecha, commit, comando y código de salida) y resultados crudos en `local/results/` (fuera de git).
 
 Estados: **PASS** (implementado y probado con evidencia real) · **Parcial** · **Pendiente** · **N/A**.
 La columna "Validación Kevin" queda **Pendiente** en todas las filas: se marca cuando Kevin vio ejecutar
@@ -9,50 +10,69 @@ el ataque, reprodujo la prueba correctiva y puede explicar el CVSS y la remediac
 
 ## A. Bloque 1 — Base documental
 
-| ID | Requisito | Implementación | Prueba ofensiva | Prueba correctiva | Flujo legítimo | Herramienta | Evidencia | Estado | Validación Kevin |
-|---|---|---|---|---|---|---|---|---|---|
-| B1-01 | Estructura del repo | `src/` (2 APIs), `lab/`, `poc/`, `docs/`, `docker/`, `compose.yaml`, `scripts/` | — | — | — | git | árbol del repo; `git log` | PASS | Pendiente |
-| B1-02 | Modelo de amenazas | `docs/threat-model.md` (activos, actores, STRIDE, 13 V-IDs, supuestos) | — | — | — | revisión | `docs/threat-model.md` | PASS | Pendiente |
-| B1-03 | ADRs (7) | `docs/adr/0001..0007` (.NET 10, OIDC, cuenta única, endpoints sin NAT, buckets separados, break-glass, entrega de imagen al lab) | — | — | — | revisión | `docs/adr/` | PASS | Pendiente |
-| B1-04 | Política de secretos | `docs/secrets-policy.md` + `.gitleaks.toml` | Gitleaks sobre `src/` | Excepción anclada al valor exacto | Otro secreto sigue detectado | Gitleaks 8.30.1 | `local/results/gitleaks-without-config.txt`, `gitleaks-with-config.txt`, `gitleaks-other-secret.txt` | PASS | Pendiente |
-| B1-05 | Matriz de trazabilidad | este documento | — | — | — | — | `docs/traceability-matrix.md` | PASS | Pendiente |
-| B1-06 | Preflight AWS (estado de cuenta, crédito, servicios, AZ por ID) | — | — | — | — | AWS CLI | — | Pendiente (cuenta AWS no conectada; se hace antes del bloque 4) | Pendiente |
+| ID | Requisito | Implementación | Evidencia | Estado | Validación Kevin |
+|---|---|---|---|---|---|
+| B1-01 | Estructura del repo | `src/` (2 APIs), `lab/` (sims + secrets), `poc/`, `tests/`, `docs/`, `docker/`, `compose.yaml`, `scripts/`, `evidence/` | árbol del repo; `git log` | PASS | Pendiente |
+| B1-02 | Modelo de amenazas | `docs/threat-model.md` | `docs/threat-model.md` | PASS | Pendiente |
+| B1-03 | ADRs (7) | `docs/adr/0001..0007` | `docs/adr/` | PASS | Pendiente |
+| B1-04 | Política de secretos | `docs/secrets-policy.md` + `.gitleaks.toml` | `evidence/gitleaks-*.txt` | PASS | Pendiente |
+| B1-05 | Matriz de trazabilidad | este documento | `docs/traceability-matrix.md` | PASS | Pendiente |
+| B1-06 | Preflight AWS | — | — | Pendiente (cuenta AWS no conectada) | Pendiente |
 
 ## B. Bloque 2 — Aplicación, PoC y remediación
 
-| ID | Requisito | Implementación | Prueba ofensiva (Vulnerable) | Prueba correctiva (Secure) | Flujo legítimo | Herramienta | Evidencia | Estado | Validación Kevin |
-|---|---|---|---|---|---|---|---|---|---|
-| B2-01 | V-01 SQL Injection (CWE-89, 9.8) | `Vehicles` en ambas APIs | `poc/v01_sqli.py`: UNION extrae `users` | Consulta parametrizada + regex de placa → `400 invalid_plate` | `plate=FLT001` devuelve 1 vehículo | PoC Python | `poc-matrix.txt` V-01; `legit-flows.txt` filas 6-7 | PASS | Pendiente |
-| B2-02 | V-02 JWT `alg:none` (CWE-345, 9.1) | `Jwt.Validate` (Vulnerable) / `AddJwtBearer` HS256 (Secure) | `poc/v02_jwt_alg_none.py`: sesión admin forjada | `401 unauthenticated` | Login semilla + `/auth/me` | PoC Python | `poc-matrix.txt` V-02; `legit-flows.txt` filas 3-5 | PASS | Pendiente |
-| B2-03 | V-03 SSRF (CWE-918, 8.8) | `/api/v1/diagnostics/fetch` | `poc/v03_ssrf.py`: alcanza `metadata-sim` (equivalente a 169.254.169.254) | Allowlist de host + rechazo de IP/localhost → `400 url_not_allowed` | `http://diag-sim:8080/status` → `200 ok` | PoC Python | `poc-matrix.txt` V-03; `legit-flows.txt` fila 11 | PASS | Pendiente |
-| B2-04 | V-04 XXE (CWE-611, 8.6) | `/api/v1/telemetry/import` | `poc/v04_xxe.py`: entidad externa lee `canary.txt` | `DtdProcessing.Prohibit` + `XmlResolver = null` → `400 invalid_xml` | XML sin DTD importa `speed=88` | PoC Python | `poc-matrix.txt` V-04; `legit-flows.txt` fila 12 | PASS | Pendiente |
-| B2-05 | V-05 Mass Assignment (CWE-915, 8.1) | `POST /api/v1/users` | `poc/v05_mass_assignment.py`: `role=admin` + acceso a `/admin/users` | Rechazo de `role` → `400 role_not_assignable` | Alta sin `role` → `201 role=driver` y login OK | PoC Python | `poc-matrix.txt` V-05; `legit-flows.txt` filas 13-16 | PASS | Pendiente |
-| B2-06 | V-06 Path Traversal (CWE-22, 7.5) | `/api/v1/reports/download` | `poc/v06_path_traversal.py`: lee `/etc/passwd` | Regex de nombre + contención canónica → `400 invalid_file` | Descarga de CSV legítimo | PoC Python | `poc-matrix.txt` V-06; `legit-flows.txt` fila 10 | PASS | Pendiente |
-| B2-07 | V-07 Missing Rate Limiting (CWE-307, 7.5) | `POST /api/v1/auth/login` | `poc/v07_rate_limit.py`: 8/8 intentos sin throttle | Lockout 5 intentos → `429` + `Retry-After` | Contraseña correcta bloqueada en ventana; `supervisor.demo` → `200` | PoC Python | `poc-matrix.txt` V-07; `legit-flows.txt` fila 3 | PASS | Pendiente |
-| B2-08 | V-08 Logging de PII (CWE-359 / Ley 1581, 7.5) | `LogDriverAccess` + `PiiLogging.cs` | `poc/v08_pii_logging.py`: PII en TRACE..ERROR (incluye excepción) | `PiiRedactingLoggerProvider` redacta mensaje y excepción en los 5 niveles | Respuesta de la API conserva los datos del propio conductor | PoC Python sobre logs reales (`docker compose logs`) | `poc-matrix.txt` V-08; `local/logs/vulnerable.log`, `secure.log` | PASS | Pendiente |
-| B2-09 | V-09 IDOR (CWE-639, 6.5) | `GET /api/v1/drivers/{id}` | `poc/v09_idor.py`: driver 1 lee driver 2 | Verificación de propiedad → `403 forbidden` | Conductor lee su propia ficha; admin lista usuarios | PoC Python | `poc-matrix.txt` V-09; `legit-flows.txt` filas 8-9, 15 | PASS | Pendiente |
-| B2-10 | V-10 Hardcoded Credentials (CWE-798, 9.0) | `FleetPay.cs` + excepción única | `poc/v10_hardcoded_credentials.py`: extrae la key y `fleetpay-sim` la acepta | `FLEETPAY_API_KEY` por entorno; sin literal en Secure | `/api/v1/fleet/payments` → `200` con la key del entorno | PoC + Gitleaks | `poc-matrix.txt` V-10; `gitleaks-*.txt`; `legit-flows.txt` fila 17 | PASS | Pendiente |
-| B2-11 | V-07 doble prueba (bloqueo + login legítimo) | ver B2-07 | — | — | — | PoC | `poc-matrix.txt` V-07 (evidencia Secure) | PASS | Pendiente |
-| B2-12 | V-08 sobre logs reales en todos los niveles y excepciones | ver B2-08 | — | — | — | PoC + Docker logs | `poc-matrix.txt` V-08 | PASS | Pendiente |
-| B2-13 | OpenAPI versionado | `docs/openapi/fleetsec-openapi-v1.yaml` servido por ambas APIs | — | Contrato idéntico en ambas builds | `GET /api/v1/openapi.yaml` → `200` | contrato + PoC | `legit-flows.txt` fila 2 | PASS | Pendiente |
-| B2-14 | Login JWT con usuario semilla ficticio | `POST /api/v1/auth/login` (4 usuarios semilla) | — | — | Login `conductor.demo` / `FleetSec!Demo2026` → `200` | PoC | `legit-flows.txt` filas 3-5 | PASS | Pendiente |
-| B2-15 | V-10: credencial sintética detectable + única excepción Gitleaks + push protection activa | `.gitleaks.toml` + `docs/secrets-policy.md` | Gitleaks detecta sin config (exit 1) | Un valor distinto sigue detectándose con config (exit 1) | Push de la rama aceptado con `secret_scanning_push_protection: enabled` (API del repo) | Gitleaks + GitHub | `local/results/gitleaks-without-config.txt`, `gitleaks-with-config.txt`, `gitleaks-other-secret.txt`; rama `feat/block1-block2-lab` publicada | PASS | Pendiente |
-| B2-16 | V-11 CORS mal configurado (bonus, 5.3) | Middleware CORS | `poc/v11_cors.py`: refleja `https://evil.example` con credenciales | Solo allowlist; `200` sin cabeceras CORS para origen desconocido | Origen permitido recibe ACAO + credenciales | PoC | `poc-matrix.txt` V-11; `legit-flows.txt` filas 20-21 | PASS | Pendiente |
-| B2-17 | V-12 cabeceras ausentes (bonus, 4.3) | Middleware de cabeceras + Kestrel sin `Server` | `poc/v12_security_headers.py`: faltan 6 cabeceras y `Server: Kestrel` | Las 6 presentes, sin `Server` | Endpoints sin cambios | PoC | `poc-matrix.txt` V-12; `legit-flows.txt` fila 22 | PASS | Pendiente |
-| B2-18 | V-13 Open Redirect (bonus, 6.1) | `/api/v1/auth/redirect` | `poc/v13_open_redirect.py`: `302` a `evil.example` | Solo rutas relativas → `400 invalid_redirect` | `next=/api/v1/health` → `302` interno | PoC | `poc-matrix.txt` V-13; `legit-flows.txt` filas 18-19 | PASS | Pendiente |
-| B2-19 | CVSS v3.1 validado contra la puntuación | `poc/cvss31.py` + `poc/vectors.json` | — | 13/13 vectores coinciden con la referencia | — | `poc/verify_cvss.py` | `local/results/cvss-validation.txt` | PASS | Pendiente |
-| B2-20 | docker compose levanta todo con un comando | `compose.yaml` + 3 imágenes por digest | — | — | `docker compose up --build` (con `FLEETPAY_API_KEY` derivada del código vulnerable) | Docker Compose | `local/logs/evidence-run.log` | PASS | Pendiente |
-| B2-21 | Doble prueba por fix (ataque rechazado + flujo legítimo) | 13 fixes | 13/13 explotados en Vulnerable | 13/13 bloqueados en Secure | 23/23 flujos legítimos | PoC + tests | `poc-matrix.txt`, `legit-flows.txt` | PASS | Pendiente |
+| ID | Requisito | Implementación | Prueba ofensiva (Vulnerable) | Prueba correctiva (Secure) | Flujo legítimo | Evidencia | Estado | Validación Kevin |
+|---|---|---|---|---|---|---|---|---|
+| B2-01 | V-01 SQLi (9.8 ref) | `Vehicles` | UNION extrae `users` | parametrizada + regex → `400` | `plate=FLT001` → 1 vehículo | `evidence/poc-matrix.txt`, `legit-flows.txt` | PASS | Pendiente |
+| B2-02 | V-02 JWT `alg:none` (9.1) | `Jwt.Validate` / `AddJwtBearer` HS256 | sesión admin forjada | `401 unauthenticated`; clave externa obligatoria (>= 256 bits) | login semilla + `/auth/me` | `poc-matrix`, `evidence/secure-startup-jwt-key.txt` | PASS | Pendiente |
+| B2-03 | V-03 SSRF (8.8) | `DiagnosticsClient` | alcanza `metadata-sim` | allowlist + sin auto-redirect + validación por salto → `400`; 502 genérico | `diag-sim/status` → `200`; redirección permitida seguida | `poc-matrix`, `evidence/regression-ssrf-redirects-v03.txt` | PASS | Pendiente |
+| B2-04 | V-04 XXE (8.6 ref) | import XML | lee `canary.txt` | `DtdProcessing.Prohibit` + `XmlResolver = null` → `400` | XML válido importa | `poc-matrix`, `secure-hardening-check` | PASS | Pendiente |
+| B2-05 | V-05 Mass Assignment (8.1) | `POST /users` | `role=admin` + `/admin/users` | `400 role_not_assignable` | alta sin `role` → `driver` | `poc-matrix`, `legit-flows` | PASS | Pendiente |
+| B2-06 | V-06 Path Traversal (7.5 ref) | `/reports/download` | lee `/etc/passwd` | regex + contención → `400` | CSV legítimo | `poc-matrix`, `legit-flows` | PASS | Pendiente |
+| B2-07 | V-07 Rate Limiting (7.5) | `RateLimiting/` (3 capas progresivas) | 8/8 intentos sin throttle | `429` + `Retry-After`, temporal y progresivo, sin enumeración | login legítimo OK; vuelve tras expirar | `poc-matrix`, `evidence/regression-rate-limit-v07.txt` | PASS | Pendiente |
+| B2-08 | V-08 Logging PII (7.5 ref) | `LogDriverAccess` + `PiiLogging` | PII en TRACE..ERROR | solo `driver_id`; redacción como respaldo (niveles, excepción, scopes) | API sigue devolviendo los datos propios | `poc-matrix`, `evidence/regression-logging-v08.txt`, `dotnet-test-secure` | PASS | Pendiente |
+| B2-09 | V-09 IDOR (6.5) | `/drivers/{id}` | driver 1 lee driver 2 | `403 forbidden` | conductor lee su ficha | `poc-matrix`, `legit-flows` | PASS | Pendiente |
+| B2-10 | V-10 Hardcoded Credentials (9.0 ref) | `FleetPay.cs` | key extraída aceptada por `fleetpay-sim` | `FLEETPAY_API_KEY(_FILE)`; sin literal en Secure | pagos `200` con key del entorno | `poc-matrix`, `legit-flows`, `lab-setup-check` | PASS | Pendiente |
+| B2-11 | V-07 doble prueba (bloqueo + login legítimo) | ver B2-07 | — | — | — | `evidence/regression-rate-limit-v07.txt` | PASS | Pendiente |
+| B2-12 | V-08 sobre logs reales en todos los niveles y excepciones | ver B2-08 | — | — | — | `evidence/regression-logging-v08.txt` | PASS | Pendiente |
+| B2-13 | OpenAPI versionado | `docs/openapi/fleetsec-openapi-v1.yaml` | — | — | `GET /api/v1/openapi.yaml` → `200` | `legit-flows` | PASS | Pendiente |
+| B2-14 | Login JWT con usuario semilla ficticio | `POST /auth/login` | — | — | login `conductor.demo` → `200` | `legit-flows`, `password-cost` | PASS | Pendiente |
+| B2-15 | V-10 credencial sintética + única excepción Gitleaks + push protection | `.gitleaks.toml` | Gitleaks sin config: exit 1 | con config: exit 0; otro secreto: exit 1 | push protection `enabled` (API) y push aceptado (solo eso verificado) | `evidence/gitleaks-*.txt`, README §6 | PASS | Pendiente |
+| B2-16 | V-11 CORS (bonus, 3.1) | middleware CORS | refleja `evil.example` con credenciales | allowlist `CORS_ALLOWED_ORIGINS` | origen permitido con ACAO | `poc-matrix`, `legit-flows`, `secure-hardening-check` | PASS | Pendiente |
+| B2-17 | V-12 cabeceras (bonus, 4.3) | middleware + Kestrel sin `Server` | faltan 6 cabeceras | 6 presentes, sin `Server` | endpoints sin cambios | `poc-matrix`, `legit-flows` | PASS | Pendiente |
+| B2-18 | V-13 Open Redirect (bonus, 6.1) | `RedirectGuard` | `302` a `evil.example` | 19 variantes rechazadas (`/\`, `\\`, `//`, `%5c`, `%2f`, `%09`, `javascript:`, etc.) | 5 rutas internas legítimas con `302` | `poc-matrix`, `evidence/regression-redirects-v13.txt` | PASS | Pendiente |
+| B2-19 | CVSS v3.1 independiente validado | `poc/cvss31.py`, `poc/vectors.json` | — | 13/13 vectores = puntaje declarado; 5 diferencias con el PDF explicadas | — | `evidence/cvss-validation.txt`, `docs/findings.md` | PASS | Pendiente |
+| B2-20 | compose con un comando | `compose.yaml` + 5 servicios + secretos efímeros | — | — | `docker compose up --build` sin exports | `evidence/lab-setup-check.txt` | PASS | Pendiente |
+| B2-21 | Doble prueba por fix | 13 fixes | 13/13 explotados | 13/13 bloqueados | 23/23 flujos legítimos | `evidence/poc-matrix.txt`, `legit-flows.txt` | PASS | Pendiente |
+| B2-22 | Restore en locked-mode | `packages.lock.json` por proyecto | — | — | 5 proyectos | `evidence/dotnet-restore-locked.txt` | PASS | Pendiente |
+| B2-23 | Pruebas unitarias/integración .NET | `tests/FleetSec.Api.Secure.Tests` (77) | — | — | incluye DynamoDB Local | `evidence/dotnet-test-secure.txt` | PASS | Pendiente |
 
-## C. Requisitos del PDF aún sin ejecutar (bloques 3-9)
+## C. Ronda de correcciones de la revisión (puntos 1-13)
 
-| ID | Requisito (PDF) | Implementación | Evidencia | Estado | Validación Kevin |
-|---|---|---|---|---|---|
-| PDF-01 | Pipeline DevSecOps: Semgrep (2+ reglas propias), Trivy SCA/imagen, SBOM CycloneDX, Checkov (22/3389), Gitleaks pre-commit + CI, ZAP autenticado con cobertura OpenAPI >= 80%, MEDIUM → issue, break-glass 2 aprobaciones + CODEOWNERS, canary, <= 15 min | — | — | Pendiente (bloque 3) | Pendiente |
-| PDF-03 | Módulo Terraform `modules/security-baseline` + `terraform validate` + Checkov + tabla CIS/ISO/Ley 1581 | — | — | Pendiente (bloque 4) | Pendiente |
-| PDF-02 | Informe VAPT en PDF (pandoc) con estructura obligatoria | Fichas base en `docs/findings.md` | — | Parcial (fichas listas; PDF pendiente, bloque 6) | Pendiente |
-| PDF-03/04 | Despliegue AWS por fases, seguridad gestionada (GuardDuty, Security Hub, Config, WAF, KMS, CloudTrail) | ADRs 0002-0005 | — | Pendiente (bloques 4-5) | Pendiente |
-| PDF-04 | IOCs enriquecidos, Threat Intel Set, reglas Sigma, playbook IR, MITRE ATT&CK, RCA, resumen CEO, plan P1/P2/P3 | — | — | Pendiente (bloque 6) | Pendiente |
-| PDF-README | README con diagramas actual vs objetivo, mapa herramienta-V-ID completo, tabla de costos, Reporte de IA, video <= 10 min | README base (bloques 1-2), mapa herramienta-V-ID inicial, Reporte de IA con 5 errores reales | `README.md` | Parcial (bloque 7 y 9) | Pendiente |
-| PDF-BONUS | docker-compose funcional (+5%) | `compose.yaml`, 3 servicios + 3 simulados | `local/logs/evidence-run.log` | PASS | Pendiente |
-| PDF-BONUS | Vulnerabilidades más allá de los 10 tipos (+5%) | V-11, V-12, V-13 | `docs/findings.md` V-11..V-13; `poc-matrix.txt` | PASS | Pendiente |
+| ID | Punto de la revisión | Qué se hizo | Prueba nueva | Evidencia | Estado | Validación Kevin |
+|---|---|---|---|---|---|---|
+| R1 | JWT: sin clave por defecto; negarse a arrancar sin clave válida | `JwtKey.cs`: clave externa, >= 256 bits en bytes, sin claves conocidas/de desarrollo, algoritmo HS256 explícito; `Jwt.Configure` al arranque; compose sin clave | `JwtKeyTests` (8) + `secure_startup.py` (7) | `evidence/secure-startup-jwt-key.txt`, `dotnet-test-secure` | PASS | Pendiente |
+| R2 | Contraseñas: PBKDF2 600k, salt aleatorio, parámetros guardados | `PasswordHasher.cs` (`pbkdf2-sha256$600000$salt$hash`), rehash tras login, hash dummy sin enumeración | `PasswordHasherTests` (9) + `password_cost.py` (costo medido por login) | `evidence/password-cost.txt`, `dotnet-test-secure` | PASS | Pendiente |
+| R3 | V-13: `/\evil.example` y variantes | `RedirectGuard.IsSafeLocal` | `RedirectGuardTests` (22) + `regression_redirects.py` (24) | `evidence/regression-redirects-v13.txt` | PASS | Pendiente |
+| R4 | V-03: redirecciones y mensajes internos | `DiagnosticsClient` + `OutboundHttp` (`AllowAutoRedirect = false`), validación por salto, 502 genérico | `DiagnosticsClientTests` (17) + `regression_ssrf_redirects.py` (23) | `evidence/regression-ssrf-redirects-v03.txt` | PASS | Pendiente |
+| R5 | V-07: capas IP / IP+cuenta / global, progresivo, interfaz con 2 implementaciones, DynamoDB compartido | `IRateLimitStore`, `InMemoryRateLimitStore`, `DynamoDbRateLimitStore`, `RateLimiter`; compose con `dynamodb-local` | `RateLimitTests` (9), `DynamoDbRateLimitStoreTests` (3, DynamoDB Local), `regression_rate_limit.py` (13, incluye 2 réplicas) | `evidence/regression-rate-limit-v07.txt`, `dotnet-test-secure` | PASS | Pendiente |
+| R6 | V-08: Secure no arma mensajes con PII; redacción como respaldo en niveles, excepciones y scopes | `LogDriverAccess` solo `driver_id`; `PiiRedactingLogger.BeginScope` redacta scopes | `PiiLoggingTests` (13) + `regression_logging.py` (12) | `evidence/regression-logging-v08.txt`, `dotnet-test-secure` | PASS | Pendiente |
+| R7 | compose solo en 127.0.0.1 | `ports` con `127.0.0.1:` en todos los servicios | `exposure_check.py` (11) | `evidence/exposure-check.txt` | PASS | Pendiente |
+| R8 | Un comando sin exports, sin secretos en el repo, Secure sigue exigiendo clave | `lab/FleetSec.Secrets` + volumen `lab-secrets` + `*_FILE`; compose sin `${VAR:?}` | `lab_setup_check.py` (9) | `evidence/lab-setup-check.txt` | PASS | Pendiente |
+| R9 | CVSS independiente, sin encadenar V-02, diferencias explicadas | `poc/vectors.json` + `verify_cvss.py` + `docs/findings.md` (tabla, diferencias, cadena aparte) | `cvss-validation` (13) | `evidence/cvss-validation.txt` | PASS | Pendiente |
+| R10 | Evidencia revisable en el repo | `evidence/` con `# command`, `# date_utc`, `# commit`, `# exit_code`; logs crudos fuera de git | `scripts/run-evidence.sh` | `evidence/README.md` | PASS | Pendiente |
+| R11 | Push protection: documentar solo lo verificado | `docs/findings.md` V-10 y README §6 reformulados | — | `docs/findings.md`, README §6 | PASS | Pendiente |
+| R12 | Chequeo automatizado de la familia de fallas | `secure_hardening_check.py` (19: 11 estáticas + 8 sondas) | `secure_hardening_check.py` | `evidence/secure-hardening-check.txt` | PASS | Pendiente |
+| R13 | Reporte de IA solo con errores reales | README §7.2 con 19 errores reales (ronda inicial + revisión) | — | README §7.2 | PASS | Pendiente |
+
+## D. Requisitos del PDF aún sin ejecutar (bloques 3-9)
+
+| ID | Requisito (PDF) | Evidencia | Estado | Validación Kevin |
+|---|---|---|---|---|
+| PDF-01 | Pipeline DevSecOps (Semgrep, Trivy SCA/imagen, SBOM, Checkov, Gitleaks, ZAP >= 80%, break-glass, canary, <= 15 min) | — | Pendiente (bloque 3) | Pendiente |
+| PDF-03 | Módulo Terraform `modules/security-baseline` + validate + Checkov + tabla CIS/ISO/Ley 1581 | — | Pendiente (bloque 4) | Pendiente |
+| PDF-02 | Informe VAPT en PDF (pandoc) | fichas base en `docs/findings.md` | Parcial (bloque 6) | Pendiente |
+| PDF-03/04 | Despliegue AWS por fases y seguridad gestionada | ADRs 0002-0005 | Pendiente (bloques 4-5) | Pendiente |
+| PDF-04 | IOCs, Threat Intel Set, Sigma, playbook IR, MITRE ATT&CK, RCA, resumen CEO, P1/P2/P3 | — | Pendiente (bloque 6) | Pendiente |
+| PDF-README | Diagramas, mapa herramienta-V-ID completo, tabla de costos, video <= 10 min | README (bloques 1-2), mapa herramienta-V-ID | Parcial (bloques 7 y 9) | Pendiente |
+| PDF-BONUS | docker-compose funcional / vulnerabilidades extra | `evidence/lab-setup-check.txt`, V-11..V-13 | PASS | Pendiente |
