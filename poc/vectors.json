@@ -40,11 +40,11 @@
       "id": "V-04",
       "title": "XXE",
       "cwe": "CWE-611",
-      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:N/A:N",
-      "score": 7.7,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+      "score": 6.5,
       "pdf_reference_score": 8.6,
-      "rationale": "XML import requires a session (PR:L). XmlDocument uses XmlUrlResolver, so external entities read local files and can also fetch internal URLs: a scope change (S:C) with high confidentiality impact (C:H), no integrity/availability demonstrated.",
-      "notes": "PDF reference 8.6 corresponds to PR:N; the lab endpoint is authenticated, so the independent score is 7.7."
+      "rationale": "XML import requires a session (PR:L). The demonstrated file read is Fixtures/canary.txt, shipped inside and controlled by FleetSec.Api.Vulnerable itself (same security authority), so Scope is Unchanged (S:U); confidentiality is High (C:H), no integrity/availability impact demonstrated.",
+      "notes": "PDF reference 8.6 corresponds to PR:N and S:C assumptions. The lab endpoint requires an authenticated session (PR:L) and the proven file read is an app-owned file, so the independent score is 6.5."
     },
     {
       "id": "V-05",
@@ -103,18 +103,18 @@
       "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
       "score": 8.6,
       "pdf_reference_score": 9.0,
-      "rationale": "Public repository: no session or interaction is needed to read the synthetic credential (PR:N, AC:L, UI:N). The credential belongs to another service (FleetPay) and is used from outside this component (S:C), granting read access to payout data (C:H). No integrity or availability impact is demonstrated in the lab code.",
-      "notes": "PDF reference 9.0 assumed higher integrity/availability impact; measured on the real code (read-only payouts endpoint) the independent score is 8.6."
+      "rationale": "Public repository: no session or interaction is needed to read the synthetic credential (PR:N, AC:L, UI:N). FleetPay is an external payment provider with its own security authority and trust boundary: the credential belongs to the FleetPay provider account, not to FleetSec, and is used by FleetSec across that boundary. Resources the credential can affect are FleetPay provider-side payout resources; in the lab fleetpay-sim it grants read access to /v1/payouts/summary (period, payout_total_cop, currency; C:H), with no write/refund/integrity or availability operation exposed (I:N/A:N). Affecting a resource under another authority is a Scope Change (S:C); high confidentiality -> 8.6.",
+      "notes": "PDF reference 9.0 assumed higher integrity/availability impact; measured on the real code (read-only payouts endpoint) the independent score is 8.6. S:C is sustained by the external FleetPay provider trust boundary and its provider-side payout resources, not merely by using another container."
     },
     {
       "id": "V-11",
       "title": "CORS misconfiguration",
       "cwe": "CWE-942",
-      "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
-      "score": 3.1,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
+      "score": 4.3,
       "pdf_reference_score": null,
-      "rationale": "Bonus. Any Origin is reflected with Allow-Credentials, but the API authenticates with a Bearer token in the Authorization header (not cookies), so a victim browser does not attach credentials automatically: exploitation requires the victim to interact and an additional token leak (AC:H/UI:R), with limited confidentiality impact (C:L).",
-      "notes": "Independent score; no PDF reference for bonus findings."
+      "rationale": "Bonus. Any Origin is reflected with Allow-Credentials, but the API authenticates with a Bearer token in the Authorization header (not cookies). The victim must visit the malicious origin and interact/supply the token leak (UI:R already captures the victim visit); no further attack condition is required, so AC:L. Scope is Unchanged (S:U) justified separately: the affected resource is the victim's response from the FleetSec API, still under FleetSec's own security authority; the attacker page being a different origin does not by itself change the security scope. Limited confidentiality impact (C:L).",
+      "notes": "Independent score; no PDF reference for bonus findings. AC:L + S:U gives 4.3."
     },
     {
       "id": "V-12",
