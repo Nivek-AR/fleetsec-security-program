@@ -1,0 +1,113 @@
+{
+  "assumptions": [
+    "Assumption A (applies where PR:N is used on an authenticated endpoint): FleetSec.Api.Vulnerable trusts alg:none tokens (V-02), so every authenticated endpoint is reachable without credentials in the vulnerable build. The vector records PR:N for that chained exposure; the Secure build removes both the chain and the weakness.",
+    "Assumption B (V-10): AC:H because the attacker must locate the synthetic credential in the public repository; S:C because the credential pivots to the separate FleetPay service.",
+    "V-01..V-10 reference scores are the ones published in the take-home PDF (Prueba Tecnica Ingeniero de Ciberseguridad, section 02). V-11..V-13 are bonus findings: their reference score is the value computed here and declared in the report."
+  ],
+  "findings": [
+    {
+      "id": "V-01",
+      "title": "SQL Injection",
+      "cwe": "CWE-89",
+      "reference_score": 9.8,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+      "notes": "GET /api/v1/vehicles?plate= concatenates the filter into SQL; UNION extracts the users table. PR:N per Assumption A."
+    },
+    {
+      "id": "V-02",
+      "title": "Broken Authentication / JWT alg:none",
+      "cwe": "CWE-345",
+      "reference_score": 9.1,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+      "notes": "Unsigned token with alg:none forges the admin session."
+    },
+    {
+      "id": "V-03",
+      "title": "SSRF",
+      "cwe": "CWE-918",
+      "reference_score": 8.8,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+      "notes": "GET /api/v1/diagnostics/fetch?url= reaches the internal metadata stand-in (metadata-sim); on AWS it would be 169.254.169.254."
+    },
+    {
+      "id": "V-04",
+      "title": "XXE",
+      "cwe": "CWE-611",
+      "reference_score": 8.6,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
+      "notes": "XML import resolves external entities; file:///app/Fixtures/canary.txt is returned. PR:N and S:C per Assumption A."
+    },
+    {
+      "id": "V-05",
+      "title": "Mass Assignment",
+      "cwe": "CWE-915",
+      "reference_score": 8.1,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
+      "notes": "POST /api/v1/users accepts role=admin from the body; the created user reaches /api/v1/admin/users."
+    },
+    {
+      "id": "V-06",
+      "title": "Path Traversal",
+      "cwe": "CWE-22",
+      "reference_score": 7.5,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+      "notes": "GET /api/v1/reports/download?file=../../../../etc/passwd reads outside the reports directory. PR:N per Assumption A."
+    },
+    {
+      "id": "V-07",
+      "title": "Missing Rate Limiting",
+      "cwe": "CWE-307",
+      "reference_score": 7.5,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+      "notes": "Login has no throttling; unlimited wrong passwords are answered 401."
+    },
+    {
+      "id": "V-08",
+      "title": "Logging of PII",
+      "cwe": "CWE-359",
+      "reference_score": 7.5,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+      "notes": "Driver PII is written in plain text at TRACE..ERROR, including exception messages (Ley 1581). PR:N per Assumption A."
+    },
+    {
+      "id": "V-09",
+      "title": "IDOR",
+      "cwe": "CWE-639",
+      "reference_score": 6.5,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+      "notes": "A driver session reads another driver's record by changing the id in the path."
+    },
+    {
+      "id": "V-10",
+      "title": "Hardcoded Credentials",
+      "cwe": "CWE-798",
+      "reference_score": 9.0,
+      "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:H/I:H/A:H",
+      "notes": "Synthetic FleetPay key in FleetSec.Api.Vulnerable/FleetPay.cs; extracted from the public source and accepted by fleetpay-sim."
+    },
+    {
+      "id": "V-11",
+      "title": "CORS misconfiguration",
+      "cwe": "CWE-942",
+      "reference_score": 5.3,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+      "notes": "Bonus. Any Origin is reflected with Access-Control-Allow-Credentials: true."
+    },
+    {
+      "id": "V-12",
+      "title": "Missing security headers",
+      "cwe": "CWE-693",
+      "reference_score": 4.3,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
+      "notes": "Bonus. No HSTS/CSP/nosniff/X-Frame-Options/Referrer-Policy/Permissions-Policy and the Server header is disclosed."
+    },
+    {
+      "id": "V-13",
+      "title": "Open Redirect",
+      "cwe": "CWE-601",
+      "reference_score": 6.1,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+      "notes": "Bonus. GET /api/v1/auth/redirect?next=https://evil.example sends a 302 to an external host."
+    }
+  ]
+}
