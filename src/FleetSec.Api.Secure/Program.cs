@@ -16,6 +16,20 @@ using Microsoft.IdentityModel.Tokens;
 // FleetSec.Api.Secure — remediated twin of FleetSec.Api.Vulnerable.
 // Same functional surface (routes, JSON shapes, seed data, legitimate status codes) with V-01..V-13 fixed.
 
+// P1: an external, strong JWT signing key is mandatory. Secure refuses to start without one.
+byte[] signingKey;
+try
+{
+    signingKey = JwtKey.Load();
+}
+catch (InvalidOperationException ex)
+{
+    Console.Error.WriteLine($"FATAL: {ex.Message}");
+    return 1;
+}
+
+Jwt.Configure(signingKey);
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
@@ -50,7 +64,7 @@ builder.Services
             ValidateIssuerSigningKey = true,
             ValidIssuer = "fleetsec",
             ValidAudience = "fleetsec-api",
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Jwt.SigningKey)),
+            IssuerSigningKey = new SymmetricSecurityKey(signingKey),
             ValidAlgorithms = new[] { "HS256" },
             ClockSkew = TimeSpan.Zero,
         };
@@ -537,6 +551,7 @@ app.MapGet("/api/v1/fleet/payments", async (HttpContext ctx) =>
 }).RequireAuthorization();
 
 app.Run();
+return 0;
 
 AuthPrincipal? CurrentPrincipal(HttpContext ctx)
 {

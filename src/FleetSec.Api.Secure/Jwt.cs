@@ -6,10 +6,27 @@ namespace FleetSec.Api.Secure;
 
 internal sealed record AuthPrincipal(int Id, string Username, string Role);
 
+/// <summary>
+/// HS256 token issuance. The signing key is configured once at startup from JwtKey.Load();
+/// there is no fallback or development key in the source.
+/// </summary>
 internal static class Jwt
 {
-    public static string SigningKey =>
-        Environment.GetEnvironmentVariable("JWT_SIGNING_KEY") ?? "fleetsec-local-dev-signing-key-0123456789abcdef";
+    private static byte[]? _signingKey;
+
+    public static void Configure(byte[] signingKey)
+    {
+        ArgumentNullException.ThrowIfNull(signingKey);
+        if (signingKey.Length < JwtKey.MinimumKeyBytes)
+        {
+            throw new ArgumentException("JWT signing key is too short.", nameof(signingKey));
+        }
+
+        _signingKey = signingKey;
+    }
+
+    public static byte[] SigningKey =>
+        _signingKey ?? throw new InvalidOperationException("JWT signing key was not configured.");
 
     public static string Issue(int id, string username, string role, int ttlSeconds = 3600)
     {
@@ -34,7 +51,7 @@ internal static class Jwt
     }
 
     private static byte[] Sign(string unsigned) =>
-        HMACSHA256.HashData(Encoding.UTF8.GetBytes(SigningKey), Encoding.UTF8.GetBytes(unsigned));
+        HMACSHA256.HashData(SigningKey, Encoding.UTF8.GetBytes(unsigned));
 
     private static string Encode(byte[] bytes) =>
         Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
