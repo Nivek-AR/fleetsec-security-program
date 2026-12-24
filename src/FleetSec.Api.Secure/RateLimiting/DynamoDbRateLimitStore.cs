@@ -41,22 +41,26 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
         var table = Environment.GetEnvironmentVariable("DYNAMODB_TABLE") ?? "fleetsec-rate-limits";
         var serviceUrl = Environment.GetEnvironmentVariable("DYNAMODB_SERVICE_URL");
         var region = Environment.GetEnvironmentVariable("AWS_REGION") ?? "us-east-1";
+        return new DynamoDbRateLimitStore(CreateClient(serviceUrl, region), table, ownsClient: true);
+    }
+
+    /// <summary>
+    /// Builds the DynamoDB client. The region is set first and the service URL afterwards: setting
+    /// RegionEndpoint after ServiceURL resets the endpoint back to the public AWS endpoint.
+    /// </summary>
+    public static AmazonDynamoDBClient CreateClient(string? serviceUrl, string region)
+    {
         var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.GetBySystemName(region) };
-        AmazonDynamoDBClient client;
-        if (!string.IsNullOrWhiteSpace(serviceUrl))
+        if (string.IsNullOrWhiteSpace(serviceUrl))
         {
-            config.ServiceURL = serviceUrl;
-            var hasEnvCredentials = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AWS_ACCESS_KEY_ID"));
-            client = hasEnvCredentials
-                ? new AmazonDynamoDBClient(config)
-                : new AmazonDynamoDBClient(new BasicAWSCredentials("local", "local"), config);
-        }
-        else
-        {
-            client = new AmazonDynamoDBClient(config);
+            return new AmazonDynamoDBClient(config);
         }
 
-        return new DynamoDbRateLimitStore(client, table, ownsClient: true);
+        config.ServiceURL = serviceUrl;
+        var hasEnvCredentials = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AWS_ACCESS_KEY_ID"));
+        return hasEnvCredentials
+            ? new AmazonDynamoDBClient(config)
+            : new AmazonDynamoDBClient(new BasicAWSCredentials("local", "local"), config);
     }
 
     public async Task<RateLimitDecision> HitAsync(string key, RateLimitRule rule, CancellationToken cancellationToken = default)

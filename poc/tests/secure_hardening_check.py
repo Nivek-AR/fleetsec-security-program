@@ -95,13 +95,17 @@ def main() -> int:
         and '"Access-Control-Allow-Origin"] = "*"' not in joined,
         "allowlist based on CORS_ALLOWED_ORIGINS",
     )
+    leaky_exception_lines = [
+        line.strip()
+        for line in joined.splitlines()
+        if ("ex.Message" in line or "exception.Message" in line) and "Console.Error" not in line
+    ]
     record(
-        "error handling is generic: no developer exception page, no exception text in responses",
+        "error handling is generic: no developer exception page, no exception text in HTTP responses",
         "UseDeveloperExceptionPage" not in joined
         and "UseExceptionHandler" in joined
-        and "ex.Message" not in joined
-        and "exception.Message" not in joined,
-        "UseExceptionHandler present; no ex.Message in responses",
+        and not leaky_exception_lines,
+        f"UseExceptionHandler present; leaky_lines={leaky_exception_lines or 'none'}",
     )
     record(
         "JSON deserialization is bounded and typed (System.Text.Json, no binary formatters)",

@@ -1,6 +1,4 @@
-using Amazon;
 using Amazon.DynamoDBv2;
-using Amazon.Runtime;
 using FleetSec.Api.Secure.RateLimiting;
 
 namespace FleetSec.Api.Secure.Tests;
@@ -16,9 +14,8 @@ public class DynamoDbRateLimitStoreTests
 
     private static (DynamoDbRateLimitStore Store, AmazonDynamoDBClient Client) NewStore(string table)
     {
-        var url = ServiceUrl!;
-        var config = new AmazonDynamoDBConfig { ServiceURL = url, RegionEndpoint = RegionEndpoint.USEast1 };
-        var client = new AmazonDynamoDBClient(new BasicAWSCredentials("local", "local"), config);
+        // Same client construction as the running application (region first, then the service URL).
+        var client = DynamoDbRateLimitStore.CreateClient(ServiceUrl, "us-east-1");
         return (new DynamoDbRateLimitStore(client, table), client);
     }
 
