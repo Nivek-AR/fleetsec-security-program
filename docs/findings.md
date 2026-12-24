@@ -27,14 +27,14 @@ Cada hallazgo se puntúa **solo** con su vector real según el código:
 | V-01 | SQL Injection (CWE-89) | A03 Injection | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H` | 8.8 HIGH | 9.8 |
 | V-02 | Broken Auth / JWT `alg:none` (CWE-345) | A07 Auth Failures | `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N` | 9.1 CRITICAL | 9.1 |
 | V-03 | SSRF (CWE-918) | A10 SSRF | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H` | 8.8 HIGH | 8.8 |
-| V-04 | XXE (CWE-611) | A05 Misconfiguration | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:N/A:N` | 7.7 HIGH | 8.6 |
+| V-04 | XXE (CWE-611) | A05 Misconfiguration | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 MEDIUM | 8.6 |
 | V-05 | Mass Assignment (CWE-915) | A01 Broken Access Control | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N` | 8.1 HIGH | 8.1 |
 | V-06 | Path Traversal (CWE-22) | A01 Broken Access Control | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 MEDIUM | 7.5 |
 | V-07 | Missing Rate Limiting (CWE-307) | A07 Auth Failures | `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N` | 7.5 HIGH | 7.5 |
 | V-08 | Logging de PII (CWE-359 / Ley 1581) | A09 Logging Failures | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 MEDIUM | 7.5 |
 | V-09 | IDOR (CWE-639) | A01 Broken Access Control | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 MEDIUM | 6.5 |
 | V-10 | Hardcoded Credentials (CWE-798) | A07 Auth Failures | `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N` | 8.6 HIGH | 9.0 |
-| V-11 | CORS mal configurado (CWE-942) | A05 Misconfiguration | `CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N` | 3.1 LOW | bonus |
+| V-11 | CORS mal configurado (CWE-942) | A05 Misconfiguration | `CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N` | 4.3 MEDIUM | bonus |
 | V-12 | Cabeceras de seguridad ausentes (CWE-693) | A05 Misconfiguration | `CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N` | 4.3 MEDIUM | bonus |
 | V-13 | Open Redirect (CWE-601) | A01 Broken Access Control | `CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N` | 6.1 MEDIUM | bonus |
 
@@ -43,10 +43,10 @@ Cada hallazgo se puntúa **solo** con su vector real según el código:
 | ID | PDF | Independiente | Por qué difiere |
 |---|---|---|---|
 | V-01 | 9.8 | 8.8 | El PDF asume `PR:N`; en el código `GET /api/v1/vehicles` exige una sesión válida (cualquier rol semilla) → `PR:L` |
-| V-04 | 8.6 | 7.7 | El PDF asume `PR:N`; la importación XML exige sesión → `PR:L`. Se mantiene `S:C` porque `XmlUrlResolver` permite además leer URLs internas (SSRF), y `C:H` por lectura de archivos |
+| V-04 | 8.6 | 6.5 | El PDF asume `PR:N` y `S:C`. La importación exige sesión → `PR:L`; el archivo demostrado por el PoC es `Fixtures/canary.txt`, que pertenece y es controlado por la propia app (`FleetSec.Api.Vulnerable`), así que el alcance es `S:U`, no `S:C`. `C:H` por lectura de archivo; sin impacto de integridad/disponibilidad |
 | V-06 | 7.5 | 6.5 | El PDF asume `PR:N`; la descarga de reportes exige sesión → `PR:L` |
 | V-08 | 7.5 | 6.5 | El PDF asume `PR:N`; la lectura de la ficha del conductor exige sesión → `PR:L` |
-| V-10 | 9.0 | 8.6 | El PDF asume impacto de integridad/disponibilidad; el servicio FleetPay del laboratorio solo expone lectura del resumen de pagos (`C:H`, `I:N`, `A:N`), con `S:C` porque la credencial pertenece a otro servicio |
+| V-10 | 9.0 | 8.6 | El PDF asume impacto de integridad/disponibilidad; el servicio FleetPay del laboratorio solo expone lectura del resumen de pagos (`C:H`, `I:N`, `A:N`). `S:C` se sostiene por la frontera de confianza con FleetPay como proveedor externo con autoridad propia sobre sus recursos de payout, no por cambiar de contenedor |
 
 ### Cadena de ataque (sin efecto en los puntajes individuales)
 
@@ -97,21 +97,35 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   (en AWS equivale a `http://169.254.169.254/latest/meta-data/...`).
 - **Vulnerable:** el servidor consulta la URL interna y devuelve credenciales ficticias del rol.
 - **Remediación (Secure):** `DiagnosticsClient`: URL absoluta http/https, host en `DIAG_ALLOWED_HOSTS`
-  (`diag-sim`), rechazo de IP literal/localhost/link-local y **sin seguir redirecciones de forma
-  automática** (`AllowAutoRedirect = false`): cada `Location` se resuelve y se vuelve a validar contra
-  la misma allowlist (máx. 2 saltos). Cualquier salto no permitido → `400 url_not_allowed`. Los fallos
-  de transporte devuelven `502 {"error":"fetch_failed"}` sin mensajes internos.
+  (`diag-sim`) y rechazo de IP literal/localhost/allowlist laxa. En **cada salto** (máx. 2) se
+  resuelven **todos** los registros A y AAAA y se rechaza el salto si cualquiera está en loopback,
+  RFC1918, link-local, CGNAT (`100.64/10`), multicast, no especificada (`0/8`, `::`), ULA IPv6
+  (`fc00::/7`, incluido `fd00:ec2::254`), metadatos (`169.254.169.254`) o es un IPv4 mapeado en IPv6
+  equivalente a una de esas redes. La conexión usa **exactamente la IP validada** de ese salto
+  mediante `SocketsHttpHandler.ConnectCallback` (sin volver a resolver DNS al conectar), manteniendo
+  el hostname original para `Host`, SNI y TLS; `AllowAutoRedirect = false` y cada `Location` se
+  resuelve contra la URL actual y se vuelve a validar con la misma política. Cualquier salto no
+  permitido → `400 url_not_allowed`; fallos de transporte → `502 {"error":"fetch_failed"}` sin
+  mensajes internos. En el laboratorio la red usa el rango de documentación `203.0.113.0/24` para que
+  `diag-sim` represente un destino público permitido sin tocar las redes bloqueadas.
 - **Doble prueba:** ataque directo → `400`; redirección desde el host permitido hacia `metadata-sim`,
   loopback, IP privadas, link-local, host externo, `file://`, `gopher://` → `400` y nunca se sigue;
   redirección permitida (`diag-sim` → `/status`) → `200`; flujo legítimo → `200 {"status":"ok"}`.
-  Pruebas: `poc/tests/regression_ssrf_redirects.py` + `DiagnosticsClientTests` (xunit).
+  Pruebas: `poc/tests/regression_ssrf_redirects.py` + `DiagnosticsClientTests` (xunit, incluye
+  rebinding: IP pública al validar y privada si se intentara una segunda resolución → nunca conecta a
+  la privada) + `poc/tests/regression_ssrf_redirects.py`.
 
-## V-04 — XXE (CWE-611) · 7.7 HIGH (PDF ref 8.6)
+## V-04 — XXE (CWE-611) · 6.5 MEDIUM (PDF ref 8.6)
 
 - **Superficie:** `POST /api/v1/telemetry/import` con cuerpo XML (autenticado).
 - **PoC:** `poc/v04_xxe.py`. `<!ENTITY xxe SYSTEM "file:///app/Fixtures/canary.txt">` en `<plate>`.
+- **Archivo leído y autoridad:** el PoC lee `/app/Fixtures/canary.txt` (`FLEETSEC-CANARY-7d41c9e0`),
+  un fixture que se publica dentro de la imagen y **es controlado por la propia aplicación**
+  (`FleetSec.Api.Vulnerable`). El recurso afectado está bajo la misma autoridad de seguridad de la
+  app, por lo que el alcance es **`S:U`** (no `S:C`) y el puntaje independiente es **6.5** con `PR:L`
+  (`C:H`, `I:N`, `A:N`).
 - **Vulnerable:** `XmlDocument` con `XmlResolver = new XmlUrlResolver()`; la entidad se expande y el
-  contenido del archivo (`FLEETSEC-CANARY-7d41c9e0`) aparece en `plate`.
+  contenido del archivo aparece en `plate`.
 - **Remediación (Secure):** `XmlReader.Create` con `DtdProcessing.Prohibit` y `XmlResolver = null`;
   400 `invalid_xml`.
 - **Doble prueba:** ataque → `400 invalid_xml`; flujo legítimo → XML sin DTD importa `speed=88`.
@@ -139,21 +153,40 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
 - **Superficie:** `POST /api/v1/auth/login` (anónimo).
 - **PoC:** `poc/v07_rate_limit.py`. 8 intentos fallidos contra `probe.lockout`.
 - **Vulnerable:** `8/8` intentos responden `401`; no hay throttling.
-- **Remediación (Secure):** limitación progresiva en tres capas independientes sobre la interfaz
-  `IRateLimitStore` (`RateLimiting/`): **volumen global**, **por IP** y **por IP + cuenta** (clave de
-  cuenta = hash corto del usuario). Los bloqueos son temporales y crecen con los strikes
-  (`AUTH_BLOCK_INITIAL_SECONDS * 2^(n-1)`, tope `AUTH_BLOCK_MAX_SECONDS`), los strikes decaen tras un
-  periodo de calma y el estado expira (TTL). Dos implementaciones: `InMemoryRateLimitStore` (acotada por
-  `AUTH_MEMORY_MAX_ENTRIES`, con barrido y desalojo de lo que expira primero) para el laboratorio y
-  `DynamoDbRateLimitStore` (tabla con `pk`, atributo `ttl` y escrituras condicionales) para AWS.
-  Respuesta idéntica para usuario existente e inexistente (`429 too_many_attempts` + `Retry-After`), y
-  el login inválido verifica un hash dummy para no filtrar la existencia por tiempo. La regla de rate
-  limit del WAF (bloque 4) es una capa complementaria en el borde, no un sustituto.
-- **Doble prueba:** ataque → `401×5` y luego `429`; contraseña correcta bloqueada durante la ventana;
-  flujo legítimo → login de `supervisor.demo` responde `200` y tras expirar la ventana el login
-  legítimo vuelve a funcionar (`poc/tests/regression_rate_limit.py` + `RateLimitTests`).
-- **Estado compartido:** dos réplicas de Secure contra DynamoDB Local comparten los contadores
+- **Remediación (Secure):** limitación progresiva y temporal en capas independientes sobre
+  `IRateLimitStore` (`RateLimiting/`): **por IP**, **por IP + cuenta** y **por cuenta entre todas las
+  IPs** (capa agregada para ataques distribuidos contra una cuenta). La clave de cuenta es el nombre
+  normalizado (trim + NFKC + minúscula invariante) protegido con **HMAC-SHA256** con una clave
+  separada de la JWT (`AUTH_ACCOUNT_HMAC_KEY(_FILE/_URL)`, >= 256 bits); nunca se guarda ni registra
+  el nombre en claro. Los bloqueos son temporales, crecen con los strikes (`AUTH_BLOCK_INITIAL_SECONDS
+  * 2^(n-1)`) con tope `AUTH_BLOCK_MAX_SECONDS`, los strikes decaen tras un periodo de calma y la
+  expiración lógica usa las marcas de tiempo del estado (independiente de que el TTL ya haya borrado
+  el ítem). Dos implementaciones: `InMemoryRateLimitStore` (acotada por `AUTH_MEMORY_MAX_ENTRIES`) y
+  `DynamoDbRateLimitStore` (tabla con `pk`, atributo `ttl` y escrituras condicionales atómicas) para
+  AWS, compartida entre réplicas. La capa de **volumen global** es solo **detección, métrica y
+  alerta** (`GlobalAttemptMonitor`): contador local acotado por réplica, sin escritura en un ítem
+  compartido que se vuelva punto caliente y **nunca rechaza** un login; al superar el umbral emite una
+  línea estructurada `auth.global_volume threshold_exceeded ... action=detect_only` para la métrica y
+  alarma (CloudWatch), y otro usuario legítimo sigue pudiendo entrar. Respuesta idéntica para usuario
+  existente e inexistente (`401 invalid_credentials` / `429 too_many_attempts` + `Retry-After`), con
+  hash dummy para no filtrar existencia por tiempo. La regla de rate limit por IP del WAF (bloque 4)
+  es complementaria en el borde y **no detiene un ataque distribuido** (muchas IPs contra una misma
+  cuenta); para eso está la capa por cuenta.
+- **Doble prueba:** ataque → `401` hasta el límite y luego `429`; contraseña correcta bloqueada
+  durante la ventana; flujo legítimo → login de `supervisor.demo` responde `200`; superar el umbral
+  global no impide el login de otro usuario legítimo; muchas IPs contra una cuenta se frenan por la
+  capa de cuenta y otra cuenta sigue funcionando; tras expirar el bloqueo el usuario legítimo se
+  recupera (`poc/tests/regression_rate_limit.py` + `RateLimitTests`).
+- **Estado compartido:** dos réplicas contra DynamoDB Local comparten tanto IP+cuenta como cuenta
   (probado en `poc/tests/regression_rate_limit.py` y `DynamoDbRateLimitStoreTests`).
+- **Riesgo residual aceptado:** un tercero que conozca o enumere un nombre de cuenta puede causar
+  demoras temporales bloqueando esa cuenta con intentos fallidos desde muchas IPs; el daño está
+  acotado por el tope de espera (`AUTH_BLOCK_MAX_SECONDS`), el decaimiento y la expiración, nunca hay
+  bloqueo permanente, y la detección/alerta permite responder. El compromiso se acepta frente a
+  permitir fuerza bruta distribuida ilimitada.
+- **Configuración AWS y cliente IP:** el detalle de proxies confiables, `ForwardedHeaders` acotado y
+  la topología CloudFront → ALB → ECS (incluido el ALB público de respaldo) está en
+  `docs/adr/0008-rate-limiting-and-client-ip.md`.
 
 ## V-08 — Logging de PII (CWE-359 / Ley 1581) · 6.5 MEDIUM (PDF ref 7.5)
 
@@ -161,12 +194,26 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
 - **PoC:** `poc/v08_pii_logging.py` sobre los logs reales del contenedor.
 - **Vulnerable:** los cinco niveles (`TRACE, DEBUG, INFO, WARN, ERROR`) contienen nombre, documento,
   correo y teléfono en texto plano, incluida la excepción simulada del nivel ERROR.
-- **Remediación (Secure):** `LogDriverAccess` registra **solo** el identificador no sensible
-  `driver_id` en los cinco niveles (y la excepción simulada también solo lleva `driver_id`); nunca se
-  arman mensajes con datos personales. La redacción (`PiiRedactingLoggerProvider`) queda como
-  **respaldo**, ampliada para redactar también *scopes* (estructurados y de texto) además de mensajes y
-  excepciones, con pruebas unitarias en `PiiLoggingTests` (5 niveles, excepción, scopes) y prueba de
-  regresión sobre los logs reales (`poc/tests/regression_logging.py`).
+- **Remediación (Secure):** `LogDriverAccess` registra **solo** `driver_id` en los cinco niveles (y la
+  excepción simulada también solo lleva `driver_id`); nunca se arman mensajes con datos personales.
+  La redacción (`PiiRedactingLoggerProvider`) queda como **respaldo**, ampliada para redactar también
+  *scopes* (estructurados y de texto) además de mensajes y excepciones, con pruebas unitarias en
+  `PiiLoggingTests` (5 niveles, excepción, scopes) y prueba de regresión sobre los logs reales
+  (`poc/tests/regression_logging.py`).
+- **Ley 1581 — `driver_id` es dato personal pseudonimizado, no anonimizado:** aunque el log no lleva
+  nombre, documento, correo ni teléfono, `driver_id` sigue siendo **dato personal** porque es
+  vinculable a una persona a través de la tabla de conductores de la aplicación. El tratamiento se
+  documenta así:
+  - **Finalidad:** auditoría y trazabilidad de accesos a la ficha del conductor (`driver.access`).
+  - **Prohibición:** los logs no deben registrar nombres, documentos, correos, teléfonos ni otros
+    contactos ni datos personales directos; la redacción es un respaldo, no la única defensa.
+  - **Acceso restringido:** solo personal autorizado de seguridad/auditoría con acceso controlado a
+    los logs; no se exponen en respuestas HTTP ni en el repositorio.
+  - **Protección:** transporte/cifrado en tránsito y reposo del destino de logs, control de acceso y
+    retención configurada; el identificador se trata como pseudónimo.
+  - **Retención y eliminación:** los logs se conservan solo por el periodo necesario para la
+    finalidad de auditoría (política de retención definida) y se eliminan al vencer; a solicitud o
+    al terminar la finalidad se borran conforme al procedimiento de eliminación de datos.
 - **Doble prueba:** Secure no expone PII en ningún nivel y registra `driver_id` en los 5; Vulnerable
   sigue filtrando PII en los 5 (contraste); flujo legítimo → la respuesta de la API conserva los datos
   del propio conductor.
@@ -185,26 +232,41 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
 - **PoC:** `poc/v10_hardcoded_credentials.py`: extrae la credencial sintética del repositorio y la usa
   contra el servicio simulado.
 - **Vulnerable:** credencial embebida; la clave extraída del repo es aceptada por `fleetpay-sim`.
-- **Remediación (Secure):** `FLEETPAY_API_KEY` o `FLEETPAY_API_KEY_FILE` por entorno; sin literal en
-  `src/FleetSec.Api.Secure`; si falta → `500 fleetpay_not_configured`.
+- **Remediación (Secure):** `FLEETPAY_API_KEY`, `FLEETPAY_API_KEY_FILE` o `FLEETPAY_API_KEY_URL`;
+  sin literal en `src/FleetSec.Api.Secure`; si falta → `500 fleetpay_not_configured`.
 - **Doble prueba:** ataque → sin literal recuperable del código de Secure; flujo legítimo →
-  `/api/v1/fleet/payments` responde `200` con la key del entorno.
+  `/api/v1/fleet/payments` responde `200` con la key del broker/entorno.
+- **Frontera de confianza y recursos afectados (sostiene `S:C`):** FleetPay es un **proveedor de
+  pagos externo** con su propia autoridad de seguridad sobre sus recursos de payout, separada de la
+  autoridad de la aplicación FleetSec. La credencial pertenece a la cuenta de FleetPay y se usa desde
+  FleetSec cruzando esa frontera; un compromiso de FleetSec afecta recursos que no están bajo su
+  alcance de seguridad. En el laboratorio la credencial permite leer `/v1/payouts/summary`
+  (`period`, `payout_total_cop`, `currency` — `C:H`); no hay operaciones de escritura, reembolso ni
+  disponibilidad expuestas en `fleetpay-sim` (`I:N`, `A:N`). En un proveedor real el alcance de la
+  credencial sería los recursos de la cuenta de payout que permita su política; el puntaje se sostiene
+  por la frontera de autoridad externa, no por el contenedor donde corre la simulación.
 - **Escáneres:** Gitleaks detecta el valor sin configuración (`generic-api-key`, entropía 4.12, exit 1);
   la **única** excepción (`.gitleaks.toml`) está anclada al valor exacto con razón, fecha 2026-12-24 y
   responsable Kevin Avilez (con la excepción: exit 0; un valor distinto sigue detectándose: exit 1).
   **Push protection (solo lo verificado):** el repositorio tiene
   `secret_scanning_push_protection: enabled` (consultado por API) y el push de la rama fue aceptado.
   No se afirma nada más allá de eso: no se verificó si GitHub inspeccionó o no el valor.
-- **Laboratorio:** el compose no escribe el valor en ningún archivo del repo: el servicio
-  `secrets-init` lo deriva en tiempo de ejecución del código vulnerable y lo guarda en un volumen
-  Docker efímero.
+- **Laboratorio:** el compose no escribe el valor en ningún archivo, volumen Docker ni variable de
+  entorno de contenedor: el servicio `secrets-broker` deriva la credencial en memoria junto con las
+  claves aleatorias del lab y las sirve solo por la red interna a Secure/sims; tras `docker compose
+  down` no quedan contenedores, volúmenes ni archivos con secretos.
 
-## V-11 — CORS mal configurado (CWE-942) · 3.1 LOW (bonus)
+## V-11 — CORS mal configurado (CWE-942) · 4.3 MEDIUM (bonus)
 
 - **PoC:** `poc/v11_cors.py`. `Origin: https://evil.example`.
 - **Vulnerable:** refleja el origen desconocido con `Access-Control-Allow-Credentials: true`.
 - **Remediación (Secure):** allowlist `CORS_ALLOWED_ORIGINS`; solo el origen permitido recibe
   cabeceras CORS.
+- **Vector y alcance:** la visita de la víctima a la página maliciosa ya está en `UI:R`; no se exige
+  una condición adicional de ataque → `AC:L`. El alcance se justifica aparte: el recurso afectado es la
+  respuesta de la víctima desde la API de FleetSec, que sigue bajo la autoridad de seguridad de
+  FleetSec; que el origen atacante sea distinto no cambia el Scope por sí solo → `S:U`. Con
+  `C:L/I:N/A:N` el puntaje independiente es **4.3** (antes 3.1 con `AC:H`).
 - **Doble prueba:** ataque → sin `Access-Control-Allow-Origin`; flujo legítimo → origen permitido con
   `Access-Control-Allow-Origin` y credenciales.
 

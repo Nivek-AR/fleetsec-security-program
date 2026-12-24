@@ -4,7 +4,8 @@ Programa de seguridad para **FleetSec S.A.S.** (prueba técnica de Ingeniería d
 Todos los datos, usuarios y credenciales del repositorio son **ficticios**.
 
 Estado de avance: **bloques 1 y 2 ejecutados en local** (base documental + aplicación con V-01..V-13,
-PoC, remediación y ronda de correcciones de la revisión). Bloques 3 a 9 pendientes (ver "Próximos pasos").
+PoC, remediación y ronda de correcciones de la revisión, incluida la revisión final de los puntos 1-7).
+Bloques 3 a 9 pendientes (ver "Próximos pasos").
 
 ## 1. Qué hay en este repositorio
 
@@ -14,14 +15,14 @@ PoC, remediación y ronda de correcciones de la revisión). Bloques 3 a 9 pendie
 | `src/FleetSec.Api.Secure/` | La misma API con las 13 remediaciones y el flujo legítimo intacto |
 | `docs/openapi/fleetsec-openapi-v1.yaml` | Contrato OpenAPI v1 versionado (lo sirven ambas APIs en `GET /api/v1/openapi.yaml`) |
 | `docs/threat-model.md` | Modelo de amenazas (activos, STRIDE, controles) |
-| `docs/adr/` | ADRs de la arquitectura congelada: 0001 .NET 10, 0002 OIDC, 0003 cuenta única sin Organizations, 0004 endpoints sin NAT, 0005 buckets separados, 0006 break-glass, 0007 entrega de imagen al laboratorio |
+| `docs/adr/` | ADRs de la arquitectura congelada: 0001 .NET 10, 0002 OIDC, 0003 cuenta única sin Organizations, 0004 endpoints sin NAT, 0005 buckets separados, 0006 break-glass, 0007 entrega de imagen al laboratorio, 0008 rate limiting y IP del cliente |
 | `docs/secrets-policy.md` | Política de secretos y la única excepción de Gitleaks |
 | `docs/findings.md` | Fichas V-01..V-13: CVSS v3.1 **independiente**, PoC, remediación y doble prueba |
 | `docs/traceability-matrix.md` | Matriz de trazabilidad por requisito |
 | `poc/` | Suite PoC en Python (stdlib), calculadora CVSS v3.1, pruebas de flujo legítimo y pruebas de regresión |
 | `tests/FleetSec.Api.Secure.Tests/` | Pruebas unitarias/integración (xunit) de JWT, contraseñas, redirecciones, rate limit, logging y hardening |
 | `lab/FleetSec.Sims/` | Servicios internos simulados: `diag-sim`, `fleetpay-sim`, `metadata-sim` |
-| `lab/FleetSec.Secrets/` | Generador de secretos efímeros del laboratorio (volumen Docker, nunca en archivos del repo) |
+| `lab/FleetSec.Secrets/` | Broker de secretos en memoria del laboratorio (sin archivos, volúmenes ni variables de entorno con valores; solo red interna) |
 | `compose.yaml`, `docker/` | Entorno local completo (imágenes base pinneadas por digest) |
 | `scripts/run-evidence.sh` | Corrida de evidencia completa: escribe salidas limpias en `evidence/` |
 | `evidence/` | Evidencia revisable por el evaluador: fecha, commit, comando y código de salida de cada prueba |
@@ -38,13 +39,18 @@ en Linux) y Python 3.11+ solo para ejecutar los PoC.
 docker compose up --build
 ```
 
-No hay que exportar ninguna variable antes. No se escribe ningún secreto en archivos del repositorio:
-- el servicio `secrets-init` genera en un volumen Docker efímero una clave JWT HS256 de 48 bytes
-  aleatorios y deriva la credencial sintética de V-10 del código fuente vulnerable;
-- `FleetSec.Api.Secure` se niega a arrancar si su clave no se le entrega (`JWT_SIGNING_KEY` /
-  `JWT_SIGNING_KEY_FILE`), si tiene menos de 256 bits de material (medidos en bytes) o si es una
-  clave conocida/de desarrollo;
-- el contenedor `secure` corre como usuario no root.
+No hay que exportar ninguna variable antes. No se escribe ningún secreto en archivos del repositorio,
+ni en volúmenes Docker, ni en variables de entorno de contenedores:
+- `secrets-broker` genera en memoria una clave JWT HS256 de 48 bytes aleatorios, una clave separada
+  HMAC-SHA256 de cuenta de 48 bytes y deriva la credencial sintética de V-10 del código fuente
+  vulnerable; sirve los valores solo por la red interna `fleetsec-lab` (puerto 8090 no publicado);
+- `compose.yaml` solo declara URLs no secretas (`*_URL`) y no tiene volúmenes ni archivos montados;
+  `docker compose down` elimina contenedores, red y secretos en memoria sin dejar volumen ni archivo;
+- `FleetSec.Api.Secure` se niega a arrancar si faltan la clave JWT o la clave HMAC de cuenta, si
+  tienen menos de 256 bits de material (medidos en bytes), si son conocidas/de baja entropía o si
+  son la misma clave (`JWT_SIGNING_KEY(_FILE/_URL)`, `AUTH_ACCOUNT_HMAC_KEY(_FILE/_URL)`);
+- el contenedor `secure` corre como usuario no root y la red del lab usa `203.0.113.0/24` (rango de
+  documentación) para que `diag-sim` represente un host público permitido en la política SSRF.
 
 Servicios y puertos en el host (todos en **127.0.0.1**, nunca en la interfaz de red):
 
@@ -54,6 +60,7 @@ Servicios y puertos en el host (todos en **127.0.0.1**, nunca en la interfaz de 
 | `secure` | http://127.0.0.1:18002 | `FleetSec.Api.Secure` |
 | `sims` | 18080 (`diag-sim`), 18081 (`fleetpay-sim`), 18082 (`metadata-sim`) | servicios internos simulados |
 | `dynamodb-local` | http://127.0.0.1:18000 | DynamoDB Local para la demo de estado compartido del rate limiter |
+| `secrets-broker` | interno `fleetsec-lab:8090` (no publicado) | Broker de secretos en memoria |
 
 Usuarios semilla ficticios (contraseña `FleetSec!Demo2026`):
 
@@ -82,16 +89,17 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `cvss-validation` | 13 vectores CVSS v3.1 independientes contra su puntuación declarada |
 | `password-cost` | Costo medido de un login (PBKDF2-HMAC-SHA256, 600.000 iteraciones) |
 | `regression-redirects-v13` | 19 variantes de bypass de open redirect rechazadas + 5 rutas legítimas |
-| `regression-ssrf-redirects-v03` | Redirecciones hacia metadata/loopback/IP privada/externos rechazadas; redirección permitida seguida; 502 sin internos |
+| `regression-ssrf-redirects-v03` | Redirecciones hacia metadata/loopback/IP privada/externos rechazadas; redirección permitida seguida; 502 sin internos; rebinding y bloqueo de todos los A/AAAA y rangos en `DiagnosticsClientTests` |
 | `regression-logging-v08` | Logs reales: Secure solo registra `driver_id`; Vulnerable sigue filtrando PII |
 | `secure-hardening-check` | Chequeo estático + sondas de runtime de la familia de fallas de Secure |
 | `secure-startup-jwt-key` | Secure no arranca sin clave / con clave débil o conocida; arranca y valida JWT con clave válida |
-| `regression-rate-limit-v07` | Capas por IP, IP+cuenta y volumen global, bloqueo progresivo, expiración, sin enumeración y **dos réplicas con DynamoDB Local** |
+| `regression-rate-limit-v07` | Capas por IP, IP+cuenta y cuenta (HMAC) con bloqueo progresivo, expiración, sin enumeración; global solo detección/alerta que no bloquea; muchas IPs contra una cuenta; **dos réplicas con DynamoDB Local** |
+| `regression-client-ip` | XFF falsificado/rotado desde conexión no confiable no cambia la IP; con proxy confiable el prefijo falsificado no prevalece sobre la IP agregada; sin proxy confiable se usa la IP de la conexión |
 | `exposure-check` | Puertos solo en loopback: no responden en la IP de la LAN |
 | `gitleaks-*` | Detecta la credencial sintética sin config, la ignora con `.gitleaks.toml`, y sigue detectando otro secreto |
 | `dotnet-restore-locked` | `dotnet restore --locked-mode` en los 5 proyectos |
-| `dotnet-test-secure` | Pruebas xunit (77) incluida la integración con DynamoDB Local |
-| `lab-setup-check` | Compose sin variables exportadas, sin `.env`, secretos solo en el volumen y regenerados |
+| `dotnet-test-secure` | Pruebas xunit (actualizadas, incluidas SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, global detect-only e integración con DynamoDB Local) |
+| `lab-setup-check` | Compose sin variables exportadas, sin `.env`, sin secretos en entorno/mounts/archivos, broker en memoria, y tras `docker compose down` sin contenedores, volúmenes ni archivos con secretos |
 
 Para bajar el entorno: `docker compose down`.
 
@@ -145,20 +153,21 @@ puntajes. Resultado (`evidence/cvss-validation.txt`):
 | V-01 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H` | 8.8 | 9.8 |
 | V-02 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N` | 9.1 | 9.1 |
 | V-03 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H` | 8.8 | 8.8 |
-| V-04 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:N/A:N` | 7.7 | 8.6 |
+| V-04 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 | 8.6 |
 | V-05 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N` | 8.1 | 8.1 |
 | V-06 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 | 7.5 |
 | V-07 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N` | 7.5 | 7.5 |
 | V-08 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 | 7.5 |
 | V-09 | `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` | 6.5 | 6.5 |
 | V-10 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N` | 8.6 | 9.0 |
-| V-11 | `CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N` | 3.1 | bonus |
+| V-11 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N` | 4.3 | bonus |
 | V-12 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N` | 4.3 | bonus |
 | V-13 | `CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N` | 6.1 | bonus |
 
 Las diferencias con el PDF (V-01, V-04, V-06, V-08, V-10) se explican ficha por ficha en
-`docs/findings.md`: en todos los casos el PDF asume `PR:N` mientras el endpoint real exige sesión
-(`PR:L`), y en V-10 el servicio simulado solo permite lectura.
+`docs/findings.md`: en V-01/V-04/V-06/V-08 el PDF asume `PR:N` mientras el endpoint real exige sesión
+(`PR:L`); en V-04 además el archivo leído pertenece a la propia app (`S:U`); en V-10 el `S:C` se
+sostiene por la frontera con el proveedor externo FleetPay y su servicio simulado solo permite lectura.
 
 ### Mapa herramienta → V-ID (versión de los bloques 1-2)
 
@@ -170,8 +179,8 @@ Las diferencias con el PDF (V-01, V-04, V-06, V-08, V-10) se explican ficha por 
 | V-04 | sí | `secure-hardening-check` | no | Semgrep (XmlResolver activo) |
 | V-05 | sí | — | no | Semgrep (binding con `role`) |
 | V-06 | sí | — | no | Semgrep (Path.Combine sin validación) |
-| V-07 | sí | `RateLimitTests` + `DynamoDbRateLimitStoreTests` + `regression-rate-limit-v07` | no | ZAP no detecta lockout; **ZAP no cubre** |
-| V-08 | sí (logs reales) | `PiiLoggingTests` + `regression-logging-v08` | no | Semgrep (interpolación de PII en log); **ZAP no cubre** |
+| V-07 | sí | `RateLimitTests` + `DynamoDbRateLimitStoreTests` + `regression-rate-limit-v07` + `regression-client-ip` | no | ZAP no detecta lockout; **ZAP no cubre** |
+| V-08 | sí (logs reales) | `PiiLoggingTests` + `regression-logging-v08` | no | Semgrep (interpolación de PII en log); **ZAP no cubre**; `driver_id` documentado como pseudonimizado Ley 1581 |
 | V-09 | sí | — | no | Semgrep (falta de verificación de propiedad) |
 | V-10 | sí | `lab-setup-check` | **sí** + excepción | **ZAP no cubre**; Semgrep complementa |
 | V-11 | sí | `secure-hardening-check` | no | Semgrep (CORS con `*`/reflejo) |
@@ -183,7 +192,9 @@ Las diferencias con el PDF (V-01, V-04, V-06, V-08, V-10) se explican ficha por 
 Ver `docs/secrets-policy.md`. Resumen: el repositorio es público y no contiene secretos reales. La
 credencial de V-10 es **sintética**, solo la acepta el `fleetpay-sim` local, y tiene **una única
 excepción** en `.gitleaks.toml` (razón, fecha 2026-12-24, responsable Kevin Avilez), anclada al valor
-exacto. El `compose.yaml` no contiene secretos: se generan en un volumen Docker efímero al arrancar.
+exacto. El `compose.yaml` no contiene secretos ni volúmenes: `secrets-broker` los genera en memoria y
+los sirve solo por la red interna; tras `docker compose down` no quedan archivos, volúmenes ni
+contenedores con secretos (demostrado en `evidence/lab-setup-check.txt`).
 
 **Push protection (solo lo verificado):** el repositorio tiene `secret_scanning_push_protection`
 `enabled` (consultado por API) y el push de la rama fue aceptado. No se afirma nada más: no se
@@ -269,6 +280,22 @@ verificó si GitHub inspeccionó o no el valor sintético.
     rojo); corregido centralizando la construcción del cliente (`CreateClient`: región primero,
     `ServiceURL` después) y usado por la app y las pruebas.
 
+**Ronda de revisión final (puntos 1-7):**
+
+20. **Ambigüedad de `IPNetwork` en .NET 10.** Al referenciar `Microsoft.AspNetCore.App` en el
+    proyecto de pruebas y agregar `ForwardedHeadersConfig` con `KnownIPNetworks`, el compilador
+    reportó `CS0104` entre `System.Net.IPNetwork` y el obsoleto
+    `Microsoft.AspNetCore.HttpOverrides.IPNetwork`. Detectado por la compilación del subagente;
+    corregido calificando explícitamente `System.Net.IPNetwork`.
+21. **Orden de argumentos de `ForwardedHeadersMiddleware`.** La prueba nueva construyó el middleware
+    como `(next, Options.Create(options), NullLoggerFactory.Instance)`; `dotnet build` falló con
+    `CS1503` porque en .NET 10 el orden es `(next, ILoggerFactory, IOptions)`. Corregido y verificado
+    con la suite completa (`155/155`).
+22. **Casos de SSRF no agregados por error de reemplazo.** El primer script de edición no insertó las
+    variantes directas IPv6/metadatos/mapped/CGNAT en `DIRECT_REJECTED` (sí las de redirección); se
+    detectó al ver `25/25` en lugar de `34/34` y la ausencia de esos casos en la salida. Corregido y
+    re-ejecutado (`34/34`).
+
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 
 La respuesta a incidentes en producción (aislamiento, erradicación, comunicación a la SIC y a los
@@ -287,9 +314,14 @@ funciona o no está permitido y queda registrado en el archivo local del plan.
 
 Desafíos encontrados en la revisión: las capas de rate limit necesitan estado compartido y expirar
 siempre (se resolvió con DynamoDB TTL y escrituras condicionales, con fallback conservador ante
-contención); la redirección de la V-13 exige decodificar antes de validar para no dejar pasar `%5c`;
-y el laboratorio local no puede usar `169.254.169.254`, por lo que el recurso interno se representa
-con `metadata-sim`.
+contención); el límite global debía ser solo detección/métrica/alerta y no un punto caliente (se
+resolvió con un contador local por réplica y log estructurado sin rechazo); el ataque distribuido a
+una cuenta exigió una capa por cuenta con HMAC-SHA256 y clave separada; la IP del cliente requiere
+`UseForwardedHeaders` con proxies explícitos y `ForwardLimit` acotado (ADR-0008); el SSRF exige fijar
+la IP validada para cerrar DNS rebinding y bloquear todos los A/AAAA no públicos; los secretos del lab
+pasaron a un broker en memoria sin volumen; la redirección de la V-13 exige decodificar antes de
+validar para no dejar pasar `%5c`; y el laboratorio local no puede usar `169.254.169.254`, por lo que
+el recurso interno se representa con `metadata-sim` y la red del lab usa `203.0.113.0/24`.
 
 Próximos pasos (bloques 3-9):
 
