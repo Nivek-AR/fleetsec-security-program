@@ -1,0 +1,80 @@
+// FleetSec.Sims — one process, three simulated internal services of the local lab:
+//   8080 diag-sim      allowed diagnostics endpoint (Secure allowlists this host)
+//   8081 fleetpay-sim  internal payout service protected by X-Api-Key (+ /internal/config)
+//   8082 metadata-sim  stand-in for the AWS instance metadata service (169.254.254.254 in AWS)
+// Every value is fictitious and only valid inside the lab network.
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Logging.ClearProviders();
+builder.Logging.AddSimpleConsole(options => options.SingleLine = true);
+
+var urls = Environment.GetEnvironmentVariable("SIMS_URLS")
+           ?? "http://0.0.0.0:8080;http://0.0.0.0:8081;http://0.0.0.0:8082";
+builder.WebHost.UseUrls(urls.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+var fleetPayApiKey = Environment.GetEnvironmentVariable("FLEETPAY_API_KEY") ?? string.Empty;
+
+var app = builder.Build();
+
+app.Run(async ctx =>
+{
+    var port = ctx.Connection.LocalPort;
+    var path = ctx.Request.Path.Value ?? "/";
+
+    switch (port)
+    {
+        case 8080 when HttpMethods.IsGet(ctx.Request.Method) && path == "/status":
+            await ctx.Response.WriteAsJsonAsync(new { status = "ok", node = "diag-sim-1" });
+            return;
+
+        case 8081 when HttpMethods.IsGet(ctx.Request.Method) && path == "/v1/payouts/summary":
+            var provided = ctx.Request.Headers["X-Api-Key"].ToString();
+            if (fleetPayApiKey.Length == 0 || provided != fleetPayApiKey)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await ctx.Response.WriteAsJsonAsync(new { error = "invalid_api_key" });
+                return;
+            }
+
+            await ctx.Response.WriteAsJsonAsync(new
+            {
+                period = "2026-12",
+                payout_total_cop = 123456789,
+                currency = "COP",
+                source = "fleetpay-sim",
+            });
+            return;
+
+        case 8081 when HttpMethods.IsGet(ctx.Request.Method) && path == "/internal/config":
+            // Internal endpoint: reachable only from inside the lab network (SSRF target).
+            await ctx.Response.WriteAsJsonAsync(new
+            {
+                service = "fleetpay",
+                environment = "lab",
+                note = "internal endpoint, never meant for clients",
+                service_api_key = fleetPayApiKey,
+            });
+            return;
+
+        case 8082 when HttpMethods.IsGet(ctx.Request.Method)
+                     && path == "/latest/meta-data/iam/security-credentials/fleetsec-lab-role":
+            await ctx.Response.WriteAsJsonAsync(new
+            {
+                Code = "Success",
+                Type = "AWS-HMAC",
+                AccessKeyId = "FLEETSEC-LAB-FAKE-ACCESS-KEY",
+                SecretAccessKey = "FLEETSEC-LAB-FAKE-VALUE",
+                Token = "FLEETSEC-LAB-SESSION-VALUE",
+                Expiration = "2026-12-24T23:59:00Z",
+            });
+            return;
+
+        default:
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            await ctx.Response.WriteAsJsonAsync(new { error = "not_found" });
+            return;
+    }
+});
+
+app.Run();

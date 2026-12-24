@@ -1,0 +1,67 @@
+name: fleetsec-lab
+
+# Local lab: one command brings up the vulnerable build, the hardened build and the simulated
+# internal services (diag-sim, fleetpay-sim, metadata-sim). All data and credentials are synthetic.
+#
+#   export FLEETPAY_API_KEY=$(grep -o 'fpk_live_[0-9a-f]\{32\}' src/FleetSec.Api.Vulnerable/FleetPay.cs)
+#   docker compose up --build
+#
+# Host ports: vulnerable 18001, secure 18002, sims 18080..18082 (see README).
+
+services:
+  sims:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.sims
+    container_name: fleetsec-sims
+    networks:
+      lab:
+        aliases:
+          - diag-sim
+          - fleetpay-sim
+          - metadata-sim
+    environment:
+      FLEETPAY_API_KEY: ${FLEETPAY_API_KEY:?export FLEETPAY_API_KEY with the synthetic lab key (see README)}
+    ports:
+      - "18080:8080"
+      - "18081:8081"
+      - "18082:8082"
+
+  vulnerable:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.vulnerable
+    container_name: fleetsec-vulnerable
+    networks:
+      - lab
+    environment:
+      FLEETPAY_URL: http://fleetpay-sim:8081
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-fleetsec-local-dev-signing-key-0123456789abcdef}
+    ports:
+      - "18001:8080"
+    depends_on:
+      - sims
+
+  secure:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.secure
+    container_name: fleetsec-secure
+    networks:
+      - lab
+    environment:
+      FLEETPAY_URL: http://fleetpay-sim:8081
+      FLEETPAY_API_KEY: ${FLEETPAY_API_KEY:?export FLEETPAY_API_KEY with the synthetic lab key (see README)}
+      DIAG_ALLOWED_HOSTS: diag-sim
+      CORS_ALLOWED_ORIGINS: https://app.fleetsec.example.test
+      AUTH_MAX_FAILED_ATTEMPTS: "5"
+      AUTH_LOCKOUT_SECONDS: "60"
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-fleetsec-local-dev-signing-key-0123456789abcdef}
+    ports:
+      - "18002:8080"
+    depends_on:
+      - sims
+
+networks:
+  lab:
+    name: fleetsec-lab
