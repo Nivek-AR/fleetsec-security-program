@@ -101,20 +101,27 @@ run_step "secure-hardening-check" 0 python poc/tests/secure_hardening_check.py -
 run_step "secure-startup-jwt-key" 0 python poc/tests/secure_startup.py --json-output "$RESULTS/startup.json"
 run_step "regression-rate-limit-v07" 0 python poc/tests/regression_rate_limit.py --json-output "$RESULTS/regression-rate-limit.json"
 run_step "regression-client-ip" 0 python poc/tests/regression_client_ip.py --json-output "$RESULTS/regression-client-ip.json"
+run_step "isolation-zones" 0 python poc/tests/regression_isolation.py --json-output "$RESULTS/isolation.json"
+run_step "v10-zones" 0 python poc/tests/regression_v10_zones.py --json-output "$RESULTS/v10-zones.json"
 run_step "exposure-check" 0 python poc/tests/exposure_check.py --json-output "$RESULTS/exposure.json"
 run_step "gitleaks-without-config" 1 local/tools/gitleaks.exe dir src --no-banner --redact --verbose --log-level error
 run_step "gitleaks-with-config" 0 local/tools/gitleaks.exe dir src --config .gitleaks.toml --no-banner --redact --log-level error
 mkdir -p local/tmp/gitleaks-probe
 printf 'string api_key = "9f2c7a41d8e64b0fa3c5d1e7b8a2c4d6";\n' > local/tmp/gitleaks-probe/probe.cs
 run_step "gitleaks-other-secret" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-probe --config .gitleaks.toml --no-banner --redact --verbose --log-level error
+python poc/tests/make_gitleaks_path_probe.py >/dev/null
+run_step "gitleaks-same-value-other-path" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-same-value --config .gitleaks.toml --no-banner --redact --verbose --log-level error
 run_step "dotnet-restore-locked" 0 bash -c "dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode && dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode && dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode && dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode && dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode"
 run_step "dotnet-test-secure" 0 env DYNAMODB_SERVICE_URL=http://127.0.0.1:18000 \
   dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj -v q --nologo
 
-echo "== 5/6 lab setup check (regenerates the ephemeral secrets; runs last)"
+echo "== 5/6 lab setup check (proves clean shutdown, fresh in-memory keys; leaves stack up)"
 run_step "lab-setup-check" 0 python poc/tests/lab_setup_check.py --json-output "$RESULTS/lab-setup.json"
 
-echo "== 6/6 stop the lab"
+echo "== 6/6 secret hygiene scan over evidence/results/logs and live containers"
+run_step "secret-leak-check" 0 python poc/tests/secret_leak_check.py --json-output "$RESULTS/secret-leak.json"
+
+echo "== stop the lab"
 docker compose down >/dev/null 2>&1 || true
 
 echo

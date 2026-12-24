@@ -33,5 +33,5 @@ def exploit(ctx):
         headers={"X-Api-Key": key},
     )
     if resp.status == 200:
-        return True, f"credential extracted from {source.relative_to(ctx.repo_root)} and accepted by fleetpay-sim"
+        return True, f"credential extracted from {source.relative_to(ctx.repo_root)} and accepted by fleetpay-sim of the vulnerable zone"
     return False, f"literal found in {source.name} but fleetpay-sim answered HTTP {resp.status}"
