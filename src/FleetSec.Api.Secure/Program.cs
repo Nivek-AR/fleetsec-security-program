@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml;
 using FleetSec.Api.Secure;
+using FleetSec.Api.Secure.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -86,13 +87,9 @@ builder.Services
     });
 builder.Services.AddAuthorization();
 
-var maxFailedAttempts = int.TryParse(Environment.GetEnvironmentVariable("AUTH_MAX_FAILED_ATTEMPTS"), out var parsedMax) && parsedMax > 0
-    ? parsedMax
-    : 5;
-var lockoutSeconds = int.TryParse(Environment.GetEnvironmentVariable("AUTH_LOCKOUT_SECONDS"), out var parsedLockout) && parsedLockout > 0
-    ? parsedLockout
-    : 60;
-var lockoutTracker = new LoginAttemptTracker(maxFailedAttempts, lockoutSeconds);
+var rateLimitOptions = RateLimitOptions.FromEnvironment();
+var rateLimitStore = RateLimiter.CreateStore(rateLimitOptions);
+var rateLimiter = new RateLimiter(rateLimitStore, rateLimitOptions.Ip, rateLimitOptions.Account, rateLimitOptions.Global);
 
 var allowedOrigins = (Environment.GetEnvironmentVariable("CORS_ALLOWED_ORIGINS") ?? "https://app.fleetsec.example.test")
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -182,16 +179,21 @@ app.MapPost("/api/v1/auth/login", async (HttpContext ctx, ILogger<Program> log) 
         return Results.Json(new { error = "invalid_request" }, statusCode: StatusCodes.Status400BadRequest);
     }
 
-    log.LogInformation("auth.login attempt for {Username}", req.Username);
+    var clientIp = ClientIp(ctx, rateLimitOptions.TrustProxy);
+    var accountHash = RateLimiter.UsernameHash(req.Username);
 
-    // V-07 remediation: per-username lockout with Retry-After.
-    if (lockoutTracker.TryGetLockout(req.Username, out var activeRetryAfter))
+    // V-07 remediation: three progressive, temporary layers (global volume, per IP, per IP+account).
+    // The throttle returns the same 429 for existing and non-existing accounts: no enumeration.
+    var attempt = await rateLimiter.RegisterAttemptAsync(clientIp, ctx.RequestAborted);
+    if (!attempt.Allowed)
     {
-        log.LogWarning("auth.login locked for {Username}", req.Username);
-        ctx.Response.Headers["Retry-After"] = activeRetryAfter.ToString(CultureInfo.InvariantCulture);
-        return Results.Json(
-            new { error = "too_many_attempts", retry_after_seconds = activeRetryAfter },
-            statusCode: StatusCodes.Status429TooManyRequests);
+        return TooManyAttempts(ctx, log, attempt);
+    }
+
+    var accountBlocked = await rateLimiter.CheckAccountAsync(clientIp, accountHash, ctx.RequestAborted);
+    if (!accountBlocked.Allowed)
+    {
+        return TooManyAttempts(ctx, log, accountBlocked);
     }
 
     var user = Db.FindUser(req.Username);
@@ -199,16 +201,11 @@ app.MapPost("/api/v1/auth/login", async (HttpContext ctx, ILogger<Program> log) 
     var passwordOk = PasswordHasher.Verify(req.Password, hash, out var needsRehash);
     if (user is null || !passwordOk)
     {
-        log.LogWarning("auth.login failed for {Username}", req.Username);
-        if (lockoutTracker.RecordFailure(req.Username, out var retryAfter))
-        {
-            ctx.Response.Headers["Retry-After"] = retryAfter.ToString(CultureInfo.InvariantCulture);
-            return Results.Json(
-                new { error = "too_many_attempts", retry_after_seconds = retryAfter },
-                statusCode: StatusCodes.Status429TooManyRequests);
-        }
-
-        return Results.Json(new { error = "invalid_credentials" }, statusCode: StatusCodes.Status401Unauthorized);
+        var failure = await rateLimiter.RegisterFailureAsync(clientIp, accountHash, ctx.RequestAborted);
+        log.LogWarning("auth.login failed acct={Acct}", accountHash);
+        return failure.Allowed
+            ? Results.Json(new { error = "invalid_credentials" }, statusCode: StatusCodes.Status401Unauthorized)
+            : TooManyAttempts(ctx, log, failure);
     }
 
     if (needsRehash)
@@ -217,7 +214,8 @@ app.MapPost("/api/v1/auth/login", async (HttpContext ctx, ILogger<Program> log) 
         Db.UpdatePasswordHash(user.Username, PasswordHasher.Hash(req.Password!));
     }
 
-    lockoutTracker.RecordSuccess(req.Username);
+    await rateLimiter.ResetAccountAsync(clientIp, accountHash, ctx.RequestAborted);
+    log.LogInformation("auth.login ok acct={Acct} role={Role}", accountHash, user.Role);
     var token = Jwt.Issue(user.Id, user.Username, user.Role);
     return Results.Json(new
     {
@@ -609,77 +607,34 @@ static void LogDriverAccess(ILogger logger, DriverRecord driver)
         payload);
 }
 
-internal sealed record LoginRequest(string? Username, string? Password);
-
-internal sealed class LoginAttemptTracker
+IResult TooManyAttempts(HttpContext ctx, ILogger log, RateLimitDecision decision)
 {
-    private readonly object _gate = new();
-    private readonly Dictionary<string, AttemptState> _states = new(StringComparer.Ordinal);
-    private readonly int _maxFailedAttempts;
-    private readonly TimeSpan _lockoutWindow;
-
-    public LoginAttemptTracker(int maxFailedAttempts, int lockoutSeconds)
-    {
-        _maxFailedAttempts = Math.Max(1, maxFailedAttempts);
-        _lockoutWindow = TimeSpan.FromSeconds(Math.Max(1, lockoutSeconds));
-    }
-
-    public bool TryGetLockout(string username, out int retryAfterSeconds)
-    {
-        lock (_gate)
-        {
-            if (_states.TryGetValue(username, out var state))
-            {
-                var now = DateTimeOffset.UtcNow;
-                if (state.LockedUntil is { } until)
-                {
-                    if (until > now)
-                    {
-                        retryAfterSeconds = Math.Max(1, (int)Math.Ceiling((until - now).TotalSeconds));
-                        return true;
-                    }
-
-                    _states.Remove(username);
-                }
-            }
-        }
-
-        retryAfterSeconds = 0;
-        return false;
-    }
-
-    public bool RecordFailure(string username, out int retryAfterSeconds)
-    {
-        lock (_gate)
-        {
-            var now = DateTimeOffset.UtcNow;
-            _states.TryGetValue(username, out var state);
-            if (state?.LockedUntil is { } until && until <= now)
-            {
-                state = null;
-            }
-
-            var failedAttempts = (state?.FailedAttempts ?? 0) + 1;
-            if (failedAttempts >= _maxFailedAttempts)
-            {
-                _states[username] = new AttemptState(failedAttempts, now.Add(_lockoutWindow));
-                retryAfterSeconds = Math.Max(1, (int)Math.Ceiling(_lockoutWindow.TotalSeconds));
-                return true;
-            }
-
-            _states[username] = new AttemptState(failedAttempts, null);
-            retryAfterSeconds = 0;
-            return false;
-        }
-    }
-
-    public void RecordSuccess(string username)
-    {
-        lock (_gate)
-        {
-            _states.Remove(username);
-        }
-    }
-
-    private sealed record AttemptState(int FailedAttempts, DateTimeOffset? LockedUntil);
+    ctx.Response.Headers["Retry-After"] = decision.RetryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+    log.LogWarning("auth.login throttled rule={Rule} retry_after={RetryAfter}", decision.RuleName, decision.RetryAfterSeconds);
+    return Results.Json(
+        new { error = "too_many_attempts", retry_after_seconds = decision.RetryAfterSeconds },
+        statusCode: StatusCodes.Status429TooManyRequests);
 }
+
+string ClientIp(HttpContext ctx, bool trustProxy)
+{
+    if (trustProxy)
+    {
+        var forwarded = ctx.Request.Headers["X-Forwarded-For"].ToString();
+        if (!string.IsNullOrWhiteSpace(forwarded))
+        {
+            var first = forwarded.Split(',', 2)[0].Trim();
+            if (first.Length > 0)
+            {
+                return NormalizeIp(first);
+            }
+        }
+    }
+
+    return NormalizeIp(ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown");
+}
+
+static string NormalizeIp(string ip) =>
+    ip.StartsWith("::ffff:", StringComparison.OrdinalIgnoreCase) ? ip[7..] : ip;
+
+internal sealed record LoginRequest(string? Username, string? Password);

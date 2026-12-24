@@ -54,13 +54,27 @@ services:
       FLEETPAY_API_KEY: ${FLEETPAY_API_KEY:?export FLEETPAY_API_KEY with the synthetic lab key (see README)}
       DIAG_ALLOWED_HOSTS: diag-sim
       CORS_ALLOWED_ORIGINS: https://app.fleetsec.example.test
-      AUTH_MAX_FAILED_ATTEMPTS: "5"
-      AUTH_LOCKOUT_SECONDS: "60"
+      RATE_LIMIT_STORE: memory
+      AUTH_IP_LIMIT: "30"
+      AUTH_IP_WINDOW_SECONDS: "60"
+      AUTH_ACCOUNT_LIMIT: "5"
+      AUTH_ACCOUNT_WINDOW_SECONDS: "300"
+      AUTH_GLOBAL_LIMIT: "300"
+      AUTH_GLOBAL_WINDOW_SECONDS: "60"
+      AUTH_BLOCK_INITIAL_SECONDS: "30"
+      AUTH_BLOCK_MAX_SECONDS: "900"
       JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-fleetsec-local-dev-signing-key-0123456789abcdef}
     ports:
       - "18002:8080"
     depends_on:
       - sims
+
+  dynamodb-local:
+    image: amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+    container_name: fleetsec-dynamodb-local
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]
+    networks:
+      - lab
 
 networks:
   lab:
