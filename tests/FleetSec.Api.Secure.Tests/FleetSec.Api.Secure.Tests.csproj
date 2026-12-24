@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\..\src\FleetSec.Api.Secure\FleetSec.Api.Secure.csproj" />
   </ItemGroup>
 

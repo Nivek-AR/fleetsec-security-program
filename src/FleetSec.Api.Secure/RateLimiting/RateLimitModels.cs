@@ -3,6 +3,7 @@ namespace FleetSec.Api.Secure.RateLimiting;
 public enum RateLimitScope
 {
     Ip,
+    IpAccount,
     Account,
     Global,
 }

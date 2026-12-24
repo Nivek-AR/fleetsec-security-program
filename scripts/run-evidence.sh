@@ -72,6 +72,8 @@ wait_healthy() {
 echo "== 1/6 docker compose up --build (one command, clean environment)"
 docker compose down >/dev/null 2>&1 || true
 env -u FLEETPAY_API_KEY -u JWT_SIGNING_KEY -u FLEETPAY_API_KEY_FILE -u JWT_SIGNING_KEY_FILE \
+  -u AUTH_ACCOUNT_HMAC_KEY -u AUTH_ACCOUNT_HMAC_KEY_FILE -u AUTH_ACCOUNT_HMAC_KEY_URL \
+  -u TRUSTED_PROXIES -u TRUSTED_PROXY_NETWORKS \
   docker compose up -d --build >/dev/null
 wait_healthy
 
@@ -98,6 +100,7 @@ run_step "regression-logging-v08" 0 python poc/tests/regression_logging.py --jso
 run_step "secure-hardening-check" 0 python poc/tests/secure_hardening_check.py --json-output "$RESULTS/hardening.json"
 run_step "secure-startup-jwt-key" 0 python poc/tests/secure_startup.py --json-output "$RESULTS/startup.json"
 run_step "regression-rate-limit-v07" 0 python poc/tests/regression_rate_limit.py --json-output "$RESULTS/regression-rate-limit.json"
+run_step "regression-client-ip" 0 python poc/tests/regression_client_ip.py --json-output "$RESULTS/regression-client-ip.json"
 run_step "exposure-check" 0 python poc/tests/exposure_check.py --json-output "$RESULTS/exposure.json"
 run_step "gitleaks-without-config" 1 local/tools/gitleaks.exe dir src --no-banner --redact --verbose --log-level error
 run_step "gitleaks-with-config" 0 local/tools/gitleaks.exe dir src --config .gitleaks.toml --no-banner --redact --log-level error

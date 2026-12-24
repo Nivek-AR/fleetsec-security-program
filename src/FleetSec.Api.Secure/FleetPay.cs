@@ -3,25 +3,13 @@ namespace FleetSec.Api.Secure;
 internal static class FleetPay
 {
     // V-10 remediated: the API credential is supplied only from outside the repository
-    // (FLEETPAY_API_KEY or FLEETPAY_API_KEY_FILE). There is no literal in the source.
+    // (FLEETPAY_API_KEY, FLEETPAY_API_KEY_FILE or FLEETPAY_API_KEY_URL). There is no literal in the source.
     public static string? ApiKey
     {
         get
         {
-            var value = Environment.GetEnvironmentVariable("FLEETPAY_API_KEY");
-            if (!string.IsNullOrWhiteSpace(value))
-            {
-                return value.Trim();
-            }
-
-            var file = Environment.GetEnvironmentVariable("FLEETPAY_API_KEY_FILE");
-            if (!string.IsNullOrWhiteSpace(file) && File.Exists(file))
-            {
-                var text = File.ReadAllText(file).Trim();
-                return text.Length > 0 ? text : null;
-            }
-
-            return null;
+            var value = SecretSource.Read("FLEETPAY_API_KEY");
+            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         }
     }
 

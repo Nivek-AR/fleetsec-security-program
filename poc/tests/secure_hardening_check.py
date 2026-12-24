@@ -120,6 +120,23 @@ def main() -> int:
         "no log statement includes a password",
     )
     record(
+        "client IP uses standard forwarded-headers middleware with explicit proxies and bounded limit",
+        'Headers["X-Forwarded-For"]' not in joined
+        and "UseForwardedHeaders" in joined
+        and "ForwardedHeaders.XForwardedFor" in joined
+        and "ForwardLimit" in joined
+        and "TRUST_PROXY" not in joined,
+        "UseForwardedHeaders + explicit proxies/networks + ForwardLimit (no manual XFF parsing)",
+    )
+    record(
+        "global volume is detection-only (never blocks) and account keys use separate HMAC",
+        "GlobalAttemptMonitor" in joined
+        and "GlobalKey" not in joined
+        and "HMACSHA256" in joined
+        and "AUTH_ACCOUNT_HMAC_KEY" in joined,
+        "GlobalAttemptMonitor detect-only + HMACSHA256 account key from AUTH_ACCOUNT_HMAC_KEY",
+    )
+    record(
         "Secure builds log messages without personal data fields",
         "full_name" not in joined or "driver_id" in joined,
         "driver.access logs driver_id only",

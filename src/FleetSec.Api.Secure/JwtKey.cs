@@ -31,23 +31,15 @@ public static class JwtKey
         "test",
     };
 
-    /// <summary>Reads the key from JWT_SIGNING_KEY or JWT_SIGNING_KEY_FILE and validates it.</summary>
+    /// <summary>Reads the key from JWT_SIGNING_KEY, JWT_SIGNING_KEY_FILE or JWT_SIGNING_KEY_URL and validates it.</summary>
     public static byte[] Load()
     {
-        var raw = Environment.GetEnvironmentVariable("JWT_SIGNING_KEY");
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            var file = Environment.GetEnvironmentVariable("JWT_SIGNING_KEY_FILE");
-            if (!string.IsNullOrWhiteSpace(file) && File.Exists(file))
-            {
-                raw = File.ReadAllText(file);
-            }
-        }
+        var raw = SecretSource.Read("JWT_SIGNING_KEY");
 
         if (string.IsNullOrWhiteSpace(raw))
         {
             throw new InvalidOperationException(
-                "JWT signing key not supplied: set JWT_SIGNING_KEY or JWT_SIGNING_KEY_FILE. Secure refuses to start without it.");
+                "JWT signing key not supplied: set JWT_SIGNING_KEY, JWT_SIGNING_KEY_FILE or JWT_SIGNING_KEY_URL. Secure refuses to start without it.");
         }
 
         return Validate(raw.Trim());

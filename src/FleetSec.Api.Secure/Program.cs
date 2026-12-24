@@ -7,6 +7,8 @@ using System.Xml;
 using FleetSec.Api.Secure;
 using FleetSec.Api.Secure.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -31,7 +33,24 @@ catch (InvalidOperationException ex)
 
 Jwt.Configure(signingKey);
 
+AccountKeyHasher accountKeyHasher;
+try
+{
+    accountKeyHasher = AccountKeyHasher.Load(signingKey);
+}
+catch (InvalidOperationException ex)
+{
+    Console.Error.WriteLine($"FATAL: {ex.Message}");
+    return 1;
+}
+
 var builder = WebApplication.CreateBuilder(args);
+
+var forwardedHeadersConfig = ForwardedHeadersConfig.FromEnvironment();
+if (forwardedHeadersConfig is not null)
+{
+    builder.Services.Configure<ForwardedHeadersOptions>(options => forwardedHeadersConfig.ApplyTo(options));
+}
 
 builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
 
@@ -89,7 +108,6 @@ builder.Services.AddAuthorization();
 
 var rateLimitOptions = RateLimitOptions.FromEnvironment();
 var rateLimitStore = RateLimiter.CreateStore(rateLimitOptions);
-var rateLimiter = new RateLimiter(rateLimitStore, rateLimitOptions.Ip, rateLimitOptions.Account, rateLimitOptions.Global);
 
 var allowedOrigins = (Environment.GetEnvironmentVariable("CORS_ALLOWED_ORIGINS") ?? "https://app.fleetsec.example.test")
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -100,6 +118,16 @@ var allowedDiagHosts = (Environment.GetEnvironmentVariable("DIAG_ALLOWED_HOSTS")
     .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
 var app = builder.Build();
+if (forwardedHeadersConfig is not null)
+{
+    app.UseForwardedHeaders();
+}
+
+var rateLimiter = new RateLimiter(
+    rateLimitStore,
+    rateLimitOptions,
+    accountKeyHasher,
+    app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RateLimiter"));
 Db.Initialize();
 
 // Dummy hash used when the account does not exist, so a failed login costs the same PBKDF2 work
@@ -179,18 +207,26 @@ app.MapPost("/api/v1/auth/login", async (HttpContext ctx, ILogger<Program> log) 
         return Results.Json(new { error = "invalid_request" }, statusCode: StatusCodes.Status400BadRequest);
     }
 
-    var clientIp = ClientIp(ctx, rateLimitOptions.TrustProxy);
-    var accountHash = RateLimiter.UsernameHash(req.Username);
+    var clientIp = ForwardedHeadersConfig.ResolveClientIp(ctx);
+    var accountHash = rateLimiter.HashAccount(req.Username);
 
-    // V-07 remediation: three progressive, temporary layers (global volume, per IP, per IP+account).
-    // The throttle returns the same 429 for existing and non-existing accounts: no enumeration.
+    // V-07 remediation: independent progressive, temporary per-IP, per-IP+account and
+    // per-account layers (account key is HMAC-protected, shared across IPs). The global volume
+    // layer is detection-only and never rejects a login. All 429/401 responses are identical for
+    // existing and non-existing accounts: no enumeration.
     var attempt = await rateLimiter.RegisterAttemptAsync(clientIp, ctx.RequestAborted);
     if (!attempt.Allowed)
     {
         return TooManyAttempts(ctx, log, attempt);
     }
 
-    var accountBlocked = await rateLimiter.CheckAccountAsync(clientIp, accountHash, ctx.RequestAborted);
+    var ipAccountBlocked = await rateLimiter.CheckIpAccountAsync(clientIp, accountHash, ctx.RequestAborted);
+    if (!ipAccountBlocked.Allowed)
+    {
+        return TooManyAttempts(ctx, log, ipAccountBlocked);
+    }
+
+    var accountBlocked = await rateLimiter.CheckAccountAsync(accountHash, ctx.RequestAborted);
     if (!accountBlocked.Allowed)
     {
         return TooManyAttempts(ctx, log, accountBlocked);
@@ -201,8 +237,10 @@ app.MapPost("/api/v1/auth/login", async (HttpContext ctx, ILogger<Program> log) 
     var passwordOk = PasswordHasher.Verify(req.Password, hash, out var needsRehash);
     if (user is null || !passwordOk)
     {
-        var failure = await rateLimiter.RegisterFailureAsync(clientIp, accountHash, ctx.RequestAborted);
+        var ipAccountFailure = await rateLimiter.RegisterIpAccountFailureAsync(clientIp, accountHash, ctx.RequestAborted);
+        var accountFailure = await rateLimiter.RegisterAccountFailureAsync(accountHash, ctx.RequestAborted);
         log.LogWarning("auth.login failed acct={Acct}", accountHash);
+        var failure = CombineFailures(ipAccountFailure, accountFailure);
         return failure.Allowed
             ? Results.Json(new { error = "invalid_credentials" }, statusCode: StatusCodes.Status401Unauthorized)
             : TooManyAttempts(ctx, log, failure);
@@ -214,7 +252,7 @@ app.MapPost("/api/v1/auth/login", async (HttpContext ctx, ILogger<Program> log) 
         Db.UpdatePasswordHash(user.Username, PasswordHasher.Hash(req.Password!));
     }
 
-    await rateLimiter.ResetAccountAsync(clientIp, accountHash, ctx.RequestAborted);
+    await rateLimiter.ResetAfterSuccessAsync(clientIp, accountHash, ctx.RequestAborted);
     log.LogInformation("auth.login ok acct={Acct} role={Role}", accountHash, user.Role);
     var token = Jwt.Issue(user.Id, user.Username, user.Role);
     return Results.Json(new
@@ -615,25 +653,19 @@ IResult TooManyAttempts(HttpContext ctx, ILogger log, RateLimitDecision decision
         statusCode: StatusCodes.Status429TooManyRequests);
 }
 
-string ClientIp(HttpContext ctx, bool trustProxy)
+static RateLimitDecision CombineFailures(RateLimitDecision first, RateLimitDecision second)
 {
-    if (trustProxy)
+    if (first.Allowed && second.Allowed)
     {
-        var forwarded = ctx.Request.Headers["X-Forwarded-For"].ToString();
-        if (!string.IsNullOrWhiteSpace(forwarded))
-        {
-            var first = forwarded.Split(',', 2)[0].Trim();
-            if (first.Length > 0)
-            {
-                return NormalizeIp(first);
-            }
-        }
+        return first;
     }
 
-    return NormalizeIp(ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown");
-}
+    if (!first.Allowed && !second.Allowed)
+    {
+        return first.RetryAfterSeconds >= second.RetryAfterSeconds ? first : second;
+    }
 
-static string NormalizeIp(string ip) =>
-    ip.StartsWith("::ffff:", StringComparison.OrdinalIgnoreCase) ? ip[7..] : ip;
+    return !first.Allowed ? first : second;
+}
 
 internal sealed record LoginRequest(string? Username, string? Password);

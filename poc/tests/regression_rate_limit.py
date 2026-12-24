@@ -31,12 +31,21 @@ DYNAMO_URL = "http://dynamodb-local:8000"
 
 BASE_ENV = {
     "JWT_SIGNING_KEY": "",  # filled with a random key per container
+    "AUTH_ACCOUNT_HMAC_KEY": "",  # separate random key per container unless overridden
     "FLEETPAY_API_KEY": "synthetic-lab-value-used-only-by-tests",
 }
 
 
 def random_key() -> str:
     return base64.b64encode(os.urandom(32)).decode()
+
+
+def network_gateway() -> str:
+    proc = subprocess.run(
+        ["docker", "network", "inspect", NETWORK, "--format", "{{range .IPAM.Config}}{{.Gateway}}{{end}}"],
+        capture_output=True, text=True, timeout=30,
+    )
+    return proc.stdout.strip()
 
 
 class Container:
@@ -46,6 +55,7 @@ class Container:
         self.base_url = f"http://127.0.0.1:{port}"
         merged = dict(BASE_ENV)
         merged["JWT_SIGNING_KEY"] = random_key()
+        merged["AUTH_ACCOUNT_HMAC_KEY"] = random_key()
         merged.update(env)
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
         cmd = ["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:8080"]
@@ -80,8 +90,14 @@ class Container:
         except ValueError:
             return response.status, {"raw": response.body}, response
 
-    def login(self, username: str, password: str):
-        return self.json("POST", "/api/v1/auth/login", {"username": username, "password": password})
+    def login(self, username: str, password: str, headers=None):
+        return self.json(
+            "POST", "/api/v1/auth/login", {"username": username, "password": password}, headers=headers
+        )
+
+    def logs(self) -> str:
+        proc = subprocess.run(["docker", "logs", self.name], capture_output=True, text=True, timeout=30)
+        return proc.stdout + proc.stderr
 
     def stop(self) -> None:
         subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, text=True)
@@ -110,7 +126,9 @@ def main() -> int:
             "fleetsec-rl-account",
             args.base_port,
             {
-                "AUTH_ACCOUNT_LIMIT": "3",
+                "AUTH_IP_ACCOUNT_LIMIT": "3",
+                "AUTH_IP_ACCOUNT_WINDOW_SECONDS": "60",
+                "AUTH_ACCOUNT_LIMIT": "1000",
                 "AUTH_ACCOUNT_WINDOW_SECONDS": "60",
                 "AUTH_IP_LIMIT": "1000",
                 "AUTH_GLOBAL_LIMIT": "1000",
@@ -147,7 +165,9 @@ def main() -> int:
             "fleetsec-rl-enum",
             args.base_port + 1,
             {
-                "AUTH_ACCOUNT_LIMIT": "2",
+                "AUTH_IP_ACCOUNT_LIMIT": "2",
+                "AUTH_IP_ACCOUNT_WINDOW_SECONDS": "60",
+                "AUTH_ACCOUNT_LIMIT": "1000",
                 "AUTH_ACCOUNT_WINDOW_SECONDS": "60",
                 "AUTH_IP_LIMIT": "1000",
                 "AUTH_GLOBAL_LIMIT": "1000",
@@ -178,7 +198,8 @@ def main() -> int:
             "fleetsec-rl-ip",
             args.base_port + 2,
             {
-                "AUTH_ACCOUNT_LIMIT": "100",
+                "AUTH_IP_ACCOUNT_LIMIT": "1000",
+                "AUTH_ACCOUNT_LIMIT": "1000",
                 "AUTH_IP_LIMIT": "6",
                 "AUTH_IP_WINDOW_SECONDS": "60",
                 "AUTH_GLOBAL_LIMIT": "1000",
@@ -199,14 +220,15 @@ def main() -> int:
         record("a different IP would be unaffected (single client here, so the layer is per IP key)",
                ip_blocked_body.get("error") == "too_many_attempts", f"body={ip_blocked_body}")
 
-        # ------------------------------------------------------- scenario D: global volume layer
+        # ------------------------------------------------------- scenario D: global detection-only layer
         glob = Container(
             "fleetsec-rl-global",
             args.base_port + 3,
             {
-                "AUTH_ACCOUNT_LIMIT": "100",
-                "AUTH_IP_LIMIT": "100",
-                "AUTH_GLOBAL_LIMIT": "5",
+                "AUTH_IP_ACCOUNT_LIMIT": "1000",
+                "AUTH_ACCOUNT_LIMIT": "1000",
+                "AUTH_IP_LIMIT": "1000",
+                "AUTH_GLOBAL_LIMIT": "3",
                 "AUTH_GLOBAL_WINDOW_SECONDS": "60",
                 "AUTH_BLOCK_INITIAL_SECONDS": "5",
                 "AUTH_BLOCK_MAX_SECONDS": "20",
@@ -215,10 +237,22 @@ def main() -> int:
         containers.append(glob)
         volume = [glob.login(f"user.{i}", wrong)[0] for i in range(5)]
         global_status, global_body, _ = glob.login("user.final", wrong)
+        legit_after_status, legit_after_body, _ = glob.login("supervisor.demo", SEED_PASSWORD)
+        global_logs = glob.logs()
         record(
-            "global volume layer caps the total attempts",
-            volume == [401] * 5 and global_status == 429,
-            f"statuses={volume} then {global_status} retry_after={global_body.get('retry_after_seconds')}",
+            "exceeding the global threshold never rejects attempts (detection only)",
+            volume == [401] * 5 and global_status == 401,
+            f"statuses={volume} then {global_status}",
+        )
+        record(
+            "another legitimate user still logs in after the global threshold is exceeded",
+            legit_after_status == 200 and bool(legit_after_body.get("access_token")),
+            f"HTTP {legit_after_status} role={legit_after_body.get('role')}",
+        )
+        record(
+            "global threshold emits a detect_only alert/metric log line",
+            "auth.global_volume threshold_exceeded" in global_logs and "action=detect_only" in global_logs,
+            "log line present" if "auth.global_volume threshold_exceeded" in global_logs else "missing log line",
         )
 
         # ------------------------------------------ scenario E: progression and window expiry
@@ -226,7 +260,9 @@ def main() -> int:
             "fleetsec-rl-progress",
             args.base_port + 4,
             {
-                "AUTH_ACCOUNT_LIMIT": "1",
+                "AUTH_IP_ACCOUNT_LIMIT": "1",
+                "AUTH_IP_ACCOUNT_WINDOW_SECONDS": "2",
+                "AUTH_ACCOUNT_LIMIT": "1000",
                 "AUTH_ACCOUNT_WINDOW_SECONDS": "2",
                 "AUTH_IP_LIMIT": "1000",
                 "AUTH_GLOBAL_LIMIT": "1000",
@@ -253,6 +289,7 @@ def main() -> int:
 
         # ------------------------------------------- scenario F: two replicas + DynamoDB Local
         if not args.skip_dynamodb:
+            shared_hmac = random_key()
             replicas = []
             for index in (0, 1):
                 replicas.append(
@@ -262,8 +299,11 @@ def main() -> int:
                         {
                             "RATE_LIMIT_STORE": "dynamodb",
                             "DYNAMODB_SERVICE_URL": DYNAMO_URL,
-                            "DYNAMODB_TABLE": "fleetsec-rate-limits-test",
-                            "AUTH_ACCOUNT_LIMIT": "2",
+                            "DYNAMODB_TABLE": "fleetsec-rate-limits-test-ipacct",
+                            "AUTH_ACCOUNT_HMAC_KEY": shared_hmac,
+                            "AUTH_IP_ACCOUNT_LIMIT": "2",
+                            "AUTH_IP_ACCOUNT_WINDOW_SECONDS": "60",
+                            "AUTH_ACCOUNT_LIMIT": "1000",
                             "AUTH_ACCOUNT_WINDOW_SECONDS": "60",
                             "AUTH_IP_LIMIT": "1000",
                             "AUTH_GLOBAL_LIMIT": "1000",
@@ -278,14 +318,110 @@ def main() -> int:
             r2 = one.login("conductor.demo", wrong)[0]
             other_replica_status, other_replica_body, _ = two.login("conductor.demo", wrong)
             record(
-                "two replicas share the rate-limit state through DynamoDB Local",
+                "two replicas share the IP+account rate-limit state through DynamoDB Local",
                 r1 == 401 and r2 == 401 and other_replica_status == 429,
                 f"replica1={r1},{r2} replica2={other_replica_status} "
                 f"retry_after={other_replica_body.get('retry_after_seconds')}",
             )
-            # The account key must not contain the username (only its short hash).
             other_ok = two.login("supervisor.demo", SEED_PASSWORD)[0]
             record("a different account is still served by the second replica", other_ok == 200, f"HTTP {other_ok}")
+
+        # ---------------------- scenario G: distributed account layer across IPs and replicas
+        gateway = network_gateway()
+        if gateway:
+            account = Container(
+                "fleetsec-rl-account-distributed",
+                args.base_port + 7,
+                {
+                    "TRUSTED_PROXIES": gateway,
+                    "AUTH_IP_ACCOUNT_LIMIT": "1000",
+                    "AUTH_ACCOUNT_LIMIT": "3",
+                    "AUTH_ACCOUNT_WINDOW_SECONDS": "60",
+                    "AUTH_IP_LIMIT": "1000",
+                    "AUTH_GLOBAL_LIMIT": "1000",
+                    "AUTH_BLOCK_INITIAL_SECONDS": "5",
+                    "AUTH_BLOCK_MAX_SECONDS": "20",
+                },
+            )
+            containers.append(account)
+            statuses = [
+                account.login("conductor.demo", wrong, headers={"X-Forwarded-For": f"203.0.113.{i}"})[0]
+                for i in range(1, 4)
+            ]
+            blocked_status, blocked_body, _ = account.login(
+                "conductor.demo", wrong, headers={"X-Forwarded-For": "203.0.113.4"}
+            )
+            other_account_status, _, _ = account.login(
+                "supervisor.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.5"}
+            )
+            account_logs = account.logs()
+            record(
+                "many IPs against the same account hit the per-account layer",
+                statuses == [401, 401, 401] and blocked_status == 429,
+                f"statuses={statuses} then {blocked_status} retry_after={blocked_body.get('retry_after_seconds')}",
+            )
+            record(
+                "another account still works while the attacked account is blocked",
+                other_account_status == 200,
+                f"HTTP {other_account_status}",
+            )
+            record(
+                "account HMAC keys never put the plain username in logs",
+                "conductor.demo" not in account_logs and "supervisor.demo" not in account_logs,
+                "username absent from logs" if "conductor.demo" not in account_logs else "username leaked in logs",
+            )
+            time.sleep(6.0)
+            recovered_status, _, _ = account.login(
+                "conductor.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.6"}
+            )
+            record(
+                "the legitimate user recovers after the temporary account block expires",
+                recovered_status == 200,
+                f"HTTP {recovered_status}",
+            )
+
+            if not args.skip_dynamodb:
+                shared_hmac = random_key()
+                replicas = []
+                for index in (0, 1):
+                    replicas.append(
+                        Container(
+                            f"fleetsec-rl-account-dynamo-{index}",
+                            args.base_port + 8 + index,
+                            {
+                                "RATE_LIMIT_STORE": "dynamodb",
+                                "DYNAMODB_SERVICE_URL": DYNAMO_URL,
+                                "DYNAMODB_TABLE": "fleetsec-rate-limits-test-account",
+                                "AUTH_ACCOUNT_HMAC_KEY": shared_hmac,
+                                "TRUSTED_PROXIES": gateway,
+                                "AUTH_IP_ACCOUNT_LIMIT": "1000",
+                                "AUTH_ACCOUNT_LIMIT": "2",
+                                "AUTH_ACCOUNT_WINDOW_SECONDS": "60",
+                                "AUTH_IP_LIMIT": "1000",
+                                "AUTH_GLOBAL_LIMIT": "1000",
+                                "AUTH_BLOCK_INITIAL_SECONDS": "5",
+                                "AUTH_BLOCK_MAX_SECONDS": "20",
+                            },
+                        )
+                    )
+                containers.extend(replicas)
+                one, two = replicas
+                a = one.login("conductor.demo", wrong, headers={"X-Forwarded-For": "203.0.113.10"})[0]
+                b = one.login("conductor.demo", wrong, headers={"X-Forwarded-For": "203.0.113.11"})[0]
+                c, c_body, _ = two.login("conductor.demo", wrong, headers={"X-Forwarded-For": "203.0.113.12"})
+                other_status, _, _ = two.login("supervisor.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.13"})
+                record(
+                    "two replicas share the per-account layer through DynamoDB Local",
+                    a == 401 and b == 401 and c == 429,
+                    f"replica1={a},{b} replica2={c} retry_after={c_body.get('retry_after_seconds')}",
+                )
+                record(
+                    "another account is still served by the second replica while one is blocked",
+                    other_status == 200,
+                    f"HTTP {other_status}",
+                )
+        else:
+            record("network gateway discovered for trusted-proxy scenarios", False, "gateway not found")
     finally:
         for container in containers:
             container.stop()
