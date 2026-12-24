@@ -1,3 +1,11 @@
 .atl/
 local/
 Prueba/
+
+# .NET build output
+**/bin/
+**/obj/
+
+# Python bytecode
+__pycache__/
+*.pyc

@@ -1,0 +1,451 @@
+openapi: 3.0.3
+info:
+  title: FleetSec API
+  version: 1.0.0
+  description: |
+    Contrato versionado de la API de laboratorio FleetSec (telemetría de flotas).
+    Lo sirven ambas implementaciones en `GET /api/v1/openapi.yaml`:
+    `FleetSec.Api.Vulnerable` (con las debilidades V-01..V-13) y `FleetSec.Api.Secure`
+    (remediadas). Todos los datos, usuarios y credenciales son ficticios.
+
+    Autenticación: JWT HS256 en `Authorization: Bearer <token>` emitido por
+    `POST /api/v1/auth/login` con un usuario semilla ficticio.
+servers:
+  - url: http://localhost:8081
+    description: FleetSec.Api.Vulnerable (lab, vulnerable)
+  - url: http://localhost:8082
+    description: FleetSec.Api.Secure (lab, remediada)
+tags:
+  - name: health
+  - name: auth
+  - name: vehicles
+  - name: drivers
+  - name: reports
+  - name: diagnostics
+  - name: telemetry
+  - name: users
+  - name: fleet
+paths:
+  /api/v1/health:
+    get:
+      tags: [health]
+      operationId: getHealth
+      summary: Estado del servicio
+      security: []
+      responses:
+        '200':
+          description: Servicio arriba
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string, example: FleetSec.Api.Secure }
+                  version: { type: string, example: 1.0.0 }
+  /api/v1/openapi.yaml:
+    get:
+      tags: [health]
+      operationId: getOpenApiSpec
+      summary: Contrato OpenAPI versionado
+      security: []
+      responses:
+        '200':
+          description: Documento OpenAPI YAML
+          content:
+            application/yaml:
+              schema: { type: string }
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Inicio de sesión con usuario semilla ficticio
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Token JWT emitido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          description: Credenciales inválidas
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Bloqueo temporal por intentos fallidos (solo Secure)
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      operationId: getCurrentUser
+      summary: Sesión actual (claims del JWT)
+      responses:
+        '200':
+          description: Usuario autenticado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  username: { type: string }
+                  role: { type: string }
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/auth/redirect:
+    get:
+      tags: [auth]
+      operationId: redirectAfterLogin
+      summary: Redirección posterior al login
+      security: []
+      parameters:
+        - name: next
+          in: query
+          required: false
+          schema: { type: string, example: /api/v1/health }
+      responses:
+        '302':
+          description: Redirección (Vulnerable acepta cualquier destino; Secure solo rutas relativas)
+          headers:
+            Location:
+              schema: { type: string }
+        '400':
+          description: Destino inválido (solo Secure)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/vehicles:
+    get:
+      tags: [vehicles]
+      operationId: searchVehicles
+      summary: Buscar vehículos por placa
+      parameters:
+        - name: plate
+          in: query
+          required: true
+          schema: { type: string, example: FLT001 }
+      responses:
+        '200':
+          description: Lista de vehículos
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Vehicle' }
+        '400':
+          description: Placa inválida (solo Secure)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/drivers/{id}:
+    get:
+      tags: [drivers]
+      operationId: getDriver
+      summary: Ficha de un conductor
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, example: 1 }
+      responses:
+        '200':
+          description: Ficha del conductor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Driver' }
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Conductor distinto al de la sesión (solo Secure)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Conductor inexistente
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/reports/download:
+    get:
+      tags: [reports]
+      operationId: downloadReport
+      summary: Descargar un reporte CSV del directorio de reportes
+      parameters:
+        - name: file
+          in: query
+          required: true
+          schema: { type: string, example: fleet-summary-2026-12.csv }
+      responses:
+        '200':
+          description: Archivo CSV
+          content:
+            text/csv:
+              schema: { type: string, format: binary }
+        '400':
+          description: Nombre de archivo inválido (solo Secure)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Reporte inexistente
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/diagnostics/fetch:
+    get:
+      tags: [diagnostics]
+      operationId: fetchDiagnostics
+      summary: Consultar un endpoint de diagnóstico por URL
+      parameters:
+        - name: url
+          in: query
+          required: true
+          schema: { type: string, example: 'http://diag-sim:8080/status' }
+      responses:
+        '200':
+          description: Respuesta del endpoint consultado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string }
+                  status: { type: integer }
+                  body: { type: string }
+        '400':
+          description: URL no permitida (solo Secure)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: El endpoint consultado no respondió
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/telemetry/import:
+    post:
+      tags: [telemetry]
+      operationId: importTelemetry
+      summary: Importar una lectura de telemetría en XML
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: object
+              properties:
+                plate: { type: string, example: FLT001 }
+                speed: { type: integer, example: 88 }
+                odometer: { type: integer, example: 120350 }
+      responses:
+        '200':
+          description: Lectura importada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  imported: { type: boolean }
+                  plate: { type: string }
+                  speed: { type: integer }
+                  odometer: { type: integer }
+        '400':
+          description: XML inválido o DTD prohibido (solo Secure)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/users:
+    post:
+      tags: [users]
+      operationId: createUser
+      summary: Crear usuario (supervisor o admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: Usuario creado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  username: { type: string }
+                  role: { type: string, example: driver }
+        '400':
+          description: Petición inválida o campo role rechazado (solo Secure)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Rol insuficiente
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/admin/users:
+    get:
+      tags: [admin]
+      operationId: listUsers
+      summary: Listar usuarios (solo admin)
+      responses:
+        '200':
+          description: Usuarios registrados
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Rol insuficiente
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/fleet/payments:
+    get:
+      tags: [fleet]
+      operationId: getPaymentsSummary
+      summary: Resumen de pagos de la flota (proxy al servicio interno FleetPay)
+      responses:
+        '200':
+          description: Resumen devuelto por FleetPay
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  upstream_status: { type: integer }
+                  upstream:
+                    type: object
+                    properties:
+                      period: { type: string }
+                      payout_total_cop: { type: integer }
+                      currency: { type: string }
+                      source: { type: string }
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: FleetPay no disponible
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, example: conductor.demo }
+        password: { type: string, example: 'FleetSec!Demo2026' }
+    LoginResponse:
+      type: object
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, example: Bearer }
+        expires_in: { type: integer, example: 3600 }
+        role: { type: string, example: driver }
+    CreateUserRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, example: nuevo.demo }
+        password: { type: string, example: 'FleetSec!Demo2026' }
+        display_name: { type: string, example: Nuevo Demo (ficticio) }
+    Vehicle:
+      type: object
+      properties:
+        id: { type: integer }
+        plate: { type: string, example: FLT001 }
+        model: { type: string, example: Kenworth T680 (ficticio) }
+        driverId: { type: integer }
+        status: { type: string, example: active }
+    Driver:
+      type: object
+      properties:
+        id: { type: integer }
+        userId: { type: integer }
+        plate: { type: string, example: FLT001 }
+        fullName: { type: string, example: Ana Torres (ficticio) }
+        document: { type: string, example: '1000000001' }
+        email: { type: string, example: ana.torres@example.test }
+        phone: { type: string, example: '+573000000001' }
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        role: { type: string }
+        displayName: { type: string }
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+        message: { type: string }
+security:
+  - bearerAuth: []
