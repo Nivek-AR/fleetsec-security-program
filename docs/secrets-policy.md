@@ -31,7 +31,7 @@ compose.
 |---|---|
 | AWS desde GitHub Actions | OIDC con trust policy restringida a repo + environment, `id-token: write` solo en el job de AWS |
 | AWS desde la sesión de ejecución | credenciales temporales con MFA (propuesta de Pi en la anotación de acceso a AWS); nunca root, nunca access key |
-| API en ejecución | variables de entorno o archivos montados leídos en arranque (`FLEETPAY_API_KEY`/`FLEETPAY_API_KEY_FILE`, `JWT_SIGNING_KEY`/`JWT_SIGNING_KEY_FILE`, `FLEETPAY_URL`, `DIAG_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`). Secure se niega a arrancar si la clave JWT falta, tiene menos de 256 bits de material (medidos en bytes) o es conocida |
+| API en ejecución | variables de entorno, archivo montado o URL interna de un broker en memoria (`FLEETPAY_API_KEY(_FILE/_URL)`, `JWT_SIGNING_KEY(_FILE/_URL)`, `AUTH_ACCOUNT_HMAC_KEY(_FILE/_URL)`, `FLEETPAY_URL`, `DIAG_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`). Secure se niega a arrancar si la clave JWT o la clave HMAC de cuenta faltan, tienen menos de 256 bits de material (medidos en bytes), son conocidas/de baja entropía o si ambas son la misma clave |
 | API en AWS | Secrets Manager entregado a la tarea ECS por su IAM role (no en la definición desplegada) |
 | Credencial de RDS | Secrets Manager con rotación de 30 días mediante Lambda dentro de la VPC (acceso a RDS y al endpoint de Secrets Manager, permisos solo sobre ese secreto y su clave KMS, SG y logs propios) |
 | Estado de Terraform | bucket dedicado con SSE-KMS, versionado y `use_lockfile` (ADR-0005) |
@@ -42,8 +42,10 @@ compose.
 - Credencial de RDS en Secrets Manager: **30 días**, por Lambda en la VPC, con permisos solo sobre ese
   secreto y su clave.
 - CMK por servicio (`rds`, `s3`, `ecs`) con rotación anual y key policy sin `Principal "*"` (bloque 4).
-- `JWT_SIGNING_KEY` de desarrollo: valor sintético, solo para el lab; en AWS se sirve desde Secrets
-  Manager y la rotación invalidaría las sesiones activas.
+- `JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` del lab: claves aleatorias generadas por
+  `secrets-broker` en memoria en cada `docker compose up` y servidas solo por la red interna; no
+  se escriben en archivos, volúmenes ni variables de entorno de contenedores. En AWS se sirven desde
+  Secrets Manager (claves separadas) y la rotación de la clave JWT invalidaría las sesiones activas.
 - El valor sintético de V-10 no se rota: no abre nada real y está fijado al `fleetpay-sim` local.
 
 ## 5. Excepciones de escáneres
@@ -68,7 +70,15 @@ Detalles de esa única excepción:
 ## 6. Remediación de V-10 (referencia)
 
 - Vulnerable: la API key de FleetPay está en el código fuente y se usa con el servicio simulado.
-- Secure: la key se lee de `FLEETPAY_API_KEY` por entorno; no existe ningún literal en el repo
-  (ni en código, ni en config, ni en tests). La prueba doble es: (1) el extractor de la clave sobre el
-  código de Secure no encuentra nada y el PoC no puede autenticarse con una clave recuperada del repo;
-  (2) el endpoint `/api/v1/fleet/payments` sigue funcionando con la variable de entorno.
+- Secure: la key se lee de `FLEETPAY_API_KEY`, `FLEETPAY_API_KEY_FILE` o `FLEETPAY_API_KEY_URL`; no
+  existe ningún literal en el repo (ni en código, ni en config, ni en tests). La prueba doble es:
+  (1) el extractor de la clave sobre el código de Secure no encuentra nada y el PoC no puede
+  autenticarse con una clave recuperada del repo; (2) el endpoint `/api/v1/fleet/payments` sigue
+  funcionando con la key entregada por el broker en memoria.
+- Laboratorio (punto 4 de la revisión): se eliminó el volumen nombrado `lab-secrets` y cualquier
+  archivo/entorno con el valor. `secrets-broker` mantiene los secretos solo en memoria y los sirve
+  por la red interna `fleetsec-lab` (no publica puerto); `compose.yaml` solo declara URLs no
+  secretas (`*_URL`). `docker compose down` elimina contenedores y red, sin volúmenes ni archivos
+  con secretos; `lab_setup_check.py` lo verifica inspeccionando `docker inspect` (sin valores en
+  `Config.Env`, sin mounts ni archivos en capas), `docker diff`, y tras el apagado no quedan
+  contenedores, volúmenes ni red de FleetSec. Solo se llama efímero porque esa prueba se ejecuta.

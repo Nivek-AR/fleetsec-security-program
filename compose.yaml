@@ -4,24 +4,27 @@ name: fleetsec-lab
 #
 #     docker compose up --build
 #
-# No environment variables need to be exported and no secret is written into a repository file:
-# the `secrets-init` service generates an ephemeral JWT signing key (48 random bytes) and derives
-# the synthetic V-10 FleetPay credential from the vulnerable source, and both are stored only in
-# the Docker volume `lab-secrets`. FleetSec.Api.Secure refuses to start without its key.
+# No environment variables need be exported and no secret is written into a repository file,
+# filesystem, Docker volume or container environment:
+# the `secrets-broker` service generates in memory an ephemeral JWT signing key (48 random bytes
+# derived into base64), a separate account-key HMAC key (48 random bytes) and derives the synthetic
+# V-10 FleetPay credential from the vulnerable source. It serves them over the internal lab
+# network only (never published to the host). FleetSec.Api.Secure refuses to start without keys.
 #
 # Host ports are bound to 127.0.0.1 only (never the LAN):
 #   vulnerable 18001, secure 18002, sims 18080..18082.
+#
+# The lab bridge uses a documentation-range subnet (203.0.113.0/24) so the allowlisted
+# diagnostics host resolves to a non-private address, matching the public-host policy of V-03.
 
 services:
-  secrets-init:
+  secrets-broker:
     build:
       context: .
       dockerfile: docker/Dockerfile.secrets
-    container_name: fleetsec-secrets-init
+    container_name: fleetsec-secrets-broker
     networks:
       - lab
-    volumes:
-      - lab-secrets:/run/fleetsec
     restart: "no"
 
   sims:
@@ -36,16 +39,14 @@ services:
           - fleetpay-sim
           - metadata-sim
     environment:
-      FLEETPAY_API_KEY_FILE: /run/fleetsec/fleetpay_api_key
-    volumes:
-      - lab-secrets:/run/fleetsec
+      FLEETPAY_API_KEY_URL: http://secrets-broker:8090/secrets/fleetpay-api-key
     ports:
       - "127.0.0.1:18080:8080"
       - "127.0.0.1:18081:8081"
       - "127.0.0.1:18082:8082"
     depends_on:
-      secrets-init:
-        condition: service_completed_successfully
+      secrets-broker:
+        condition: service_started
 
   vulnerable:
     build:
@@ -69,27 +70,28 @@ services:
     networks:
       - lab
     environment:
-      JWT_SIGNING_KEY_FILE: /run/fleetsec/jwt_signing_key
-      FLEETPAY_API_KEY_FILE: /run/fleetsec/fleetpay_api_key
+      JWT_SIGNING_KEY_URL: http://secrets-broker:8090/secrets/jwt-signing-key
+      AUTH_ACCOUNT_HMAC_KEY_URL: http://secrets-broker:8090/secrets/account-hmac-key
+      FLEETPAY_API_KEY_URL: http://secrets-broker:8090/secrets/fleetpay-api-key
       FLEETPAY_URL: http://fleetpay-sim:8081
       DIAG_ALLOWED_HOSTS: diag-sim
       CORS_ALLOWED_ORIGINS: https://app.fleetsec.example.test
       RATE_LIMIT_STORE: memory
       AUTH_IP_LIMIT: "30"
       AUTH_IP_WINDOW_SECONDS: "60"
-      AUTH_ACCOUNT_LIMIT: "5"
+      AUTH_IP_ACCOUNT_LIMIT: "5"
+      AUTH_IP_ACCOUNT_WINDOW_SECONDS: "300"
+      AUTH_ACCOUNT_LIMIT: "10"
       AUTH_ACCOUNT_WINDOW_SECONDS: "300"
       AUTH_GLOBAL_LIMIT: "300"
       AUTH_GLOBAL_WINDOW_SECONDS: "60"
       AUTH_BLOCK_INITIAL_SECONDS: "30"
       AUTH_BLOCK_MAX_SECONDS: "900"
-    volumes:
-      - lab-secrets:/run/fleetsec
     ports:
       - "127.0.0.1:18002:8080"
     depends_on:
-      secrets-init:
-        condition: service_completed_successfully
+      secrets-broker:
+        condition: service_started
       sims:
         condition: service_started
 
@@ -105,6 +107,7 @@ services:
 networks:
   lab:
     name: fleetsec-lab
-
-volumes:
-  lab-secrets:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 203.0.113.0/24

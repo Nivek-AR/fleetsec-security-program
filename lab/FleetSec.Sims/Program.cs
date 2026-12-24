@@ -13,15 +13,7 @@ var urls = Environment.GetEnvironmentVariable("SIMS_URLS")
            ?? "http://0.0.0.0:8080;http://0.0.0.0:8081;http://0.0.0.0:8082";
 builder.WebHost.UseUrls(urls.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
-var fleetPayApiKey = Environment.GetEnvironmentVariable("FLEETPAY_API_KEY") ?? string.Empty;
-if (string.IsNullOrWhiteSpace(fleetPayApiKey))
-{
-    var keyFile = Environment.GetEnvironmentVariable("FLEETPAY_API_KEY_FILE");
-    if (!string.IsNullOrWhiteSpace(keyFile) && File.Exists(keyFile))
-    {
-        fleetPayApiKey = File.ReadAllText(keyFile).Trim();
-    }
-}
+var fleetPayApiKey = LoadSecret("FLEETPAY_API_KEY");
 
 var app = builder.Build();
 
@@ -93,3 +85,46 @@ app.Run(async ctx =>
 });
 
 app.Run();
+
+static string LoadSecret(string name)
+{
+    var direct = Environment.GetEnvironmentVariable(name);
+    if (!string.IsNullOrWhiteSpace(direct))
+    {
+        return direct.Trim();
+    }
+
+    var file = Environment.GetEnvironmentVariable(name + "_FILE");
+    if (!string.IsNullOrWhiteSpace(file) && File.Exists(file))
+    {
+        return File.ReadAllText(file).Trim();
+    }
+
+    var url = Environment.GetEnvironmentVariable(name + "_URL");
+    if (string.IsNullOrWhiteSpace(url))
+    {
+        return string.Empty;
+    }
+
+    using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+    var deadline = DateTime.UtcNow.AddSeconds(30);
+    while (DateTime.UtcNow < deadline)
+    {
+        try
+        {
+            var value = client.GetStringAsync(url).GetAwaiter().GetResult().Trim();
+            if (value.Length > 0)
+            {
+                return value;
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        {
+            // broker still starting
+        }
+
+        Thread.Sleep(500);
+    }
+
+    return string.Empty;
+}

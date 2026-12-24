@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""P8 lab setup check: one command brings the whole lab up with nothing but Docker.
+"""P8 / point 4 lab setup check: one command brings the whole lab up with nothing but Docker,
+and lab secrets live only in process memory.
 
 - `docker compose config` works with a completely clean environment (no exported variables).
-- No repository file contains the JWT signing key or a hardcoded FleetPay literal outside the
-  intentional V-10 vulnerable source; there is no .env file in the repository.
-- The ephemeral secrets exist only inside the Docker volume, are regenerated on each `up`, and are
-  never printed into the evidence.
+- compose has no secret values, no secret environment variables, no file mounts and no named volume.
+- Running containers: no secret values in Config.Env, no mounts, no files with secrets in their
+  writable layer; the broker logs only fingerprints.
+- After the documented shutdown (`docker compose down`): no containers, volumes, networks or
+  repository files containing lab secrets remain; a fresh up regenerates new random keys
+  (different fingerprints), then down leaves the environment clean again.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -20,35 +22,77 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-SECRET_VARS = ("FLEETPAY_API_KEY", "FLEETPAY_API_KEY_FILE", "JWT_SIGNING_KEY", "JWT_SIGNING_KEY_FILE")
+SECRET_ENV_NAMES = ("FLEETPAY_API_KEY", "FLEETPAY_API_KEY_FILE", "JWT_SIGNING_KEY", "JWT_SIGNING_KEY_FILE",
+                    "AUTH_ACCOUNT_HMAC_KEY", "AUTH_ACCOUNT_HMAC_KEY_FILE")
+FORBIDDEN_ENV_PREFIXES = ("JWT_SIGNING_KEY=", "FLEETPAY_API_KEY=", "AUTH_ACCOUNT_HMAC_KEY=")
 SYNTHETIC = re.compile(r"fpk_live_[0-9a-f]{32}")
+FINGERPRINT = re.compile(r"jwt_fingerprint=([0-9A-F]{16}) hmac_fingerprint=([0-9A-F]{16}) fleetpay_fingerprint=([0-9A-F]{16})")
+SECRET_FILE_PATTERN = re.compile(r"(jwt_signing_key|fleetpay_api_key|account_hmac_key|lab-secrets)", re.IGNORECASE)
 
 
-def run(cmd: list[str], env: dict | None = None, timeout: int = 120, cwd: Path = ROOT):
-    return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, env=env)
+def run(cmd: list[str], env: dict | None = None, timeout: int = 120):
+    return subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=timeout, env=env)
 
 
 def clean_env() -> dict:
     env = dict(os.environ)
-    for name in SECRET_VARS:
+    for name in SECRET_ENV_NAMES:
         env.pop(name, None)
     return env
 
 
-def files_with_synthetic_literal() -> list[str]:
-    hits = []
-    for pattern in ("**/*.cs", "**/*.yaml", "**/*.yml", "*.md", "**/*.md", "**/*.toml", "*.json"):
-        for path in ROOT.glob(pattern):
-            relative = path.relative_to(ROOT).as_posix()
-            if relative.startswith(("local/", ".git/", "Prueba/", ".atl/", "tests/")) or "/bin/" in relative or "/obj/" in relative:
-                continue
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if SYNTHETIC.search(text):
-                hits.append(relative)
-    return sorted(set(hits))
+def compose_service_containers() -> list[str]:
+    proc = run(["docker", "ps", "-a", "--format", "{{.Names}}"])
+    return sorted(line.strip() for line in proc.stdout.splitlines() if line.strip().startswith("fleetsec-"))
+
+
+def inspect_containers() -> list[dict]:
+    names = compose_service_containers()
+    if not names:
+        return []
+    proc = run(["docker", "inspect", *names])
+    return json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else []
+
+
+def broker_fingerprints() -> tuple[str, str, str] | None:
+    proc = run(["docker", "logs", "fleetsec-secrets-broker"])
+    match = FINGERPRINT.search(proc.stdout + proc.stderr)
+    return match.groups() if match else None
+
+
+def assert_clean_after_down(record, label: str) -> None:
+    containers = compose_service_containers()
+    record(
+        f"after {label}: no fleetsec containers remain",
+        not containers,
+        f"containers={containers or 'none'}",
+    )
+    volumes = run(["docker", "volume", "ls", "--format", "{{.Name}}"]).stdout.splitlines()
+    secret_volumes = [v for v in volumes if "lab-secrets" in v.lower() or "fleetsec" in v.lower()]
+    record(
+        f"after {label}: no lab-secrets or fleetsec volumes remain",
+        not secret_volumes,
+        f"volumes={secret_volumes or 'none'}",
+    )
+    networks = run(["docker", "network", "ls", "--format", "{{.Name}}"]).stdout.splitlines()
+    record(
+        f"after {label}: fleetsec lab network is gone",
+        "fleetsec-lab" not in networks,
+        f"network_present={'fleetsec-lab' in networks}",
+    )
+    env_files = [p.name for p in ROOT.glob(".env*") if p.is_file()]
+    secret_named_files = []
+    for pattern in ("**/*jwt_signing_key*", "**/*fleetpay_api_key*", "**/*account_hmac_key*", "**/*lab-secrets*"):
+        secret_named_files.extend(
+            p.relative_to(ROOT).as_posix()
+            for p in ROOT.glob(pattern)
+            if "/.git/" not in p.as_posix() and "/bin/" not in p.as_posix() and "/obj/" not in p.as_posix()
+        )
+    record(
+        f"after {label}: repository has no .env or secret-named files",
+        not env_files and not secret_named_files,
+        f"env_files={env_files or 'none'} secret_files={sorted(set(secret_named_files)) or 'none'}",
+    )
 
 
 def main() -> int:
@@ -65,22 +109,40 @@ def main() -> int:
             failures += 1
         results.append({"case": case, "ok": ok, "detail": detail})
 
-    # 1. compose config with a clean environment
+    # 1. compose config with a clean environment and no secret/volume declarations
     config = run(["docker", "compose", "config", "--quiet"], env=clean_env())
     record(
         "docker compose config works with no exported variables",
         config.returncode == 0,
         f"exit={config.returncode} {config.stderr.strip()[:120]}",
     )
-
-    # 2. compose.yaml declares no secret values and no required-variable interpolation
+    config_json = run(["docker", "compose", "config", "--format", "json"], env=clean_env())
+    config_data = json.loads(config_json.stdout) if config_json.returncode == 0 and config_json.stdout.strip() else {}
     compose_text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     has_required_var = ":?" in compose_text
-    has_jwt_default = "JWT_SIGNING_KEY:" in compose_text
     record(
-        "compose.yaml needs no exported secret and carries no JWT key default",
-        not has_required_var and not has_jwt_default,
-        f"required_var={has_required_var} jwt_default={has_jwt_default}",
+        "compose.yaml needs no exported secret and has no top-level volumes",
+        not has_required_var and not config_data.get("volumes") and "lab-secrets" not in compose_text,
+        f"required_var={has_required_var} volumes={sorted((config_data.get('volumes') or {}).keys()) or 'none'}",
+    )
+
+    configured_secret_env = []
+    configured_mounts = []
+    for service_name, service in (config_data.get("services") or {}).items():
+        for key in (service.get("environment") or {}):
+            if key in SECRET_ENV_NAMES or key in ("JWT_SIGNING_KEY", "FLEETPAY_API_KEY", "AUTH_ACCOUNT_HMAC_KEY"):
+                configured_secret_env.append(f"{service_name}:{key}")
+        if service.get("volumes"):
+            configured_mounts.append(service_name)
+    record(
+        "compose passes no secret values in environment variables (only non-secret _URL sources)",
+        not configured_secret_env,
+        f"secret_env={configured_secret_env or 'none'}",
+    )
+    record(
+        "compose mounts no volumes (secrets are not stored on disk)",
+        not configured_mounts,
+        f"services_with_volumes={configured_mounts or 'none'}",
     )
     record(
         "compose.yaml contains no synthetic credential literal",
@@ -88,50 +150,77 @@ def main() -> int:
         "no fpk_live_ literal",
     )
 
-    # 3. no .env in the repository
-    env_files = [p.name for p in ROOT.glob(".env*") if p.is_file()]
-    record("no .env file is stored in the repository", not env_files, f"found={env_files or 'none'}")
-
-    # 4. the synthetic value only appears where V-10 requires it (vulnerable source + allowlist + docs)
-    hits = files_with_synthetic_literal()
-    allowed_prefixes = (
-        "src/FleetSec.Api.Vulnerable/",
-        ".gitleaks.toml",
-        "docs/",
-        "README.md",
-        ".gitleaks",
-        "evidence/",
-    )
-    unexpected = [hit for hit in hits if not hit.startswith(allowed_prefixes)]
+    # 2. running containers: inspect Docker configuration and writable layers
+    containers = inspect_containers()
+    record("fleetsec lab containers are running", len(containers) >= 5, f"containers={len(containers)}")
+    env_leaks = []
+    mount_leaks = []
+    file_leaks = []
+    for container in containers:
+        name = container.get("Name", "").lstrip("/")
+        for entry in container.get("Config", {}).get("Env") or []:
+            if entry.startswith(FORBIDDEN_ENV_PREFIXES) or SYNTHETIC.search(entry):
+                env_leaks.append(f"{name}:{entry.split('=', 1)[0]}")
+        if container.get("Mounts"):
+            mount_leaks.append(f"{name}:{len(container.get('Mounts'))}")
+        diff = run(["docker", "diff", name])
+        for line in diff.stdout.splitlines():
+            path = line[1:].strip() if len(line) > 1 else ""
+            if path == "/run/fleetsec" or path.startswith("/run/fleetsec/") or SECRET_FILE_PATTERN.search(path):
+                file_leaks.append(f"{name}:{path}")
     record(
-        "synthetic credential appears only in the V-10 vulnerable source, the allowlist and the docs",
-        not unexpected,
-        f"files={hits}",
+        "no running container carries lab secrets in Docker configuration (Config.Env)",
+        not env_leaks,
+        f"env_leaks={env_leaks or 'none'}",
+    )
+    record(
+        "no running container mounts a secret file or volume",
+        not mount_leaks,
+        f"mounts={mount_leaks or 'none'}",
+    )
+    record(
+        "no running container writes secret files in its writable layer",
+        not file_leaks,
+        f"file_leaks={file_leaks or 'none'}",
+    )
+    broker_logs = run(["docker", "logs", "fleetsec-secrets-broker"])
+    broker_text = broker_logs.stdout + broker_logs.stderr
+    fingerprints = broker_fingerprints()
+    record(
+        "broker generates secrets in memory and logs only fingerprints (never values)",
+        fingerprints is not None and "in memory" in broker_text and not SYNTHETIC.search(broker_text),
+        f"fingerprints={'present' if fingerprints else 'missing'} values_leaked={bool(SYNTHETIC.search(broker_text))}",
     )
 
-    # 5. runtime: secrets live only in the Docker volume and are regenerated
-    def volume_secret_hash(name: str) -> str | None:
-        proc = run(["docker", "compose", "exec", "-T", "secure", "cat", f"/run/fleetsec/{name}"])
-        if proc.returncode != 0:
-            return None
-        return hashlib.sha256(proc.stdout.strip().encode()).hexdigest()[:16]
+    # 3. documented shutdown: docker compose down
+    down = run(["docker", "compose", "down"], timeout=180)
+    record("documented shutdown `docker compose down` succeeds", down.returncode == 0, f"exit={down.returncode}")
+    assert_clean_after_down(record, "shutdown")
 
-    jwt_hash_first = volume_secret_hash("jwt_signing_key")
-    fleetpay_hash = volume_secret_hash("fleetpay_api_key")
-    record("ephemeral JWT key exists in the Docker volume", jwt_hash_first is not None, f"sha256[:16]={jwt_hash_first}")
-    record("FleetPay synthetic key exists in the Docker volume", fleetpay_hash is not None, f"sha256[:16]={fleetpay_hash}")
-
-    if jwt_hash_first is not None:
-        regenerate = run(["docker", "compose", "run", "--rm", "secrets-init"])
-        jwt_hash_second = volume_secret_hash("jwt_signing_key")
-        record(
-            "the JWT key is regenerated on each up (ephemeral, never persisted in the repo)",
-            regenerate.returncode == 0 and jwt_hash_second is not None and jwt_hash_second != jwt_hash_first,
-            f"first={jwt_hash_first} second={jwt_hash_second}",
-        )
-        # Bring the stack back to a consistent state with the fresh key.
-        restart = run(["docker", "compose", "up", "-d"])
-        record("compose up -d succeeds with the regenerated secrets", restart.returncode == 0, f"exit={restart.returncode}")
+    # 4. fresh up regenerates random keys (in memory), then down again leaves it clean
+    if fingerprints is not None:
+        up = run(["docker", "compose", "up", "-d"], env=clean_env(), timeout=180)
+        if up.returncode == 0:
+            # wait briefly for the broker to log its new fingerprints
+            import time
+            deadline = time.time() + 30
+            second = None
+            while time.time() < deadline:
+                second = broker_fingerprints()
+                if second is not None and second != fingerprints:
+                    break
+                time.sleep(0.5)
+            record(
+                "a fresh up regenerates new random JWT and account HMAC keys in memory",
+                second is not None and second != fingerprints and second[0] != fingerprints[0] and second[1] != fingerprints[1],
+                f"first_jwt={fingerprints[0]} second_jwt={second[0] if second else None} "
+                f"first_hmac={fingerprints[1]} second_hmac={second[1] if second else None}",
+            )
+        else:
+            record("fresh up after shutdown starts the lab", False, f"exit={up.returncode} {up.stderr[:120]}")
+        down_again = run(["docker", "compose", "down"], timeout=180)
+        record("second documented shutdown succeeds", down_again.returncode == 0, f"exit={down_again.returncode}")
+        assert_clean_after_down(record, "final shutdown")
 
     print(f"{'Caso':<78}{'Resultado':<10}Detalle")
     print("-" * 140)

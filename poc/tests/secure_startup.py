@@ -60,6 +60,10 @@ def invalid_key_cases():
     ]
 
 
+def random_key() -> str:
+    return base64.b64encode(os.urandom(32)).decode()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default="fleetsec-lab-secure")
@@ -70,12 +74,10 @@ def main() -> int:
     results = []
     failures = 0
 
-    for label, key in invalid_key_cases():
-        cmd = ["run", "--rm", args.image]
-        if key is not None:
-            cmd[1:1] = ["-e", f"JWT_SIGNING_KEY={key}"]
-        proc = docker(cmd, timeout=90)
-        ok = proc.returncode != 0 and "FATAL" in (proc.stderr + proc.stdout)
+    def record_refusal(label: str, proc, expected_text: str = "FATAL") -> None:
+        nonlocal failures
+        output = proc.stderr + proc.stdout
+        ok = proc.returncode != 0 and expected_text in output
         if not ok:
             failures += 1
         results.append(
@@ -87,8 +89,27 @@ def main() -> int:
             }
         )
 
-    # Valid 32-byte random key: the container must start and validate a legitimate JWT.
-    valid_key = base64.b64encode(os.urandom(32)).decode()
+    for label, key in invalid_key_cases():
+        cmd = ["run", "--rm", args.image]
+        cmd[1:1] = ["-e", f"AUTH_ACCOUNT_HMAC_KEY={random_key()}"]
+        if key is not None:
+            cmd[1:1] = ["-e", f"JWT_SIGNING_KEY={key}"]
+        record_refusal(label, docker(cmd, timeout=90))
+
+    # The account HMAC key is mandatory and must be separate from the JWT signing key.
+    jwt_only = random_key()
+    cmd = ["run", "--rm", "-e", f"JWT_SIGNING_KEY={jwt_only}", args.image]
+    record_refusal("missing account HMAC key", docker(cmd, timeout=90), "AUTH_ACCOUNT_HMAC_KEY")
+    cmd = [
+        "run", "--rm",
+        "-e", f"JWT_SIGNING_KEY={jwt_only}",
+        "-e", f"AUTH_ACCOUNT_HMAC_KEY={jwt_only}",
+        args.image,
+    ]
+    record_refusal("account HMAC key equal to JWT signing key", docker(cmd, timeout=90), "separate key")
+
+    # Valid random keys: the container must start and validate a legitimate JWT.
+    valid_key = random_key()
     name = "fleetsec-startup-test"
     docker(["rm", "-f", name])
     run = docker(
@@ -99,6 +120,8 @@ def main() -> int:
             name,
             "-e",
             f"JWT_SIGNING_KEY={valid_key}",
+            "-e",
+            f"AUTH_ACCOUNT_HMAC_KEY={random_key()}",
             "-e",
             "FLEETPAY_API_KEY=synthetic-lab-value-for-startup-test",
             "-p",
