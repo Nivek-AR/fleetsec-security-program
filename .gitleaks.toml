@@ -1,0 +1,19 @@
+# Gitleaks configuration for fleetsec-security-program.
+#
+# Exactly ONE allowlist exception exists, anchored to one exact synthetic value.
+# reason  : V-10 lab PoC — synthetic FleetPay credential, accepted only by the simulated
+#           fleetpay-sim service of the local compose stack; it opens no real system.
+# date    : 2026-12-24
+# owner   : Kevin Avilez
+# scope   : this value only (regex anchored to the full literal). It never hides ANY other
+#           finding, and FleetSec.Api.Secure contains no literal at all.
+# policy  : docs/secrets-policy.md section 5.
+title = "fleetsec-security-program"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "V-10 synthetic FleetPay lab credential (reason: lab PoC only; date: 2026-12-24; owner: Kevin Avilez)"
+regexTarget = "secret"
+regexes = ['''^fpk_live_5d41402abc4b2a76b9719d911017c592$''']
