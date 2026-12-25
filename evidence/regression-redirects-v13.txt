@@ -1,0 +1,33 @@
+# command: python poc/tests/regression_redirects.py --json-output local/results/regression-redirects.json
+# date_utc: 2026-12-25T01:35:16Z
+# commit: 92d71a9
+# exit_code: 0
+
+Caso                                                  Resultado Detalle
+------------------------------------------------------------------------------------------------------------------------
+rejected: backslash after slash (server-decoded)      PASS      HTTP 400 location=''
+rejected: backslash double-encoded                    PASS      HTTP 400 location=''
+rejected: two backslashes                             PASS      HTTP 400 location=''
+rejected: raw backslashes                             PASS      HTTP 400 location=''
+rejected: protocol-relative //                        PASS      HTTP 400 location=''
+rejected: triple slash ///                            PASS      HTTP 400 location=''
+rejected: encoded slash pair %2f                      PASS      HTTP 400 location=''
+rejected: plain %2F pair                              PASS      HTTP 400 location=''
+rejected: encoded tab %09                             PASS      HTTP 400 location=''
+rejected: plain tab %09                               PASS      HTTP 400 location=''
+rejected: raw tab                                     PASS      HTTP 400 location=''
+rejected: absolute https URL                          PASS      HTTP 400 location=''
+rejected: absolute http URL raw                       PASS      HTTP 400 location=''
+rejected: javascript scheme                           PASS      HTTP 400 location=''
+rejected: javascript scheme raw                       PASS      HTTP 400 location=''
+rejected: data scheme                                 PASS      HTTP 400 location=''
+rejected: dot-dot with double slash                   PASS      HTTP 400 location=''
+rejected: encoded dot-dot                             PASS      HTTP 400 location=''
+rejected: scheme-relative with backslash              PASS      HTTP 400 location=''
+allowed: internal api path                            PASS      HTTP 302 location='/api/v1/health' expected='/api/v1/health'
+allowed: internal app path                            PASS      HTTP 302 location='/fleet/vehicles/FLT001' expected='/fleet/vehicles/FLT001'
+allowed: internal path with query                     PASS      HTTP 302 location='/dashboard?tab=1' expected='/dashboard?tab=1'
+allowed: default when next is absent                  PASS      HTTP 302 location='/' expected='/'
+allowed: default when next is empty                   PASS      HTTP 302 location='/' expected='/'
+
+V-13 redirect regression PASS: 24 of 24

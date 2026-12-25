@@ -1,0 +1,51 @@
+# command: python poc/run_pocs.py --logs-vulnerable local/logs/vulnerable.log --logs-secure local/logs/secure.log --json-output local/results/poc-matrix.json
+# date_utc: 2026-12-25T01:34:51Z
+# commit: 92d71a9
+# exit_code: 0
+
+ID    Vulnerabilidad                Vulnerable    Secure        Resultado
+----------------------------------------------------------------------------------------------------
+V-01  SQL Injection                 EXPLOTADO     BLOQUEADO     PASS
+V-02  Broken Auth / JWT alg:none    EXPLOTADO     BLOQUEADO     PASS
+V-03  SSRF                          EXPLOTADO     BLOQUEADO     PASS
+V-04  XXE                           EXPLOTADO     BLOQUEADO     PASS
+V-05  Mass Assignment               EXPLOTADO     BLOQUEADO     PASS
+V-06  Path Traversal                EXPLOTADO     BLOQUEADO     PASS
+V-07  Missing Rate Limiting         EXPLOTADO     BLOQUEADO     PASS
+V-08  Logging de PII (Ley 1581)     EXPLOTADO     BLOQUEADO     PASS
+V-09  IDOR                          EXPLOTADO     BLOQUEADO     PASS
+V-10  Hardcoded Credentials         EXPLOTADO     BLOQUEADO     PASS
+V-11  CORS mal configurado          EXPLOTADO     BLOQUEADO     PASS
+V-12  Cabeceras de seguridad ausentesEXPLOTADO     BLOQUEADO     PASS
+V-13  Open Redirect                 EXPLOTADO     BLOQUEADO     PASS
+
+V-01 vulnerable: UNION extracted users table rows: conductor.demo/driver, supervisor.demo/supervisor, admin.demo/admin
+V-01 secure    : HTTP 400: {"error":"invalid_plate"}
+V-02 vulnerable: unsigned alg:none token forged the admin session: {'id': 3, 'username': 'admin.demo', 'role': 'admin'}
+V-02 secure    : HTTP 401: {"error":"unauthenticated"}
+V-03 vulnerable: internal metadata stand-in (http://metadata-sim:8082/latest/meta-data/iam/security-credentials/fleetsec-lab-role) reached: {"code":"Success","type":"AWS-HMAC","accessKeyId":"FLEETSEC-LAB-FAKE-ACCESS-KEY","secretAccessKey":"FLEETSEC-LAB-FAKE-VALUE","token":"FLEETSEC-LAB-SES
+V-03 secure    : HTTP 400: {"error":"url_not_allowed"}
+V-04 vulnerable: external entity expanded: plate='FLEETSEC-CANARY-7d41c9e0' from /app/Fixtures/canary.txt
+V-04 secure    : HTTP 400: {"error":"invalid_xml"}
+V-05 vulnerable: supervisor created role=admin user escalated.f60b36ad and reached /api/v1/admin/users
+V-05 secure    : HTTP 400: {"error":"role_not_assignable"}
+V-06 vulnerable: read /etc/passwd outside the reports directory via ../../../../etc/passwd (root entry present)
+V-06 secure    : HTTP 400: {"error":"invalid_file"}
+V-07 vulnerable: 8/8 wrong passwords answered without throttling: [401, 401, 401, 401, 401, 401, 401, 401]
+V-07 secure    : throttled after 5 failed attempts ([401, 401, 401, 401, 401, 429]); correct password while locked -> HTTP 429; legit login supervisor.demo -> HTTP 200
+V-08 vulnerable: plain-text personal data (name, document, email, phone) at all five levels: TRACE, DEBUG, INFO, WARN, ERROR
+V-08 secure    : no personal data in logs at any level; only the non-sensitive identifier driver_id=1 is logged at 5/5 levels
+V-09 vulnerable: session of driver 1 (conductor.demo) read driver 2 record (email c***@example.test, document 1*******2)
+V-09 secure    : HTTP 403: {"error":"forbidden"}
+V-10 vulnerable: credential extracted from src\FleetSec.Api.Vulnerable\FleetPay.cs and accepted by fleetpay-sim of the vulnerable zone
+V-10 secure    : no synthetic credential literal in FleetSec.Api.Secure source (23 files scanned)
+V-11 vulnerable: Origin https://evil.example reflected with Access-Control-Allow-Credentials: true
+V-11 secure    : evil origin not allowed: Access-Control-Allow-Origin='' Access-Control-Allow-Credentials=''
+V-12 vulnerable: missing headers: strict-transport-security, content-security-policy, x-content-type-options, x-frame-options, referrer-policy, permissions-policy; Server header: Kestrel
+V-12 secure    : all 6 security headers present and Server header absent
+V-13 vulnerable: HTTP 302 redirect to external host https://evil.example/phish
+V-13 secure    : HTTP 400 Location=''
+
+JSON written to local/results/poc-matrix.json
+
+PoC matrix PASS: 13 findings exploited on Vulnerable and blocked on Secure

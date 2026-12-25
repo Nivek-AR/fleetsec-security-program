@@ -1,0 +1,13 @@
+# command: python poc/tests/regression_client_ip.py --json-output local/results/regression-client-ip.json
+# date_utc: 2026-12-25T01:38:36Z
+# commit: 92d71a9
+# exit_code: 0
+
+Caso                                                                          Resultado Detalle
+--------------------------------------------------------------------------------------------------------------------------------------------
+forged and rotated XFF from an untrusted connection does not change the client IPPASS      statuses=[401, 401, 429] (third must be throttled by the fixed connection IP)
+no trusted proxy on the connection path means the connection IP is used       PASS      statuses=[401, 401, 429]
+forged prefix does not prevail over the IP added by the trusted proxy         PASS      statuses=[401, 401, 429] (same rightmost 203.0.113.10 throttled)
+changing the trusted proxy's appended IP allows a different client            PASS      HTTP 401 (same forged 9.9.9.9 but rightmost 203.0.113.11)
+
+Client IP regression PASS: 4 of 4

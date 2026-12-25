@@ -1,0 +1,51 @@
+# Evidencia — bloques 1 y 2 (revisión de aislamiento de zonas y broker mTLS)
+
+Salidas limpias de la corrida de evidencia, versionadas para que el evaluador pueda revisarlas sin
+ejecutar nada. Cada archivo empieza con:
+
+```
+# command: comando exacto ejecutado
+# date_utc: marca de tiempo UTC
+# commit: commit del código verificado (HEAD antes de agregar esta carpeta)
+# exit_code: código de salida real del comando
+```
+
+- **Fecha de la corrida:** 2026-12-25 (UTC), `commit 92d71a9` (cierre de revisión del PR #1).
+- **Cómo se regenera:** `bash scripts/run-evidence.sh` (levanta el compose con un comando, corre todo y
+  reescribe esta carpeta).
+- **Entorno:** Docker Desktop, contenedores Linux, `.NET 10.0.401`, Python 3.13 (solo stdlib),
+  Gitleaks 8.30.1 (`local/tools/gitleaks.exe`, fuera de git).
+- **Fuera de git:** los logs crudos de los contenedores (`local/logs/`), porque la build vulnerable
+  escribe datos personales ficticios; y `local/results/` (JSON crudos). El repo solo lleva las salidas
+  limpias de esta carpeta, sin secretos ni datos personales.
+- **Secretos:** ninguno de estos archivos contiene la credencial sintética ni claves JWT; Gitleaks se
+  ejecuta con `--redact`.
+
+| Archivo | Comando (resumen) | Exit | Resultado |
+|---|---|---|---|
+| `poc-matrix.txt` | `python poc/run_pocs.py --logs-vulnerable … --logs-secure …` | 0 | 13/13: explotado en Vulnerable, bloqueado en Secure |
+| `legit-flows.txt` | `python poc/tests/legit_flows.py` | 0 | 23/23 flujos legítimos |
+| `cvss-validation.txt` | `python poc/verify_cvss.py` | 0 | 13/13 vectores independientes = puntaje declarado (5 diferencias con el PDF explicadas) |
+| `password-cost.txt` | `python poc/tests/password_cost.py` | 0 | costo de login medido (PBKDF2-HMAC-SHA256, 600.000) |
+| `regression-redirects-v13.txt` | `python poc/tests/regression_redirects.py` | 0 | 19 bypass rechazados + 5 rutas legítimas (24/24) |
+| `regression-ssrf-redirects-v03.txt` | `python poc/tests/regression_ssrf_redirects.py` | 0 | 34/34: redirecciones/destinos no permitidos rechazados (incluye IPv6/metadatos/mapped/CGNAT/multicast), permitida seguida, 502 sin internos; rebinding y todos los A/AAAA en `DiagnosticsClientTests` |
+| `isolation-zones.txt` | `python poc/tests/regression_isolation.py` | 0 | 30/30: zonas y cargas solo en redes internas (sin borde), proxies fijos en ingreso+borde, sin red compartida ni dependencias cruzadas; Vulnerable no resuelve/conecta broker ni Secure; SSRF de Vulnerable falla por red (502) contra broker/Secure y sigue llegando a su metadata-sim; contenedor no autorizado con CSR o certificado autofirmado `CN=secure` no obtiene secretos (403/401, cadena contra CA); `/ca` solo expone certificado público (sin clave privada); Secure obtiene sus 3 secretos y sims-secure solo FleetPay; SSRF de Secure rechaza broker/secure con 400 |
+| `host-isolation.txt` | `python poc/tests/host_isolation.py` | 0 | 11/11: Vulnerable y sims-vulnerable sin ruta por defecto y sin alcanzar `host.docker.internal` ni gateways en puertos de fleetsec; SSRF de Vulnerable a esos destinos falla (502) solo consultando puertos de fleetsec; demo y PoC responden en 127.0.0.1; solo los dos proxies publican exactamente 18001/18081 y 18002/18000 |
+| `v10-zones.txt` | `python poc/tests/regression_v10_zones.py` | 0 | 10/10: literal sintético sigue en Vulnerable, se extrae y acepta en el sim de su zona vía proxy fijo 18081; Secure y broker sin literal; FleetPay segura independiente; sims-secure rechaza la sintética y acepta la del broker |
+| `regression-logging-v08.txt` | `python poc/tests/regression_logging.py` | 0 | 12/12: Secure solo `driver_id`; Vulnerable sigue filtrando PII (contraste) |
+| `secure-hardening-check.txt` | `python poc/tests/secure_hardening_check.py` | 0 | 21/21: 13 aserciones estáticas + 8 sondas de runtime |
+| `secure-startup-jwt-key.txt` | `python poc/tests/secure_startup.py` | 0 | 9/9: no arranca sin clave JWT / HMAC de cuenta, débil, conocida, ni con ambas iguales; arranca y valida JWT con claves válidas separadas |
+| `regression-rate-limit-v07.txt` | `python poc/tests/regression_rate_limit.py` | 0 | 21/21: capas IP / IP+cuenta / cuenta HMAC, global solo detección/alerta que no bloquea, progresivo, expiración, sin enumeración, muchas IPs contra una cuenta, 2 réplicas + DynamoDB Local |
+| `regression-client-ip.txt` | `python poc/tests/regression_client_ip.py` | 0 | 4/4: XFF falsificado/rotado desde conexión no confiable no cambia la IP; prefijo falsificado no prevalece sobre IP del proxy confiable; sin proxy confiable se usa la conexión |
+| `exposure-check.txt` | `python poc/tests/exposure_check.py` | 0 | 9/9: 18000/18001/18002/18081 solo en loopback; no responden en la IP de la LAN; bindings de Docker solo en 127.0.0.1 |
+| `gitleaks-without-config.txt` | `gitleaks dir src` (sin config) | 1 | detecta la credencial sintética (`generic-api-key`, entropía 4.12) |
+| `gitleaks-with-config.txt` | `gitleaks dir src --config .gitleaks.toml` | 0 | la única excepción (valor exacto) la oculta y no hay más hallazgos |
+| `gitleaks-other-secret.txt` | `gitleaks dir local/tmp/gitleaks-probe --config .gitleaks.toml` | 1 | otro secreto distinto sigue detectándose (la excepción no es global) |
+| `dotnet-restore-locked.txt` | `dotnet restore --locked-mode` en los 6 proyectos | 0 | restore reproducible con `packages.lock.json` (incluye `FleetSec.EdgeProxy`) |
+| `dotnet-test-secure.txt` | `dotnet test tests/FleetSec.Api.Secure.Tests` | 0 | 159 pruebas (JWT, contraseñas, redirecciones, SSRF/rebinding, ForwardedHeaders, HMAC de cuenta, política del broker, global detect-only, DynamoDB Local, logging, hardening) |
+| `gitleaks-same-value-other-path.txt` | `gitleaks dir local/tmp/gitleaks-same-value --config .gitleaks.toml` | 1 | el mismo literal sintético copiado a otra ruta se sigue detectando (la única excepción está limitada a valor **y** archivo con `condition="AND"`) |
+| `lab-setup-check.txt` | `python poc/tests/lab_setup_check.py` | 0 | 24/24: compose sin variables exportadas ni `.env` ni volúmenes; `docker inspect`/`docker diff` sin secretos en entorno, mounts ni archivos (incluye claves DataProtection en memoria); privilegios mínimos verificados en inspect y runtime (sin privileged, sin host network ni Docker socket, CapDrop=ALL sin CapAdd, no-new-privileges, uid no root, CapEff vacío); broker en memoria; tras `docker compose down` sin contenedores, volúmenes, redes ni archivos; nuevo `up` regenera claves |
+| `secret-leak-check.txt` | `python poc/tests/secret_leak_check.py` | 0 | 3/3: ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparece en `evidence/`, `local/results`, `local/logs` ni en logs vivos de contenedores |
+
+El paso `gitleaks-without-config` y `gitleaks-other-secret` tienen `exit_code: 1` **esperado** (Gitleaks
+devuelve 1 cuando encuentra algo); el script valida explícitamente ese código.

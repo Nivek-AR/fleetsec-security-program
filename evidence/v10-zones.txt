@@ -1,0 +1,19 @@
+# command: python poc/tests/regression_v10_zones.py --json-output local/results/v10-zones.json
+# date_utc: 2026-12-25T01:39:35Z
+# commit: 92d71a9
+# exit_code: 0
+
+Caso                                                                                      Resultado Detalle
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+synthetic credential is still written in FleetSec.Api.Vulnerable/FleetPay.cs              PASS      matches=1 file=src/FleetSec.Api.Vulnerable/FleetPay.cs fingerprint=0a1be66877e5
+host FleetPay port 18081 is published by the vulnerable-zone edge proxy                   PASS      mapping=127.0.0.1:18081
+extracted synthetic credential is accepted by the FleetPay simulation of its vulnerable zonePASS      HTTP 200 currency=COP source=fleetpay-sim
+FleetSec.Api.Secure source contains no synthetic literal                                  PASS      files_with_literal=none
+secure broker source contains no synthetic literal                                        PASS      files_with_literal=none
+secure broker image filesystem contains no synthetic literal                              PASS      matches=none
+Secure payments flow uses the broker-generated credential (200)                           PASS      HTTP 200 upstream_status=200
+secure broker generates an independent FleetPay credential (not the vulnerable literal)   PASS      broker_get=200 different_from_vulnerable=True
+secure-zone FleetPay simulation rejects the vulnerable credential (401) and accepts its broker credential (200)PASS      vulnerable_key_http=401 broker_key_http=200
+vulnerable-zone FleetPay simulation rejects the secure broker credential (401)            PASS      HTTP 401
+
+V-10 zoned credential regression PASS: 10 of 10

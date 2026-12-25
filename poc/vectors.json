@@ -1,0 +1,140 @@
+{
+  "scoring_model": [
+    "Every finding is scored independently from the real code in FleetSec.Api.Vulnerable: PR reflects the session the endpoint actually requires (PR:L when a seed user is needed, PR:N when no session is needed).",
+    "No finding uses another finding to raise its score. The V-02 alg:none -> authenticated endpoints chain is documented separately in docs/findings.md and does not change any individual score.",
+    "V-01..V-10 carry pdf_reference_score = the score published in the take-home PDF. When the independent score differs, rationale explains why.",
+    "V-11..V-13 are bonus findings without a PDF reference; their score is the independent result declared here."
+  ],
+  "findings": [
+    {
+      "id": "V-01",
+      "title": "SQL Injection",
+      "cwe": "CWE-89",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+      "score": 8.8,
+      "pdf_reference_score": 9.8,
+      "rationale": "GET /api/v1/vehicles requires a valid session (any seed user), so PR:L. The UNION payload extracts the users table (C:H/I:H); availability is not demonstrated (A:H is scored for integrity/confidentiality of arbitrary SQL writes... conservatively kept H/I H).",
+      "notes": "PDF reference 9.8 corresponds to PR:N. In the lab the endpoint is authenticated, so the independent score is 8.8; the unauthenticated path only exists through the separate V-02 chain."
+    },
+    {
+      "id": "V-02",
+      "title": "Broken Authentication / JWT alg:none",
+      "cwe": "CWE-345",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+      "score": 9.1,
+      "pdf_reference_score": 9.1,
+      "rationale": "No session is needed: the unsigned token is the attack. Full confidentiality and integrity of the impersonated account (C:H/I:H), no availability impact.",
+      "notes": "Matches the PDF reference."
+    },
+    {
+      "id": "V-03",
+      "title": "SSRF",
+      "cwe": "CWE-918",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+      "score": 8.8,
+      "pdf_reference_score": 8.8,
+      "rationale": "Diagnostics fetch requires an authenticated session (PR:L). Server-side fetch of internal resources, with the metadata stand-in exposing credential material (C:H/I:H).",
+      "notes": "Matches the PDF reference."
+    },
+    {
+      "id": "V-04",
+      "title": "XXE",
+      "cwe": "CWE-611",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+      "score": 6.5,
+      "pdf_reference_score": 8.6,
+      "rationale": "XML import requires a session (PR:L). The demonstrated file read is Fixtures/canary.txt, shipped inside and controlled by FleetSec.Api.Vulnerable itself (same security authority), so Scope is Unchanged (S:U); confidentiality is High (C:H), no integrity/availability impact demonstrated.",
+      "notes": "PDF reference 8.6 corresponds to PR:N and S:C assumptions. The lab endpoint requires an authenticated session (PR:L) and the proven file read is an app-owned file, so the independent score is 6.5."
+    },
+    {
+      "id": "V-05",
+      "title": "Mass Assignment",
+      "cwe": "CWE-915",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
+      "score": 8.1,
+      "pdf_reference_score": 8.1,
+      "rationale": "Creating users requires a supervisor session (PR:L); the role field escalates to admin (C:H/I:H), no availability impact.",
+      "notes": "Matches the PDF reference."
+    },
+    {
+      "id": "V-06",
+      "title": "Path Traversal",
+      "cwe": "CWE-22",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+      "score": 6.5,
+      "pdf_reference_score": 7.5,
+      "rationale": "Reports download requires a session (PR:L). Arbitrary file read (C:H), no integrity or availability impact.",
+      "notes": "PDF reference 7.5 corresponds to PR:N; the lab endpoint is authenticated, so the independent score is 6.5."
+    },
+    {
+      "id": "V-07",
+      "title": "Missing Rate Limiting",
+      "cwe": "CWE-307",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+      "score": 7.5,
+      "pdf_reference_score": 7.5,
+      "rationale": "The login endpoint needs no session (PR:N). Unlimited password guessing enables account takeover (C:H), no integrity/availability impact demonstrated.",
+      "notes": "Matches the PDF reference."
+    },
+    {
+      "id": "V-08",
+      "title": "Logging of PII",
+      "cwe": "CWE-359",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+      "score": 6.5,
+      "pdf_reference_score": 7.5,
+      "rationale": "The driver record read requires a session (PR:L) and writes personal data in plain text at every log level (C:H). Ley 1581 impact is described separately.",
+      "notes": "PDF reference 7.5 corresponds to PR:N; the lab endpoint is authenticated, so the independent score is 6.5."
+    },
+    {
+      "id": "V-09",
+      "title": "IDOR",
+      "cwe": "CWE-639",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+      "score": 6.5,
+      "pdf_reference_score": 6.5,
+      "rationale": "Driver session required (PR:L); changes the id in the path to read another driver record (C:H).",
+      "notes": "Matches the PDF reference."
+    },
+    {
+      "id": "V-10",
+      "title": "Hardcoded Credentials",
+      "cwe": "CWE-798",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
+      "score": 8.6,
+      "pdf_reference_score": 9.0,
+      "rationale": "Public repository: no session or interaction is needed to read the synthetic credential (PR:N, AC:L, UI:N). FleetPay is an external payment provider with its own security authority and trust boundary: the credential belongs to the FleetPay provider account, not to FleetSec, and is used by FleetSec across that boundary. Resources the credential can affect are FleetPay provider-side payout resources; in the lab fleetpay-sim it grants read access to /v1/payouts/summary (period, payout_total_cop, currency; C:H), with no write/refund/integrity or availability operation exposed (I:N/A:N). Affecting a resource under another authority is a Scope Change (S:C); high confidentiality -> 8.6.",
+      "notes": "PDF reference 9.0 assumed higher integrity/availability impact; measured on the real code (read-only payouts endpoint) the independent score is 8.6. S:C is sustained by the external FleetPay provider trust boundary and its provider-side payout resources, not merely by using another container."
+    },
+    {
+      "id": "V-11",
+      "title": "CORS misconfiguration",
+      "cwe": "CWE-942",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
+      "score": 4.3,
+      "pdf_reference_score": null,
+      "rationale": "Bonus. Any Origin is reflected with Allow-Credentials, but the API authenticates with a Bearer token in the Authorization header (not cookies). The victim must visit the malicious origin and interact/supply the token leak (UI:R already captures the victim visit); no further attack condition is required, so AC:L. Scope is Unchanged (S:U) justified separately: the affected resource is the victim's response from the FleetSec API, still under FleetSec's own security authority; the attacker page being a different origin does not by itself change the security scope. Limited confidentiality impact (C:L).",
+      "notes": "Independent score; no PDF reference for bonus findings. AC:L + S:U gives 4.3."
+    },
+    {
+      "id": "V-12",
+      "title": "Missing security headers",
+      "cwe": "CWE-693",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
+      "score": 4.3,
+      "pdf_reference_score": null,
+      "rationale": "Bonus. Missing HSTS/CSP/nosniff/X-Frame-Options/Referrer-Policy/Permissions-Policy and Server header disclosure; exploitation needs a victim to interact (UI:R) with low confidentiality impact.",
+      "notes": "Independent score; no PDF reference for bonus findings."
+    },
+    {
+      "id": "V-13",
+      "title": "Open Redirect",
+      "cwe": "CWE-601",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+      "score": 6.1,
+      "pdf_reference_score": null,
+      "rationale": "Bonus. The redirect endpoint needs no session; the victim must follow the crafted link (UI:R) and the redirect lands on another origin (S:C) with low confidentiality/integrity impact.",
+      "notes": "Independent score; no PDF reference for bonus findings."
+    }
+  ]
+}

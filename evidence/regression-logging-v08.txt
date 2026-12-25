@@ -1,0 +1,21 @@
+# command: python poc/tests/regression_logging.py --json-output local/results/regression-logging.json
+# date_utc: 2026-12-25T01:35:20Z
+# commit: 92d71a9
+# exit_code: 0
+
+Caso                                                          Resultado Detalle
+----------------------------------------------------------------------------------------------------------------------------------
+Secure logs driver_id at TRACE without personal data          PASS      lines=4 identifier=True leaks=[]
+Secure logs driver_id at DEBUG without personal data          PASS      lines=4 identifier=True leaks=[]
+Secure logs driver_id at INFO without personal data           PASS      lines=4 identifier=True leaks=[]
+Secure logs driver_id at WARN without personal data           PASS      lines=4 identifier=True leaks=[]
+Secure logs driver_id at ERROR without personal data          PASS      lines=4 identifier=True leaks=[]
+Secure log contains no personal data anywhere                 PASS      leaked=none
+Secure log never builds PII field payloads                    PASS      no full_name/document/phone payload markers
+Vulnerable still leaks personal data at TRACE (contrast)      PASS      lines=5 leaked_fields=3
+Vulnerable still leaks personal data at DEBUG (contrast)      PASS      lines=5 leaked_fields=3
+Vulnerable still leaks personal data at INFO (contrast)       PASS      lines=5 leaked_fields=3
+Vulnerable still leaks personal data at WARN (contrast)       PASS      lines=5 leaked_fields=3
+Vulnerable still leaks personal data at ERROR (contrast)      PASS      lines=5 leaked_fields=3
+
+V-08 logging regression PASS: 12 of 12

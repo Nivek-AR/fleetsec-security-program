@@ -1,0 +1,22 @@
+# syntax=docker/dockerfile:1
+# Base images pinned by digest (no :latest). See ADR-0001.
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:e70cdb7f80b0348f5cb85f19a8f670fca061f033d57eed12fa003d58b0e06317 AS build
+WORKDIR /src
+COPY global.json ./
+COPY lab/FleetSec.Protocol/ lab/FleetSec.Protocol/
+COPY src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj src/FleetSec.Api.Secure/
+COPY src/FleetSec.Api.Secure/packages.lock.json src/FleetSec.Api.Secure/
+COPY docs/openapi/fleetsec-openapi-v1.yaml docs/openapi/
+RUN dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode
+COPY src/FleetSec.Api.Secure/ src/FleetSec.Api.Secure/
+RUN dotnet publish src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj -c Release -o /app --no-restore
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:222759b391a1aaf241166672c8f99b2d4ada452e7b5319f3c6e8f265a37b5ad4 AS runtime
+WORKDIR /app
+COPY --from=build /app ./
+RUN mkdir -p /app/data && chown "$APP_UID" /app/data
+ENV ASPNETCORE_URLS=http://0.0.0.0:8080 \
+    FLEETSEC_DB=/app/data/fleetsec.db
+EXPOSE 8080
+USER $APP_UID
+ENTRYPOINT ["dotnet", "FleetSec.Api.Secure.dll"]

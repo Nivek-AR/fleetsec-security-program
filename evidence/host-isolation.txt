@@ -1,0 +1,20 @@
+# command: python poc/tests/host_isolation.py --json-output local/results/host-isolation.json
+# date_utc: 2026-12-25T01:39:32Z
+# commit: 92d71a9
+# exit_code: 0
+
+Caso                                                                                        Resultado Detalle
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+fleetsec-vulnerable has no default route (no host path in general)                          PASS      default_route_present=0
+fleetsec-vulnerable cannot reach host.docker.internal on fleetsec ports                     PASS      exit_codes={'host.docker.internal:18000': 1, 'host.docker.internal:18001': 1, 'host.docker.internal:18002': 1, 'host.docker.internal:18081': 1} (non-zero means failure)
+fleetsec-vulnerable cannot reach internal gateways on fleetsec ports                        PASS      probed=16 failures=16
+fleetsec-sims-vulnerable has no default route (no host path in general)                     PASS      default_route_present=0
+fleetsec-sims-vulnerable cannot reach host.docker.internal on fleetsec ports                PASS      exit_codes={'host.docker.internal:18000': 1, 'host.docker.internal:18001': 1, 'host.docker.internal:18002': 1, 'host.docker.internal:18081': 1} (non-zero means failure)
+fleetsec-sims-vulnerable cannot reach internal gateways on fleetsec ports                   PASS      probed=16 failures=16
+Vulnerable SSRF cannot reach host.docker.internal or gateway on fleetsec ports (502)        PASS      http://host.docker.internal:18000/->502:fetch_failed; http://host.docker.internal:18001/->502:fetch_failed; http://host.docker.internal:18002/->502:fetch_failed; http://host.docker.internal:18081/->502:fetch_failed ... (12 targets)
+demo endpoints remain reachable from the host on 127.0.0.1 (Vulnerable/Secure 200)          PASS      vulnerable=200 secure=200
+PoC support ports remain reachable from the host (FleetPay sim 401, DynamoDB 400)           PASS      fleetpay=401 dynamodb=400
+only the two fixed-map edge proxies publish ports, exactly the required fleetsec ports      PASS      published={'secure-edge-proxy': {'18002', '18000'}, 'vulnerable-edge-proxy': {'18081', '18001'}}
+every published host port is bound to 127.0.0.1                                             PASS      all_loopback=True
+
+Host isolation PASS: 11 of 11

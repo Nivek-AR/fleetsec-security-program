@@ -1,0 +1,138 @@
+using System.Globalization;
+using Microsoft.Extensions.Logging;
+
+namespace FleetSec.Api.Secure.RateLimiting;
+
+/// <summary>Rate-limit rules and store selection, read from the environment with safe defaults.</summary>
+public sealed record RateLimitOptions(
+    RateLimitRule Ip,
+    RateLimitRule IpAccount,
+    RateLimitRule Account,
+    RateLimitRule GlobalDetection,
+    string StoreKind,
+    int MaxInMemoryEntries)
+{
+    public static RateLimitOptions FromEnvironment()
+    {
+        static int Int(string name, int fallback) =>
+            int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > 0
+                ? value
+                : fallback;
+
+        static TimeSpan Seconds(string name, int fallback) => TimeSpan.FromSeconds(Int(name, fallback));
+
+        var initialBlock = Seconds("AUTH_BLOCK_INITIAL_SECONDS", 30);
+        var maxBlock = Seconds("AUTH_BLOCK_MAX_SECONDS", 900);
+
+        return new RateLimitOptions(
+            Ip: new RateLimitRule(
+                "ip",
+                RateLimitScope.Ip,
+                Int("AUTH_IP_LIMIT", 30),
+                Seconds("AUTH_IP_WINDOW_SECONDS", 60),
+                initialBlock,
+                maxBlock),
+            IpAccount: new RateLimitRule(
+                "ip_account",
+                RateLimitScope.IpAccount,
+                Int("AUTH_IP_ACCOUNT_LIMIT", 5),
+                Seconds("AUTH_IP_ACCOUNT_WINDOW_SECONDS", 300),
+                initialBlock,
+                maxBlock),
+            Account: new RateLimitRule(
+                "account",
+                RateLimitScope.Account,
+                Int("AUTH_ACCOUNT_LIMIT", 10),
+                Seconds("AUTH_ACCOUNT_WINDOW_SECONDS", 300),
+                initialBlock,
+                maxBlock),
+            GlobalDetection: new RateLimitRule(
+                "global_detect",
+                RateLimitScope.Global,
+                Int("AUTH_GLOBAL_LIMIT", 300),
+                Seconds("AUTH_GLOBAL_WINDOW_SECONDS", 60),
+                initialBlock,
+                maxBlock),
+            StoreKind: Environment.GetEnvironmentVariable("RATE_LIMIT_STORE") ?? "memory",
+            MaxInMemoryEntries: Int("AUTH_MEMORY_MAX_ENTRIES", 10_000));
+    }
+}
+
+/// <summary>
+/// Progressive login throttling with independent layers over <see cref="IRateLimitStore"/>:
+/// per IP, per IP+account and per account across all IPs (HMAC-protected normalized username).
+/// The global volume layer is detection-only (<see cref="GlobalAttemptMonitor"/>): it never
+/// rejects, so it cannot lock every account out of the login endpoint.
+/// </summary>
+public sealed class RateLimiter
+{
+    private readonly IRateLimitStore _store;
+    private readonly RateLimitRule _ipRule;
+    private readonly RateLimitRule _ipAccountRule;
+    private readonly RateLimitRule _accountRule;
+    private readonly AccountKeyHasher _accountHasher;
+    private readonly GlobalAttemptMonitor _globalMonitor;
+
+    public RateLimiter(
+        IRateLimitStore store,
+        RateLimitOptions options,
+        AccountKeyHasher accountHasher,
+        ILogger logger,
+        TimeProvider? timeProvider = null)
+    {
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        ArgumentNullException.ThrowIfNull(options);
+        _accountHasher = accountHasher ?? throw new ArgumentNullException(nameof(accountHasher));
+        _ipRule = options.Ip;
+        _ipAccountRule = options.IpAccount;
+        _accountRule = options.Account;
+        _globalMonitor = new GlobalAttemptMonitor(options.GlobalDetection, logger, timeProvider);
+    }
+
+    public GlobalAttemptMonitor GlobalMonitor => _globalMonitor;
+
+    public static string IpKey(string clientIp) => "ip:" + clientIp;
+
+    public static string IpAccountKey(string clientIp, string accountHash) => "ip:" + clientIp + ":acct:" + accountHash;
+
+    public static string AccountKey(string accountHash) => "acct:" + accountHash;
+
+    /// <summary>HMAC-protected key for the normalized username; the username itself is never stored.</summary>
+    public string HashAccount(string? username) => _accountHasher.HashUsername(username);
+
+    /// <summary>Counts one login attempt against the global detection signal and the per-IP layer.</summary>
+    public async Task<RateLimitDecision> RegisterAttemptAsync(string clientIp, CancellationToken cancellationToken = default)
+    {
+        // Detection only: never rejects, never uses a shared counter item.
+        _globalMonitor.Record();
+        return await _store.HitAsync(IpKey(clientIp), _ipRule, cancellationToken);
+    }
+
+    /// <summary>Checks the per IP+account block without spending an attempt.</summary>
+    public Task<RateLimitDecision> CheckIpAccountAsync(string clientIp, string accountHash, CancellationToken cancellationToken = default) =>
+        _store.PeekAsync(IpAccountKey(clientIp, accountHash), _ipAccountRule, cancellationToken);
+
+    /// <summary>Checks the per-account block across all IPs without spending an attempt.</summary>
+    public Task<RateLimitDecision> CheckAccountAsync(string accountHash, CancellationToken cancellationToken = default) =>
+        _store.PeekAsync(AccountKey(accountHash), _accountRule, cancellationToken);
+
+    /// <summary>Records a failed password for the IP+account layer.</summary>
+    public Task<RateLimitDecision> RegisterIpAccountFailureAsync(string clientIp, string accountHash, CancellationToken cancellationToken = default) =>
+        _store.HitAsync(IpAccountKey(clientIp, accountHash), _ipAccountRule, cancellationToken);
+
+    /// <summary>Records a failed password for the per-account layer shared across all IPs.</summary>
+    public Task<RateLimitDecision> RegisterAccountFailureAsync(string accountHash, CancellationToken cancellationToken = default) =>
+        _store.HitAsync(AccountKey(accountHash), _accountRule, cancellationToken);
+
+    /// <summary>Clears both account-scoped layers after a successful login.</summary>
+    public async Task ResetAfterSuccessAsync(string clientIp, string accountHash, CancellationToken cancellationToken = default)
+    {
+        await _store.ResetAsync(IpAccountKey(clientIp, accountHash), cancellationToken);
+        await _store.ResetAsync(AccountKey(accountHash), cancellationToken);
+    }
+
+    public static IRateLimitStore CreateStore(RateLimitOptions options) =>
+        string.Equals(options.StoreKind, "dynamodb", StringComparison.OrdinalIgnoreCase)
+            ? DynamoDbRateLimitStore.FromEnvironment()
+            : new InMemoryRateLimitStore(options.MaxInMemoryEntries);
+}
