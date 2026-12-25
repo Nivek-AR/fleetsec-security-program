@@ -1,25 +1,29 @@
 # command: python poc/tests/regression_isolation.py --json-output local/results/isolation.json
-# date_utc: 2026-12-25T00:22:06Z
-# commit: 01304f7
+# date_utc: 2026-12-25T01:39:07Z
+# commit: 92d71a9
 # exit_code: 0
 
 Caso                                                                                    Resultado Detalle
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
-vulnerable-zone containers join only the vulnerable zone (plus its own edge network)    PASS      networks={'fleetsec-sims-vulnerable': ['fleetsec-vulnerable-edge', 'fleetsec-vulnerable-zone'], 'fleetsec-vulnerable': ['fleetsec-vulnerable-edge', 'fleetsec-vulnerable-zone']}
-secure-zone containers join only the secure zone (plus its own edge network)            PASS      networks={'fleetsec-dynamodb-local': ['fleetsec-secure-edge', 'fleetsec-secure-zone'], 'fleetsec-secrets-broker': ['fleetsec-secure-zone'], 'fleetsec-secure': ['fleetsec-secure-edge', 'fleetsec-secure-zone'], 'fleetsec-sims-secure': ['fleetsec-secure-zone']}
-no Docker network is shared between the two zones                                       PASS      shared_networks=none
-no startup dependency exists between zones                                              PASS      cross_zone_deps=none
-from Vulnerable, DNS resolution of broker/secure names fails                            PASS      getent_exit_codes=[124, 124, 124, 124] (non-zero means failure)
-from Vulnerable, TCP connections to broker/secure IPs fail                              PASS      tcp_exit_codes=[124, 124, 124, 124, 124] own_zone_fleetpay=0
+vulnerable workload containers join only internal zone + ingress networks (never an edge network)PASS      networks={'fleetsec-sims-vulnerable': ['fleetsec-vulnerable-ingress', 'fleetsec-vulnerable-zone'], 'fleetsec-vulnerable': ['fleetsec-vulnerable-ingress', 'fleetsec-vulnerable-zone']}
+secure workload containers join only internal secure zone/ingress networks (never an edge network)PASS      networks={'fleetsec-dynamodb-local': ['fleetsec-secure-ingress', 'fleetsec-secure-zone'], 'fleetsec-secrets-broker': ['fleetsec-secure-zone'], 'fleetsec-secure': ['fleetsec-secure-ingress', 'fleetsec-secure-zone'], 'fleetsec-sims-secure': ['fleetsec-secure-zone']}
+fixed-map edge proxies join only their zone ingress plus the zone edge network          PASS      networks={'fleetsec-secure-edge-proxy': ['fleetsec-secure-edge', 'fleetsec-secure-ingress'], 'fleetsec-vulnerable-edge-proxy': ['fleetsec-vulnerable-edge', 'fleetsec-vulnerable-ingress']}
+zone and ingress networks are Docker-internal; only the two fixed-map proxy edge networks are notPASS      internal={'fleetsec-secure-edge': False, 'fleetsec-secure-ingress': True, 'fleetsec-secure-zone': True, 'fleetsec-vulnerable-edge': False, 'fleetsec-vulnerable-ingress': True, 'fleetsec-vulnerable-zone': True}
+no Docker network is shared between the two zones or their edge proxies                 PASS      shared_networks=none
+no startup dependency exists between zones                                              PASS      cross_zone_deps=none services=8
+from Vulnerable, DNS resolution of broker/secure names fails                            PASS      getent_exit_codes=[2, 2, 2, 2] (non-zero means failure)
+from Vulnerable, TCP connections to broker/secure IPs fail                              PASS      tcp_exit_codes=[1, 1, 1, 1, 1] own_zone_fleetpay=0
 Vulnerable SSRF to broker name http fails at the network layer (502), not app validationPASS      HTTP 502 error=fetch_failed
 Vulnerable SSRF to broker name https fails at the network layer (502), not app validationPASS      HTTP 502 error=fetch_failed
 Vulnerable SSRF to broker IP http fails at the network layer (502), not app validation  PASS      HTTP 502 error=fetch_failed
 Vulnerable SSRF to secure name fails at the network layer (502), not app validation     PASS      HTTP 502 error=fetch_failed
 Vulnerable SSRF to secure IP fails at the network layer (502), not app validation       PASS      HTTP 502 error=fetch_failed
 Vulnerable SSRF still reaches its own-zone metadata-sim (proves network failure is isolation)PASS      HTTP 200
-unauthorized secure-zone container is denied broker enrollment (403) and JWT fetch (401)PASS      enroll=403 get=401 body_empty=True
-unauthorized secure-zone container cannot obtain the account HMAC key                   PASS      enroll=403 get=401 body_empty=True
+unauthorized container spoofing CN=secure is denied enrollment (403) and gets no JWT    PASS      enroll=403 get=401 body_empty=True
+unauthorized container spoofing CN=secure gets no account HMAC key                      PASS      enroll=403 get=401 body_empty=True
+self-signed certificate claiming CN=secure is rejected by broker CA chain validation (no secret)PASS      get=None body_empty=True
 secret endpoint without a client certificate is denied (401) and plain HTTP port serves no secretPASS      no_cert_get=401 plain_http=404
+broker CA endpoint exposes only its public certificate, never its private key           PASS      has_certificate=True contains_private_key=False
 Secure obtains its authorized JWT, account HMAC and FleetPay credentials                PASS      statuses=[(200, 200, 64), (200, 200, 64), (200, 200, 57)]
 Secure is denied an unknown secret by default                                           PASS      status=403
 sims-secure obtains only its FleetPay credential; JWT and account HMAC are denied       PASS      fleetpay=200 jwt=403 hmac=403
@@ -32,4 +36,4 @@ Secure SSRF control rejects fleetpay internal with 400 url_not_allowed (app poli
 Secure SSRF control rejects metadata-sim with 400 url_not_allowed (app policy)          PASS      HTTP 400 error=url_not_allowed
 Secure allowlisted diag-sim still works                                                 PASS      HTTP 200
 
-Isolation regression PASS: 26 of 26
+Isolation regression PASS: 30 of 30

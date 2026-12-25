@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_rate_limit.py --json-output local/results/regression-rate-limit.json
-# date_utc: 2026-12-25T00:19:11Z
-# commit: 01304f7
+# date_utc: 2026-12-25T01:36:10Z
+# commit: 92d71a9
 # exit_code: 0
 
 Caso                                                                  Resultado Detalle

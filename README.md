@@ -4,8 +4,9 @@ Programa de seguridad para **FleetSec S.A.S.** (prueba técnica de Ingeniería d
 Todos los datos, usuarios y credenciales del repositorio son **ficticios**.
 
 Estado de avance: **bloques 1 y 2 ejecutados en local** (base documental + aplicación con V-01..V-13,
-PoC, remediación y rondas de revisión, incluida la revisión de aislamiento de zonas y broker mTLS).
-Bloques 3 a 9 pendientes (ver "Próximos pasos").
+PoC, remediación y rondas de revisión, incluido el cierre de revisión del PR #1: aislamiento del
+anfitrión, cadena del certificado cliente contra la CA del broker y privilegios mínimos de
+contenedores). Bloques 3 a 9 pendientes (ver "Próximos pasos").
 
 ## 1. Qué hay en este repositorio
 
@@ -15,15 +16,16 @@ Bloques 3 a 9 pendientes (ver "Próximos pasos").
 | `src/FleetSec.Api.Secure/` | La misma API con las 13 remediaciones y el flujo legítimo intacto |
 | `docs/openapi/fleetsec-openapi-v1.yaml` | Contrato OpenAPI v1 versionado (lo sirven ambas APIs en `GET /api/v1/openapi.yaml`) |
 | `docs/threat-model.md` | Modelo de amenazas (activos, STRIDE, controles) |
-| `docs/adr/` | ADRs de la arquitectura congelada: 0001 .NET 10, 0002 OIDC, 0003 cuenta única sin Organizations, 0004 endpoints sin NAT, 0005 buckets separados, 0006 break-glass, 0007 entrega de imagen al laboratorio, 0008 rate limiting y IP del cliente |
+| `docs/adr/` | ADRs de la arquitectura congelada: 0001 .NET 10, 0002 OIDC, 0003 cuenta única sin Organizations, 0004 endpoints sin NAT, 0005 buckets separados, 0006 break-glass, 0007 entrega de imagen al laboratorio, 0008 rate limiting y IP del cliente, 0009 aislamiento del laboratorio, proxies de borde y CA del broker |
 | `docs/secrets-policy.md` | Política de secretos y la única excepción de Gitleaks |
 | `docs/findings.md` | Fichas V-01..V-13: CVSS v3.1 **independiente**, PoC, remediación y doble prueba |
 | `docs/traceability-matrix.md` | Matriz de trazabilidad por requisito |
 | `poc/` | Suite PoC en Python (stdlib), calculadora CVSS v3.1, pruebas de flujo legítimo y pruebas de regresión |
 | `tests/FleetSec.Api.Secure.Tests/` | Pruebas unitarias/integración (xunit) de JWT, contraseñas, redirecciones, rate limit, logging y hardening |
 | `lab/FleetSec.Sims/` | Servicios internos simulados (`diag-sim`, `fleetpay-sim`, `metadata-sim`); una instancia por zona con credenciales independientes |
-| `lab/FleetSec.Secrets/` | Broker de secretos en memoria de la zona segura: mTLS, identidad por consumidor, mapa explícito de identidad a secretos y denegación por defecto (sin archivos, volúmenes ni env con valores) |
-| `lab/FleetSec.Protocol/` | Protocolo compartido de identidad de consumidor y cliente mTLS del broker |
+| `lab/FleetSec.Secrets/` | Broker de secretos en memoria de la zona segura: CA efímera, mTLS con cadena cliente validada, enrolamiento por CSR, identidad por consumidor, mapa explícito y denegación por defecto (sin archivos, volúmenes ni env con valores) |
+| `lab/FleetSec.Protocol/` | Protocolo compartido de identidad de consumidor y cliente mTLS del broker (CSR + certificado firmado por la CA) |
+| `lab/FleetSec.EdgeProxy/` | Proxy de borde de mapa fijo que publica solo los puertos mínimos en `127.0.0.1` hacia las redes internas |
 | `compose.yaml`, `docker/` | Entorno local completo (imágenes base pinneadas por digest) |
 | `scripts/run-evidence.sh` | Corrida de evidencia completa: escribe salidas limpias en `evidence/` |
 | `evidence/` | Evidencia revisable por el evaluador: fecha, commit, comando y código de salida de cada prueba |
@@ -45,44 +47,54 @@ comparten ninguna red y no tienen dependencias de arranque entre sí:
 
 ```mermaid
 flowchart LR
-  subgraph VZ["Zona vulnerable — fleetsec-vulnerable-zone (203.0.113.0/26, internal)"]
+  subgraph VZ["Zona vulnerable — vulnerable-zone (203.0.113.0/26) + vulnerable-ingress (203.0.113.64/26), ambas internal"]
     V["FleetSec.Api.Vulnerable<br/>203.0.113.10"]
     SV["sims-vulnerable<br/>diag-sim / fleetpay-sim / metadata-sim<br/>203.0.113.11"]
     V --- SV
   end
-  subgraph SZ["Zona segura — fleetsec-secure-zone (203.0.113.128/26, internal)"]
+  subgraph SZ["Zona segura — secure-zone (203.0.113.128/26) + secure-ingress (203.0.113.192/26), ambas internal"]
     S["FleetSec.Api.Secure<br/>203.0.113.131"]
     B["secrets-broker<br/>mTLS 8443 / CA 8090<br/>203.0.113.130"]
     SS["sims-secure<br/>diag-sim / fleetpay-sim / metadata-sim<br/>203.0.113.132"]
     D["dynamodb-local<br/>203.0.113.133"]
-    S -- "mTLS enroll + authorized secret" --> B
-    SS -- "mTLS enroll + fleetpay only" --> B
+    S -- "mTLS + CSR + secret autorizado" --> B
+    SS -- "mTLS + CSR + solo fleetpay" --> B
     S --> SS
     S -. "tests/state" .-> D
   end
-  VE["vulnerable-edge (203.0.113.64/26)<br/>publica 18001, 18080-18082 en 127.0.0.1"]
-  SE["secure-edge (203.0.113.192/26)<br/>publica 18002, 18000 en 127.0.0.1"]
-  VZ -. "solo borde de su zona" .-> VE
-  SZ -. "solo borde de su zona" .-> SE
+  VP["vulnerable-edge-proxy (mapa fijo, borde no interno)<br/>publica 127.0.0.1:18001 y 18081"]
+  SP["secure-edge-proxy (mapa fijo, borde no interno)<br/>publica 127.0.0.1:18002 y 18000"]
+  VZ -- "ingreso interno" --> VP
+  SZ -- "ingreso interno" --> SP
 ```
 
-- **Aislamiento total:** las zonas usan redes bridge `internal` separadas y cada una tiene su propia
-  red de borde solo para publicar puertos en `127.0.0.1`; ningún contenedor se conecta a ambas zonas
-  ni comparte red con ellas. `vulnerable` solo depende de `sims-vulnerable`; `secure` solo de
-  `secrets-broker` y `sims-secure`; no hay `depends_on` entre zonas.
+- **Aislamiento total y sin ruta al anfitrión:** las cargas de aplicación viven solo en redes
+  `internal: true` de su zona y de ingreso (`vulnerable-zone`+`vulnerable-ingress`,
+  `secure-zone`+`secure-ingress`), sin ruta por defecto ni acceso a `host.docker.internal`, gateways
+  o puertos publicados del anfitrión. Cada zona tiene un proxy de borde de mapa fijo
+  (`vulnerable-edge-proxy` / `secure-edge-proxy`) conectado a su ingreso interno y a una red de
+  borde no interna propia; es la única pieza que publica puertos, y solo reenvía un mapa fijo (sin
+  destino elegido por el cliente). Ningún contenedor se conecta a ambas zonas ni comparte red con
+  ellas. `vulnerable` solo depende de `sims-vulnerable`; `secure` solo de `secrets-broker` y
+  `sims-secure`; no hay `depends_on` entre zonas. Detalle y limitaciones en ADR-0009.
 - **Simulados independientes:** `sims-vulnerable` deriva en runtime la credencial sintética que está
   escrita en `FleetSec.Api.Vulnerable/FleetPay.cs`; `sims-secure` recibe del broker una credencial
   FleetPay aleatoria e independiente. `secrets-broker` ya no contiene ni el código fuente vulnerable
   ni su literal.
-- **Broker autenticado (la red no es autorización):** el broker solo habla secretos por HTTPS/mTLS
-  (puerto 8443) y su CA pública por HTTP (8090, solo `/ca` y `/health`). Cada consumidor genera en
-  memoria un keypair/certificado cliente efímero y se enrola desde su IP estática de la zona segura;
-  el broker compara esa IP contra el mapa explícito `BROKER_IDENTITY_MAP` (no secreto, solo
-  identidades/IPs/nombres de secretos), registra el certificado y aplica denegación por defecto. En
-  cada pedido exige certificado cliente registrado, IP coincidente y permiso explícito
-  (`secure` → JWT + HMAC + FleetPay; `sims-secure` → solo FleetPay). La identidad no se guarda en
-  `compose.yaml`, imágenes ni variables de `docker inspect`: la clave privada efímera vive solo en la
-  memoria del proceso consumidor (los probes de prueba usan `/dev/shm` y limpiar al salir).
+- **Broker autenticado con CA en memoria (la red no es autorización):** el broker solo habla secretos
+  por HTTPS/mTLS (8443) y publica su certificado CA por HTTP interno (8090, solo `/ca` y `/health`).
+  La CA y su clave privada se generan al arrancar en memoria; la clave privada de la CA nunca se
+  exporta ni se sirve. Cada consumidor genera localmente su clave privada y envía solo un CSR (clave
+  pública) a `/enroll` desde su IP estática de la zona segura; el broker valida la IP contra
+  `BROKER_IDENTITY_MAP` (no secreto), firma el certificado con sujeto
+  `CN=fleetsec-consumer-<identidad>` y lo registra. En cada `/secrets/{name}` exige certificado
+  cliente con cadena válida contra la CA del broker (CustomRootTrust + EKU `clientAuth`), huella
+  registrada, sujeto de identidad, IP coincidente y permiso explícito (`secure` → JWT + HMAC +
+  FleetPay; `sims-secure` → solo FleetPay); todo lo demás se deniega por defecto. La clave privada de
+  cada consumidor nunca viaja ni se escribe en disco/compose/imágenes; los probes usan `/dev/shm` y
+  limpian al salir. Limitaciones del laboratorio (CA efímera confiada en la red interna, identidad
+  de enrolamiento ligada a IP estática; en AWS la identidad son los roles IAM de tareas ECS y los
+  secretos Secrets Manager): ADR-0009 y `docs/secrets-policy.md` §6.
 - `secrets-broker` genera en memoria JWT (48 bytes), HMAC de cuenta (48 bytes) y la credencial
   FleetPay segura aleatoria; no escribe archivos, volúmenes ni variables de entorno con valores.
   `compose.yaml` solo declara URLs no secretas (`*_URL` y `SECRETS_BROKER_CA_URL`).
@@ -90,22 +102,27 @@ flowchart LR
 - `FleetSec.Api.Secure` se niega a arrancar si faltan la clave JWT o la clave HMAC de cuenta, si
   tienen menos de 256 bits de material (medidos en bytes), si son conocidas/de baja entropía o si
   son la misma clave (`JWT_SIGNING_KEY(_FILE/_URL)`, `AUTH_ACCOUNT_HMAC_KEY(_FILE/_URL)`).
-- El contenedor `secure` corre como usuario no root. La red del lab usa `203.0.113.0/24`
-  (**TEST-NET-3 / RFC 5737, reservado para documentación, NO es internet público**), dividida en dos
-  `/26` internos y dos `/26` de borde. Se mantiene como **red sintética del laboratorio**; no
-  representa un host público. En producción la allowlist SSRF debe resolver a un destino público
-  real y la política de rangos no públicos puede ampliarse; aquí se conserva TEST-NET-3 solo como
-  sustrato local de prueba.
+- **Privilegios mínimos:** ningún contenedor es `privileged`, ninguno usa red del host ni monta el
+  socket de Docker, todos usan `cap_drop: [ALL]` sin `cap_add`, `no-new-privileges:true` y usuario no
+  root de la imagen (o `dynamodblocal` en DynamoDB Local). `lab_setup_check.py` lo verifica con
+  `docker inspect` y dentro de cada contenedor (`uid != 0`, `CapEff` vacío, `NoNewPrivs=1`).
+- La red del lab usa `203.0.113.0/24` (**TEST-NET-3 / RFC 5737, reservado para documentación, NO es
+  internet público**), dividida en cuatro `/26` internos (zona e ingreso de cada zona); las redes de
+  borde de los proxies usan subredes asignadas por Docker. Se mantiene como **red sintética del
+  laboratorio**; no representa un host público. En producción la allowlist SSRF debe resolver a un
+  destino público real y la política de rangos no públicos puede ampliarse; aquí se conserva
+  TEST-NET-3 solo como sustrato local de prueba.
 
-Servicios y puertos en el host (todos en **127.0.0.1**, nunca en la interfaz de red):
+Servicios y puertos en el host (todos en **127.0.0.1**, nunca en la interfaz de red; los publica
+únicamente el proxy de borde de su zona; ningún servicio interno innecesario se publica):
 
 | Servicio | URL host | Uso |
 |---|---|---|
-| `vulnerable` | http://127.0.0.1:18001 | `FleetSec.Api.Vulnerable` |
-| `secure` | http://127.0.0.1:18002 | `FleetSec.Api.Secure` |
-| `sims-vulnerable` | 18080 (`diag-sim`), 18081 (`fleetpay-sim`), 18082 (`metadata-sim`) | simulados de la zona vulnerable (credencial sintética de V-10) |
-| `dynamodb-local` | http://127.0.0.1:18000 | DynamoDB Local (zona segura) para réplicas del rate limiter |
-| `sims-secure` | interno `fleetpay-sim:8081`, `diag-sim:8080`, `metadata-sim:8082` | simulados de la zona segura (credencial FleetPay del broker) |
+| `vulnerable` (vía `vulnerable-edge-proxy`) | http://127.0.0.1:18001 | `FleetSec.Api.Vulnerable` |
+| `secure` (vía `secure-edge-proxy`) | http://127.0.0.1:18002 | `FleetSec.Api.Secure` |
+| `sims-vulnerable` (vía `vulnerable-edge-proxy`) | 18081 (`fleetpay-sim`) | simulado de la zona vulnerable (credencial sintética de V-10); `diag-sim`/`metadata-sim` quedan solo internos |
+| `dynamodb-local` (vía `secure-edge-proxy`) | http://127.0.0.1:18000 | DynamoDB Local (zona segura) para réplicas del rate limiter y pruebas del host |
+| `sims-secure` | interno `fleetpay-sim:8081`, `diag-sim:8080`, `metadata-sim:8082` | simulados de la zona segura (credencial FleetPay del broker); no publicado al host |
 | `secrets-broker` | interno `https://secrets-broker:8443` (mTLS) y CA `http://secrets-broker:8090/ca` | Broker de secretos en memoria; no publicado al host |
 
 Usuarios semilla ficticios (contraseña `FleetSec!Demo2026`):
@@ -141,14 +158,15 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `secure-startup-jwt-key` | Secure no arranca sin clave / con clave débil o conocida; arranca y valida JWT con clave válida |
 | `regression-rate-limit-v07` | Capas por IP, IP+cuenta y cuenta (HMAC) con bloqueo progresivo, expiración, sin enumeración; global solo detección/alerta que no bloquea; muchas IPs contra una cuenta; **dos réplicas con DynamoDB Local** |
 | `regression-client-ip` | XFF falsificado/rotado desde conexión no confiable no cambia la IP; con proxy confiable el prefijo falsificado no prevalece sobre la IP agregada; sin proxy confiable se usa la IP de la conexión |
-| `isolation-zones` | Dos zonas sin red compartida ni dependencias cruzadas; Vulnerable no resuelve ni conecta a broker/Secure; SSRF de Vulnerable falla por red (502) contra broker/Secure y sigue llegando a su metadata-sim; contenedor no autorizado en zona segura recibe 403/401 del broker; Secure obtiene sus 3 secretos y sims-secure solo FleetPay; SSRF de Secure rechaza broker/secure con 400 |
+| `isolation-zones` | 30/30: dos zonas en redes `internal` separadas (cargas solo zona+ingreso, proxies solo ingreso+borde), sin red compartida ni dependencias cruzadas; Vulnerable no resuelve ni conecta a broker/Secure; SSRF de Vulnerable falla por red (502) y sigue llegando a su metadata-sim; contenedor no autorizado que se presenta como `CN=secure` (CSR o autofirmado) no obtiene secretos; cadena cliente validada contra la CA y `/ca` solo expone el certificado público; Secure obtiene sus 3 secretos y sims-secure solo FleetPay; SSRF de Secure rechaza broker/secure con 400 |
+| `host-isolation` | 11/11: Vulnerable y sims-vulnerable sin ruta por defecto; no alcanzan `host.docker.internal` ni los gateways en puertos de fleetsec; el SSRF de Vulnerable a esos destinos falla (502) sin consultar puertos de otros proyectos; demo y PoC siguen respondiendo en `127.0.0.1`; solo los dos proxies publican exactamente 18001/18081 y 18002/18000 |
 | `v10-zones` | Literal sintético sigue en Vulnerable, se extrae y acepta en el simulado de su zona; Secure y broker no lo contienen; credencial FleetPay segura es independiente; sims-secure rechaza la sintética y acepta la del broker |
 | `exposure-check` | Puertos solo en loopback: no responden en la IP de la LAN |
 | `gitleaks-*` | Detecta la credencial sintética sin config, la ignora con `.gitleaks.toml` solo en valor+archivo exactos (`condition=AND`), detecta otro secreto y detecta el mismo valor copiado a otra ruta |
 | `secret-leak-check` | Verifica que ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparezca en `evidence/`, `local/results/`, `local/logs/` ni en logs de contenedores |
-| `dotnet-restore-locked` | `dotnet restore --locked-mode` en los 5 proyectos |
+| `dotnet-restore-locked` | `dotnet restore --locked-mode` en los 6 proyectos (incluye `FleetSec.EdgeProxy`) |
 | `dotnet-test-secure` | Pruebas xunit (159: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, global detect-only, DynamoDB Local, logging, hardening) |
-| `lab-setup-check` | Compose sin variables exportadas, sin `.env`, sin secretos en entorno/mounts/archivos, broker en memoria, tras `docker compose down` sin contenedores, volúmenes, redes ni archivos con secretos; nuevo `up` regenera claves y deja el stack para el escaneo de secretos |
+| `lab-setup-check` | 24/24: compose sin variables exportadas, sin `.env`, sin secretos en entorno/mounts/archivos, broker en memoria; privilegios mínimos (sin privileged, sin host network ni Docker socket, `CapDrop=ALL`, sin `CapAdd`, `no-new-privileges`, usuario no root, y en runtime `uid != 0`, `CapEff` vacío, `NoNewPrivs=1`); tras `docker compose down` sin contenedores, volúmenes, redes ni archivos con secretos; nuevo `up` regenera claves y deja el stack para el escaneo de secretos |
 
 Para bajar el entorno: `docker compose down`.
 
@@ -238,15 +256,20 @@ sostiene por la frontera con el proveedor externo FleetPay y su servicio simulad
 
 ## 6. Secretos
 
-Ver `docs/secrets-policy.md`. Resumen: el repositorio es público y no contiene secretos reales. La
-credencial de V-10 es **sintética**, solo la acepta el `fleetpay-sim` **de la zona vulnerable**, y
-tiene **una única excepción** en `.gitleaks.toml` (razón, fecha 2026-12-24, responsable Kevin Avilez)
-limitada al valor exacto **y** al archivo `src/FleetSec.Api.Vulnerable/FleetPay.cs`
-(`condition = "AND"`). El broker seguro ya no contiene ese literal: genera una credencial FleetPay
-aleatoria e independiente. `compose.yaml` no contiene secretos ni volúmenes; `secrets-broker` los
-sirve solo por mTLS con identidad por consumidor; tras `docker compose down` no quedan archivos,
-volúmenes, redes ni contenedores con secretos (demostrado en `evidence/lab-setup-check.txt`), y
-`evidence/secret-leak-check.txt` verifica que ningún secreto quede en evidencias o logs.
+Ver `docs/secrets-policy.md` (limitaciones del laboratorio en §6 y ADR-0009). Resumen: el
+repositorio es público y no contiene secretos reales. La credencial de V-10 es **sintética**, solo la
+acepta el `fleetpay-sim` **de la zona vulnerable**, y tiene **una única excepción** en
+`.gitleaks.toml` (razón, fecha 2026-12-24, responsable Kevin Avilez) limitada al valor exacto **y**
+al archivo `src/FleetSec.Api.Vulnerable/FleetPay.cs` (`condition = "AND"`). El broker seguro ya no
+contiene ese literal: genera una credencial FleetPay aleatoria e independiente. `compose.yaml` no
+contiene secretos ni volúmenes; `secrets-broker` los sirve solo por mTLS con certificado cliente
+firmado por su CA en memoria (enrolamiento por CSR, cadena validada en cada pedido, clave privada
+del consumidor solo en el consumidor y clave privada de la CA nunca expuesta). La CA se crea al
+arrancar y se confía en ella dentro de la red interna; la identidad de enrolamiento está ligada a IP
+estática; en AWS la identidad de cada servicio la dan los roles IAM de las tareas ECS y los secretos
+Secrets Manager. Tras `docker compose down` no quedan archivos, volúmenes, redes ni contenedores con
+secretos (demostrado en `evidence/lab-setup-check.txt`), y `evidence/secret-leak-check.txt` verifica
+que ningún secreto quede en evidencias o logs.
 
 **Push protection (solo lo verificado):** el repositorio tiene `secret_scanning_push_protection`
 `enabled` (consultado por API) y el push de la rama fue aceptado. No se afirma nada más: no se
@@ -388,6 +411,34 @@ verificó si GitHub inspeccionó o no el valor sintético.
     de claves en memoria (`KeyManagementOptions.XmlRepository`) y verificado sin archivos en la capa
     del contenedor.
 
+**Cierre de revisión del PR #1 (anfitrión, cadena del broker y privilegios):**
+
+32. **Salida al anfitrión desde la zona vulnerable.** En la revisión se detectó que `vulnerable` y
+    `sims-vulnerable` estaban conectados a la red de borde no interna: desde dentro y con el SSRF se
+    alcanzaba `host.docker.internal` en los puertos de fleetsec (DynamoDB Local respondía con
+    `MissingAuthenticationToken`, Secure con `200` y `fleetpay-sim` con `401`). Corregido con
+    ingreso interno y proxies de borde de mapa fijo; verificado en `evidence/host-isolation.txt`.
+33. **El broker aceptaba cualquier certificado cliente.** La validación mTLS confiaba en la IP y el
+    registro de huellas; un certificado autofirmado con `CN=secure` no se contrastaba con la CA. Se
+    corrigió con CA efímera en memoria, enrolamiento por CSR y validación de cadena + EKU + sujeto
+    emitido por el broker; se prueba con CSR y certificado autofirmado que se presentan como
+    `secure` sin obtener secretos (`evidence/isolation-zones.txt`).
+34. **Servicios internos publicados de más.** `sims-vulnerable` publicaba 18080/18081/18082 y cada
+    servicio publicaba directo desde su red de borde. Se redujo a los cuatro puertos necesarios
+    (18001/18081 y 18002/18000) publicados solo por los proxies fijos y en `127.0.0.1`; `exposure-check`
+    y `host-isolation` verifican el mapa exacto.
+35. **Error de compilación al firmar el CSR en .NET 10.** El primer intento usó
+    `new CertificateRequest(string, PublicKey, ...)` (la sobrecarga con `PublicKey` exige
+    `X500DistinguishedName`) y un `using` sobre `CertificateRequest` que no implementa `IDisposable`;
+    detectado por `dotnet build` y corregido antes de la prueba de integración. Además el sujeto del
+    certificado se comparaba como DN completo contra el nombre simple, corregido separando
+    `ClientCommonName` del DN.
+36. **Chequeos que listaban recursos Docker globales.** `lab_setup_check.py` usaba `docker ps -a`,
+    `docker volume ls` y `docker network ls` sin acotar, lo que podía listar contenedores/volúmenes/
+    redes de otros proyectos del mismo Docker. Se cambió a `docker compose ps -a -q`/`docker inspect`
+    de los IDs del proyecto y `--filter name=fleetsec`/`name=lab-secrets` para respetar el límite de
+    no inspeccionar nada fuera de fleetsec.
+
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 
 La respuesta a incidentes en producción (aislamiento, erradicación, comunicación a la SIC y a los
@@ -413,10 +464,13 @@ una cuenta exigió una capa por cuenta con HMAC-SHA256 y clave separada; la IP d
 la IP validada para cerrar DNS rebinding y bloquear todos los A/AAAA no públicos; los secretos del lab
 pasaron a un broker en memoria sin volumen; la redirección de la V-13 exige decodificar antes de
 validar para no dejar pasar `%5c`; el aislamiento entre zonas exigió redes `internal` separadas más
-redes de borde por zona para conservar los puertos loopback, y el broker pasó a mTLS con identidad
-por consumidor y credencial FleetPay segura independiente; el laboratorio local no puede usar
-`169.254.169.254`, por lo que el recurso interno se representa con `metadata-sim`, y la red del lab
-usa `203.0.113.0/24` (TEST-NET-3 de documentación, red sintética, no internet público).
+redes de borde por zona; el cierre del PR #1 las reemplazó por ingreso interno más dos proxies de
+borde de mapa fijo (las cargas no tienen ruta al anfitrión y solo 18001/18081/18002/18000 quedan
+publicados en `127.0.0.1`), y el broker pasó a mTLS con CA en memoria, enrolamiento por CSR y
+validación de cadena del certificado cliente más credencial FleetPay segura independiente. El
+laboratorio local no puede usar `169.254.169.254`, por lo que el recurso interno se representa con
+`metadata-sim`, y la red del lab usa `203.0.113.0/24` (TEST-NET-3 de documentación, red sintética, no
+internet público).
 
 Próximos pasos (bloques 3-9):
 

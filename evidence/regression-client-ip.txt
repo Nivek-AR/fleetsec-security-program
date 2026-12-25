@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_client_ip.py --json-output local/results/regression-client-ip.json
-# date_utc: 2026-12-25T00:21:30Z
-# commit: 01304f7
+# date_utc: 2026-12-25T01:38:36Z
+# commit: 92d71a9
 # exit_code: 0
 
 Caso                                                                          Resultado Detalle

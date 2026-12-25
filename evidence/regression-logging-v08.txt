@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_logging.py --json-output local/results/regression-logging.json
-# date_utc: 2026-12-25T00:18:40Z
-# commit: 01304f7
+# date_utc: 2026-12-25T01:35:20Z
+# commit: 92d71a9
 # exit_code: 0
 
 Caso                                                          Resultado Detalle

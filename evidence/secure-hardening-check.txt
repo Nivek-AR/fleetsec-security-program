@@ -1,6 +1,6 @@
 # command: python poc/tests/secure_hardening_check.py --json-output local/results/hardening.json
-# date_utc: 2026-12-25T00:18:44Z
-# commit: 01304f7
+# date_utc: 2026-12-25T01:35:23Z
+# commit: 92d71a9
 # exit_code: 0
 
 Caso                                                                  Resultado Detalle
