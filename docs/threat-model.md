@@ -39,7 +39,7 @@ Este modelo cubre dos superficies:
 | Conductor autenticado (`driver`) | baja | solo sus propios datos |
 | Supervisor (`supervisor`) | media | crea usuarios (rol forzado a `driver`) |
 | Administrador (`admin`) | alta | gestión de usuarios |
-| Servicios internos simulados | alta pero no expuestos | `fleetpay-sim`, `diag-sim` — solo alcanzables desde la red del compose |
+| Servicios internos simulados | alta pero no expuestos | `fleetpay-sim`, `diag-sim`, `metadata-sim` — en redes internas del compose; solo los proxies de borde de mapa fijo publican los puertos mínimos en `127.0.0.1` |
 | Atacante externo | nula | escenario del breach (credenciales AWS comprometidas, IP Tor) |
 | Atacante con acceso a internet público | nula | lee el repo público: por eso no puede haber secretos reales |
 | GitHub Actions | confianza condicionada | OIDC con trust policy restringida a repo + environment |
@@ -64,8 +64,8 @@ STRIDE por superficie, con el requisito del PDF que lo cubre.
 | T7 | Information disclosure | XXE en la importación de telemetría XML | **V-04**: `DtdProcessing.Prohibit`, `XmlResolver = null` |
 | T8 | Information disclosure | PII en texto plano en logs de la app | **V-08**: solo `driver_id` (pseudonimizado, Ley 1581) en los 5 niveles; redacción como respaldo en mensajes, excepciones y scopes; prohibición de nombres/documentos/contactos; retención y eliminación documentadas |
 | T9 | Information disclosure | IDOR en `/drivers/{id}` | **V-09**: verificación de propiedad (`sub` == `user_id`) y `403` |
-| T10 | Information disclosure | Secreto embebido o broker accesible por SSRF | **V-10**: entorno/archivo/URL de broker en memoria; Secrets Manager en AWS; nunca otro archivo del repo. Aislamiento de zonas: Vulnerable no comparte red ni depende del broker/Secure; el broker exige mTLS, identidad por consumidor, mapa explícito y denegación por defecto |
-| T11 | Information disclosure | SSRF hacia recurso interno o metadatos | **V-03**: allowlist + resolución de todos los A/AAAA, bloqueo de loopback/privadas/link-local/CGNAT/multicast/0/ULA/metadatos y mapeados IPv6; conexión fijada a la IP validada (sin re-resolver DNS), redirects revalidados por salto; además aislamiento de zonas (Vulnerable no alcanza broker/Secure ni por red) |
+| T10 | Information disclosure | Secreto embebido o broker accesible por SSRF | **V-10**: entorno/archivo/URL de broker en memoria; Secrets Manager en AWS; nunca otro archivo del repo. Aislamiento de zonas: Vulnerable no comparte red ni depende del broker/Secure; el broker exige certificado cliente con cadena válida contra su CA en memoria (enrolamiento por CSR con clave privada local), identidad por consumidor ligada a IP estática, mapa explícito y denegación por defecto; en AWS roles IAM de tareas ECS + Secrets Manager |
+| T11 | Information disclosure | SSRF hacia recurso interno o metadatos | **V-03**: allowlist + resolución de todos los A/AAAA, bloqueo de loopback/privadas/link-local/CGNAT/multicast/0/ULA/metadatos y mapeados IPv6; conexión fijada a la IP validada (sin re-resolver DNS), redirects revalidados por salto. Aislamiento: cargas vulnerables en redes internas sin ruta por defecto al anfitrión; no alcanzan `host.docker.internal`, gateways ni puertos publicados de fleetsec aunque el SSRF lo intente |
 | T12 | Information disclosure | CORS con origen reflejado y credenciales | **V-11**: allowlist de orígenes, sin `*` con credenciales |
 | T13 | Tampering | Cabeceras de seguridad ausentes (clickjacking, sniffing, CSP) | **V-12**: HSTS, CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy` |
 | T14 | Spoofing | Open redirect usado en phishing | **V-13**: solo rutas relativas internas |
@@ -97,8 +97,11 @@ STRIDE por superficie, con el requisito del PDF que lo cubre.
 ## 6. Supuestos
 
 - El laboratorio corre en local (`docker compose`), con datos ficticios y sin exposure a internet.
-- Los servicios simulados (`fleetpay-sim`, `diag-sim`) representan servicios internos que en producción
-  estarían en subred privada; el contenedor Vulnerable no debería alcanzarlos desde la lógica de negocio.
+- Los servicios simulados (`fleetpay-sim`, `diag-sim`, `metadata-sim`) representan servicios internos que
+  en producción estarían en subred privada; en el laboratorio viven en redes internas sin ruta al
+  anfitrión y solo dos proxies de borde de mapa fijo publican los puertos mínimos en `127.0.0.1`
+  (18001/18081 y 18002/18000). El contenedor Vulnerable no puede alcanzar el anfitrión ni otros
+  proyectos del mismo Docker.
 - La cuenta AWS del plan gratuito no permite Organizations, por lo que el bloqueo por SCP del escenario
   del breach se documenta como parte del escenario y no se reproduce (ADR-0003).
 - Las dos cuentas aprobadoras del break-glass son de la misma persona (ADR-0006): no es segregación de

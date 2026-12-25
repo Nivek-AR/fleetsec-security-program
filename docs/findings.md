@@ -110,8 +110,10 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   para documentación, NO es internet público**) como red sintética de prueba; permite `diag-sim` sin
   tocar las redes bloqueadas por la política, pero no representa un host público real. Además, la
   zona vulnerable está aislada en su propia red: su SSRF ni siquiera alcanza al broker ni a Secure
-  (falla en red/DNS; ver `evidence/isolation-zones.txt`), mientras que Secure rechaza el broker por
-  la política SSRF de la app (`400`) además de estar aislado de la zona vulnerable.
+  (falla en red/DNS; ver `evidence/isolation-zones.txt`), y no tiene ruta por defecto al anfitrión:
+  `host.docker.internal` y los gateways fallan también en sus puertos publicados de fleetsec
+  (`evidence/host-isolation.txt`), mientras que Secure rechaza el broker por la política SSRF de la
+  app (`400`) además de estar aislado de la zona vulnerable.
 - **Doble prueba:** ataque directo → `400`; redirección desde el host permitido hacia `metadata-sim`,
   loopback, IP privadas, link-local, host externo, `file://`, `gopher://` → `400` y nunca se sigue;
   redirección permitida (`diag-sim` → `/status`) → `200`; flujo legítimo → `200 {"status":"ok"}`.
@@ -260,10 +262,15 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   y la usa el `fleetpay-sim` de la **zona vulnerable** (derivada en memoria de ese fuente); el
   `fleetpay-sim` de la **zona segura** recibe del `secrets-broker` una credencial aleatoria
   independiente (generada en el broker, que no contiene ni el fuente vulnerable ni su literal). Las
-  zonas no comparten red; el broker exige mTLS con identidad por consumidor y mapa explícito
-  denegado por defecto, por lo que un contenedor no autorizado de la zona segura no obtiene JWT ni
-  HMAC; tras `docker compose down` no quedan contenedores, volúmenes ni archivos con secretos.
-  Pruebas: `evidence/isolation-zones.txt` y `evidence/v10-zones.txt`.
+  zonas no comparten red y las cargas viven en redes internas sin ruta al anfitrión; solo proxies de
+  borde de mapa fijo publican los puertos mínimos en `127.0.0.1` (`evidence/host-isolation.txt`). El
+  broker exige certificado cliente con cadena válida contra su CA en memoria (enrolamiento por CSR
+  desde IP estática, clave privada del consumidor solo en el consumidor y clave privada de la CA
+  nunca expuesta), identidad por consumidor y mapa explícito denegado por defecto, por lo que un
+  contenedor no autorizado que se presenta como `secure` no obtiene JWT ni HMAC; tras
+  `docker compose down` no quedan contenedores, volúmenes ni archivos con secretos. Pruebas:
+  `evidence/isolation-zones.txt`, `evidence/host-isolation.txt`, `evidence/v10-zones.txt` y
+  `evidence/lab-setup-check.txt`.
 
 ## V-11 — CORS mal configurado (CWE-942) · 4.3 MEDIUM (bonus)
 

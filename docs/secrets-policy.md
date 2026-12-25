@@ -81,23 +81,41 @@ Detalles de esa única excepción:
   (1) el extractor de la clave sobre el código de Secure no encuentra nada y el PoC no puede
   autenticarse con una clave recuperada del repo; (2) el endpoint `/api/v1/fleet/payments` sigue
   funcionando con la key entregada por el broker en memoria.
-- Laboratorio (revisión de aislamiento): dos zonas sin red compartida ni dependencia de arranque:
-  `fleetsec-vulnerable-zone` (Vulnerable + `sims-vulnerable`) y `fleetsec-secure-zone` (Secure +
-  `secrets-broker` + `sims-secure` + DynamoDB Local). Las redes de zona son `internal: true`; cada
-  zona tiene su propia red de borde solo para publicar puertos en `127.0.0.1` (ningún contenedor se
-  conecta a ambas zonas ni comparte red con la otra). El viejo volumen `lab-secrets` ya no existe.
-  `secrets-broker` guarda los secretos solo en memoria y los sirve únicamente por HTTPS/mTLS (8443)
-  a consumidores enrolados: cada proceso consumidor genera en memoria un keypair/certificado cliente
-  efímero y se enrola desde su IP estática de la zona segura; el broker valida esa IP contra
-  `BROKER_IDENTITY_MAP` (no secreto), registra el certificado, y en cada pedido exige certificado
-  registrado, IP coincidente y autorización explícita por nombre de secreto, denegando por defecto
-  (`secure`: JWT+HMAC+FleetPay; `sims-secure`: solo FleetPay). La CA pública se sirve por HTTP 8090
-  (`/ca` y `/health`); los endpoints de secretos/enrolamiento no responden por ese puerto. Nada de
-  esto deja secretos en `compose.yaml`, imágenes o variables visibles con `docker inspect`. El broker
-  no contiene el fuente vulnerable ni su literal; genera la credencial FleetPay segura aleatoria e
-  independiente. `compose.yaml` solo declara URLs y la CA no secretas. `docker compose down` elimina
-  contenedores, redes de zona/borde y secretos en memoria; `lab_setup_check.py` verifica
-  `docker inspect`/`docker diff`, ausencia de volúmenes/redes/archivos y regeneración de claves;
+- Laboratorio (revisión de aislamiento y broker mTLS, ADR-0009): dos zonas sin red compartida ni
+  dependencia de arranque: `fleetsec-vulnerable-zone` (Vulnerable + `sims-vulnerable`) y
+  `fleetsec-secure-zone` (Secure + `secrets-broker` + `sims-secure` + DynamoDB Local). Las redes de
+  zona e ingreso son `internal: true` y las cargas de aplicación no tienen ruta al anfitrión; solo
+  dos proxies de borde de mapa fijo (`vulnerable-edge-proxy` y `secure-edge-proxy`) publican los
+  puertos mínimos en `127.0.0.1` (18001/18081 y 18002/18000), sin exponer `sims-secure` ni el broker
+  y sin publicar 18080/18082. El viejo volumen `lab-secrets` ya no existe. `secrets-broker` guarda
+  los secretos solo en memoria: crea al arrancar una CA efímera en memoria, cada consumidor genera
+  su clave privada localmente y envía solo un CSR (clave pública) a `/enroll` desde su IP estática
+  de la zona segura; el broker valida esa IP contra `BROKER_IDENTITY_MAP` (no secreto), firma el
+  certificado cliente con la CA y lo registra. En cada `/secrets/{name}` exige certificado cliente
+  con cadena válida contra la CA del broker (CustomRootTrust + EKU `clientAuth`), huella registrada,
+  sujeto de identidad emitido por el broker, IP coincidente y autorización explícita por nombre de
+  secreto, denegando por defecto (`secure`: JWT+HMAC+FleetPay; `sims-secure`: solo FleetPay). La
+  clave privada de cada consumidor nunca viaja; la clave privada de la CA nunca se expone: `GET /ca`
+  (HTTP 8090) publica solo el certificado público y `/health`; los endpoints de secretos y
+  enrolamiento no responden por ese puerto. Nada de esto deja secretos en `compose.yaml`, imágenes o
+  variables visibles con `docker inspect`. El broker no contiene el fuente vulnerable ni su literal;
+  genera la credencial FleetPay segura aleatoria e independiente. `compose.yaml` solo declara URLs y
+  la CA no secretas. `docker compose down` elimina contenedores, redes de zona/borde y secretos en
+  memoria; `lab_setup_check.py` verifica `docker inspect`/`docker diff`, ausencia de
+  volúmenes/redes/archivos, privilegios mínimos de contenedores y regeneración de claves;
   `secret_leak_check.py` verifica que ningún secreto quede en evidencias, resultados ni logs.
   Las claves internas del framework de DataProtection también se mantienen en memoria
   (`InMemoryXmlRepository`), sin archivos `DataProtection-Keys` en la capa del contenedor.
+
+### Limitaciones del laboratorio (no son el mecanismo de producción)
+
+- **La CA se crea al arrancar y se confía en ella dentro de la red interna.** La CA del broker es
+  efímera: vive solo en la memoria del proceso `secrets-broker`, se regenera en cada
+  `docker compose up` y los consumidores obtienen su certificado público por HTTP dentro de la red
+  interna `secure-zone`. No hay persistencia, revocación en línea, HSM/KMS ni una PKI de producción.
+- **La identidad de enrolamiento está ligada a IP estática.** El enrolamiento asigna identidad según
+  la IP estática de Docker en `secure-zone` definida en `BROKER_IDENTITY_MAP` (no hay atestación de
+  carga de trabajo); el aislamiento de red y el compose del laboratorio mantienen esa correspondencia.
+- **En AWS la identidad de cada servicio la dan los roles IAM de las tareas ECS y los secretos
+  Secrets Manager.** No se usa la CA efímera ni el mapa de IPs estáticas; cada tarea ECS recibe su
+  rol IAM acotado y los secretos desde Secrets Manager con KMS y rotación (bloques 4-5).
