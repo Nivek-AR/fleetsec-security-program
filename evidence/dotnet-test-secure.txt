@@ -1,9 +1,9 @@
 # command: env DYNAMODB_SERVICE_URL=http://127.0.0.1:18000 dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj -v q --nologo
-# date_utc: 2026-12-24T22:43:57Z
-# commit: a49747f
+# date_utc: 2026-12-25T00:23:35Z
+# commit: 01304f7
 # exit_code: 0
 
 Serie de pruebas para C:\Users\nivek\Documents\PruebaTecnica\tests\FleetSec.Api.Secure.Tests\bin\Debug\net10.0\FleetSec.Api.Secure.Tests.dll (.NETCoreApp,Version=v10.0)
 1 archivos de prueba en total coincidieron con el patrón especificado.
 
-Correctas! - Con error:     0, Superado:   155, Omitido:     0, Total:   155, Duración: 14 s - FleetSec.Api.Secure.Tests.dll (net10.0)
+Correctas! - Con error:     0, Superado:   159, Omitido:     0, Total:   159, Duración: 12 s - FleetSec.Api.Secure.Tests.dll (net10.0)

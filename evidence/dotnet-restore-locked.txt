@@ -1,16 +1,17 @@
 # command: bash -c dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode && dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode && dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode && dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode && dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode
-# date_utc: 2026-12-24T22:43:42Z
-# commit: a49747f
+# date_utc: 2026-12-25T00:23:19Z
+# commit: 01304f7
 # exit_code: 0
 
+bash.exe: warning: could not find /tmp, please create!
   Determinando los proyectos que se van a restaurar...
   Todos los proyectos están actualizados para la restauración.
   Determinando los proyectos que se van a restaurar...
-  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\src\FleetSec.Api.Secure\FleetSec.Api.Secure.csproj (en 567 ms).
+  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\src\FleetSec.Api.Secure\FleetSec.Api.Secure.csproj (en 1,84 s).
   Determinando los proyectos que se van a restaurar...
   Todos los proyectos están actualizados para la restauración.
   Determinando los proyectos que se van a restaurar...
   Todos los proyectos están actualizados para la restauración.
   Determinando los proyectos que se van a restaurar...
-  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\tests\FleetSec.Api.Secure.Tests\FleetSec.Api.Secure.Tests.csproj (en 677 ms).
+  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\tests\FleetSec.Api.Secure.Tests\FleetSec.Api.Secure.Tests.csproj (en 687 ms).
   1 de 2 proyectos están actualizados para la restauración.

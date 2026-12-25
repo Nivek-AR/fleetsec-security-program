@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_ssrf_redirects.py --json-output local/results/regression-ssrf.json
-# date_utc: 2026-12-24T22:40:13Z
-# commit: a49747f
+# date_utc: 2026-12-25T00:18:38Z
+# commit: 01304f7
 # exit_code: 0
 
 Caso                                                          Resultado Detalle
