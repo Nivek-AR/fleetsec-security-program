@@ -6,6 +6,9 @@ and lab secrets live only in process memory.
 - compose has no secret values, no secret environment variables, no file mounts and no named volume.
 - Running containers: no secret values in Config.Env, no mounts, no files with secrets in their
   writable layer; the broker logs only fingerprints.
+- Container privileges: no privileged container, no host network, no Docker socket mount, all
+  capabilities dropped (no NET_ADMIN/NET_RAW), no-new-privileges enforced, non-root user; verified
+  in Docker configuration and inside each container (uid, CapEff empty, NoNewPrivs=1).
 - After the documented shutdown (`docker compose down`): no containers, volumes, networks or
   repository files containing lab secrets remain; a fresh up regenerates new random keys
   (different fingerprints), then down leaves the environment clean again.
@@ -41,16 +44,16 @@ def clean_env() -> dict:
     return env
 
 
-def compose_service_containers() -> list[str]:
-    proc = run(["docker", "ps", "-a", "--format", "{{.Names}}"])
-    return sorted(line.strip() for line in proc.stdout.splitlines() if line.strip().startswith("fleetsec-"))
+def compose_container_ids() -> list[str]:
+    proc = run(["docker", "compose", "ps", "-a", "-q"])
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
 def inspect_containers() -> list[dict]:
-    names = compose_service_containers()
-    if not names:
+    ids = compose_container_ids()
+    if not ids:
         return []
-    proc = run(["docker", "inspect", *names])
+    proc = run(["docker", "inspect", *ids])
     return json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else []
 
 
@@ -61,23 +64,26 @@ def broker_fingerprints() -> tuple[str, str, str] | None:
 
 
 def assert_clean_after_down(record, label: str) -> None:
-    containers = compose_service_containers()
+    containers = compose_container_ids()
     record(
         f"after {label}: no fleetsec containers remain",
         not containers,
         f"containers={containers or 'none'}",
     )
-    volumes = run(["docker", "volume", "ls", "--format", "{{.Name}}"]).stdout.splitlines()
-    secret_volumes = [v for v in volumes if "lab-secrets" in v.lower() or "fleetsec" in v.lower()]
+    volumes = set()
+    for filter_name in ("fleetsec", "lab-secrets"):
+        proc = run(["docker", "volume", "ls", "--filter", f"name={filter_name}", "--format", "{{.Name}}"])
+        volumes.update(line.strip() for line in proc.stdout.splitlines() if line.strip())
+    secret_volumes = sorted(v for v in volumes if "lab-secrets" in v.lower() or "fleetsec" in v.lower())
     record(
         f"after {label}: no lab-secrets or fleetsec volumes remain",
         not secret_volumes,
         f"volumes={secret_volumes or 'none'}",
     )
-    networks = run(["docker", "network", "ls", "--format", "{{.Name}}"]).stdout.splitlines()
-    present = [n for n in ("fleetsec-vulnerable-zone", "fleetsec-secure-zone") if n in networks]
+    proc = run(["docker", "network", "ls", "--filter", "name=fleetsec", "--format", "{{.Name}}"])
+    present = sorted(line.strip() for line in proc.stdout.splitlines() if line.strip().startswith("fleetsec-"))
     record(
-        f"after {label}: both fleetsec zone networks are gone",
+        f"after {label}: all fleetsec lab networks are gone",
         not present,
         f"networks_present={present or 'none'}",
     )
@@ -153,10 +159,62 @@ def main() -> int:
 
     # 2. running containers: inspect Docker configuration and writable layers
     containers = inspect_containers()
-    record("fleetsec lab containers are running", len(containers) >= 6, f"containers={len(containers)}")
+    record("fleetsec lab containers are running", len(containers) == 8, f"containers={len(containers)}")
     env_leaks = []
     mount_leaks = []
     file_leaks = []
+    privilege_issues = {
+        "privileged": [],
+        "host_network": [],
+        "capabilities": [],
+        "no_new_privileges": [],
+        "root_user": [],
+        "docker_socket": [],
+    }
+    runtime_privilege_issues = []
+    for container in containers:
+        name = container.get("Name", "").lstrip("/")
+        host_config = container.get("HostConfig") or {}
+        config = container.get("Config") or {}
+        if host_config.get("Privileged"):
+            privilege_issues["privileged"].append(name)
+        networks = set((container.get("NetworkSettings", {}).get("Networks") or {}).keys())
+        if host_config.get("NetworkMode") == "host" or "host" in networks:
+            privilege_issues["host_network"].append(name)
+        cap_add = host_config.get("CapAdd") or []
+        cap_drop = [str(cap).upper() for cap in (host_config.get("CapDrop") or [])]
+        if cap_add or "ALL" not in cap_drop:
+            privilege_issues["capabilities"].append(f"{name}:add={cap_add},drop={cap_drop}")
+        security_opts = [str(opt).lower() for opt in (host_config.get("SecurityOpt") or [])]
+        if not any("no-new-privileges" in opt for opt in security_opts):
+            privilege_issues["no_new_privileges"].append(name)
+        user = str(config.get("User") or "")
+        if user in ("", "root", "0", "0:0") or user.startswith("0:"):
+            privilege_issues["root_user"].append(f"{name}:{user or 'empty'}")
+        for mount in container.get("Mounts") or []:
+            source = str(mount.get("Source") or "")
+            destination = str(mount.get("Destination") or "")
+            if "docker.sock" in source or "docker.sock" in destination:
+                privilege_issues["docker_socket"].append(f"{name}:{source or destination}")
+        runtime = run([
+            "docker", "exec", name, "sh", "-c",
+            "id -u; grep -E '^(CapEff|NoNewPrivs):' /proc/self/status",
+        ])
+        uid = ""
+        cap_eff = ""
+        no_new_privs = ""
+        for line in runtime.stdout.replace("\r", "").splitlines():
+            line = line.strip()
+            if line.isdigit() and not uid:
+                uid = line
+            elif line.startswith("CapEff:"):
+                cap_eff = line.split(":", 1)[1].strip()
+            elif line.startswith("NoNewPrivs:"):
+                no_new_privs = line.split(":", 1)[1].strip()
+        if runtime.returncode != 0 or uid in ("", "0") or set(cap_eff) != {"0"} or no_new_privs != "1":
+            runtime_privilege_issues.append(
+                f"{name}:uid={uid or '?'},capEff={cap_eff or '?'},noNewPrivs={no_new_privs or '?'}"
+            )
     for container in containers:
         name = container.get("Name", "").lstrip("/")
         for entry in container.get("Config", {}).get("Env") or []:
@@ -183,6 +241,41 @@ def main() -> int:
         "no running container writes secret files in its writable layer",
         not file_leaks,
         f"file_leaks={file_leaks or 'none'}",
+    )
+    record(
+        "no container is privileged",
+        not privilege_issues["privileged"],
+        f"privileged={privilege_issues['privileged'] or 'none'}",
+    )
+    record(
+        "no container uses host network",
+        not privilege_issues["host_network"],
+        f"host_network={privilege_issues['host_network'] or 'none'}",
+    )
+    record(
+        "all containers drop ALL capabilities and add none (no NET_ADMIN/NET_RAW)",
+        not privilege_issues["capabilities"],
+        f"issues={privilege_issues['capabilities'] or 'none'}",
+    )
+    record(
+        "all containers enforce no-new-privileges",
+        not privilege_issues["no_new_privileges"],
+        f"issues={privilege_issues['no_new_privileges'] or 'none'}",
+    )
+    record(
+        "all containers run as a non-root user",
+        not privilege_issues["root_user"],
+        f"issues={privilege_issues['root_user'] or 'none'}",
+    )
+    record(
+        "no container mounts the Docker socket",
+        not privilege_issues["docker_socket"],
+        f"issues={privilege_issues['docker_socket'] or 'none'}",
+    )
+    record(
+        "runtime: every container has uid!=0, empty CapEff and NoNewPrivs=1",
+        not runtime_privilege_issues,
+        f"issues={runtime_privilege_issues or 'none'}",
     )
     broker_logs = run(["docker", "logs", "fleetsec-secrets-broker"])
     broker_text = broker_logs.stdout + broker_logs.stderr

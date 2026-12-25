@@ -3,11 +3,13 @@
 
 Automated checks run from inside the containers:
 - no service/container joins the vulnerable zone and the secure zone; no cross-zone startup deps;
+  workload containers join only internal zone/ingress networks (never a non-internal edge network);
 - from Vulnerable, DNS/TCP/HTTP to the broker and secure services fails by network segmentation;
 - Vulnerable SSRF to broker/secure names and IPs fails at the network layer (502), while its own
   zone metadata-sim is still reachable;
-- an unauthorized temporary container in the secure zone reaches the broker but is denied by
-  authentication (enroll 403, secret fetch 401) and cannot get JWT or HMAC;
+- an unauthorized temporary container in the secure zone is denied enrollment (403) and secret
+  fetch (401); a CSR or self-signed certificate claiming CN=secure gets no secret; the broker
+  validates every client certificate chain against its in-memory CA;
 - Secure obtains its authorized secrets, and sims-secure obtains only the FleetPay credential
   (JWT/HMAC denied);
 - Secure SSRF control rejects broker/secure destinations with 400 url_not_allowed even though
@@ -43,6 +45,9 @@ SECURE_CONTAINERS = {
     "fleetsec-sims-secure",
     "fleetsec-dynamodb-local",
 }
+EDGE_PROXIES = {"fleetsec-vulnerable-edge-proxy", "fleetsec-secure-edge-proxy"}
+VULN_NETWORKS = {"fleetsec-vulnerable-zone", "fleetsec-vulnerable-ingress"}
+SECURE_NETWORKS = {"fleetsec-secure-zone", "fleetsec-secure-ingress"}
 
 
 def run(cmd: list[str], timeout: int = 60):
@@ -50,7 +55,7 @@ def run(cmd: list[str], timeout: int = 60):
 
 
 def inspect_networks() -> dict[str, set[str]]:
-    names = sorted(VULN_CONTAINERS | SECURE_CONTAINERS)
+    names = sorted(VULN_CONTAINERS | SECURE_CONTAINERS | EDGE_PROXIES)
     proc = run(["docker", "inspect", *names])
     data = json.loads(proc.stdout)
     result = {}
@@ -58,6 +63,13 @@ def inspect_networks() -> dict[str, set[str]]:
         name = container["Name"].lstrip("/")
         result[name] = set((container.get("NetworkSettings", {}).get("Networks") or {}).keys())
     return result
+
+
+def inspect_network_internal() -> dict[str, bool]:
+    names = sorted(VULN_NETWORKS | SECURE_NETWORKS | {"fleetsec-vulnerable-edge", "fleetsec-secure-edge"})
+    proc = run(["docker", "network", "inspect", *names])
+    data = json.loads(proc.stdout)
+    return {item["Name"]: bool(item.get("Internal")) for item in data}
 
 
 def login_token(base_url: str) -> str:
@@ -114,6 +126,22 @@ timeout 5 cat <&3 | head -1
     return status, out
 
 
+def ca_endpoint_public_only() -> tuple[bool, bool]:
+    script = r'''
+exec 3<>/dev/tcp/secrets-broker/8090 || { echo "CONNECT_FAILED"; exit 0; }
+printf 'GET /ca HTTP/1.1\r\nHost: secrets-broker\r\nConnection: close\r\n\r\n' >&3
+timeout 5 cat <&3
+'''
+    proc = subprocess.run(
+        ["docker", "exec", "-i", "fleetsec-secure", "bash", "-s"],
+        input=script.encode("utf-8"),
+        capture_output=True,
+        timeout=30,
+    )
+    out = proc.stdout.decode("utf-8", "replace")
+    return ("BEGIN CERTIFICATE" in out, "PRIVATE KEY" in out)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vulnerable-url", default="http://127.0.0.1:18001")
@@ -139,60 +167,87 @@ def main() -> int:
         "fleetsec-secrets-broker": "secure",
         "fleetsec-sims-secure": "secure",
         "fleetsec-dynamodb-local": "secure",
+        "fleetsec-vulnerable-edge-proxy": "vuln-edge",
+        "fleetsec-secure-edge-proxy": "secure-edge",
     }
     record(
-        "vulnerable-zone containers join only the vulnerable zone (plus its own edge network)",
+        "vulnerable workload containers join only internal zone + ingress networks (never an edge network)",
         all(
             VULNERABLE_ZONE in networks[name]
-            and SECURE_ZONE not in networks[name]
-            and all(not n.startswith("fleetsec-secure") for n in networks[name])
+            and networks[name] <= VULN_NETWORKS
+            and "fleetsec-vulnerable-edge" not in networks[name]
             for name in VULN_CONTAINERS
         ),
         f"networks={ {n: sorted(networks[n]) for n in sorted(VULN_CONTAINERS)} }",
     )
     record(
-        "secure-zone containers join only the secure zone (plus its own edge network)",
+        "secure workload containers join only internal secure zone/ingress networks (never an edge network)",
         all(
             SECURE_ZONE in networks[name]
-            and VULNERABLE_ZONE not in networks[name]
-            and all(not n.startswith("fleetsec-vulnerable") for n in networks[name])
+            and networks[name] <= SECURE_NETWORKS
+            and "fleetsec-secure-edge" not in networks[name]
             for name in SECURE_CONTAINERS
         ),
         f"networks={ {n: sorted(networks[n]) for n in sorted(SECURE_CONTAINERS)} }",
     )
+    record(
+        "fixed-map edge proxies join only their zone ingress plus the zone edge network",
+        all(
+            "fleetsec-vulnerable-edge-proxy" in name or "fleetsec-secure-edge-proxy" in name
+            for name in EDGE_PROXIES
+        )
+        and networks["fleetsec-vulnerable-edge-proxy"] <= {"fleetsec-vulnerable-ingress", "fleetsec-vulnerable-edge"}
+        and networks["fleetsec-secure-edge-proxy"] <= {"fleetsec-secure-ingress", "fleetsec-secure-edge"}
+        and not any(n.startswith("fleetsec-secure") for n in networks["fleetsec-vulnerable-edge-proxy"])
+        and not any(n.startswith("fleetsec-vulnerable") for n in networks["fleetsec-secure-edge-proxy"]),
+        f"networks={ {n: sorted(networks[n]) for n in sorted(EDGE_PROXIES)} }",
+    )
+    internal = inspect_network_internal()
+    record(
+        "zone and ingress networks are Docker-internal; only the two fixed-map proxy edge networks are not",
+        all(internal.get(n) for n in sorted(VULN_NETWORKS | SECURE_NETWORKS))
+        and not internal.get("fleetsec-vulnerable-edge")
+        and not internal.get("fleetsec-secure-edge"),
+        "internal=" + str({n: internal.get(n) for n in sorted(internal)}),
+    )
     shared_networks = set()
-    for name in VULN_CONTAINERS:
+    for name in VULN_CONTAINERS | {"fleetsec-vulnerable-edge-proxy"}:
         shared_networks |= networks[name]
     secure_networks = set()
-    for name in SECURE_CONTAINERS:
+    for name in SECURE_CONTAINERS | {"fleetsec-secure-edge-proxy"}:
         secure_networks |= networks[name]
     overlap = shared_networks & secure_networks
     record(
-        "no Docker network is shared between the two zones",
+        "no Docker network is shared between the two zones or their edge proxies",
         not overlap,
         f"shared_networks={sorted(overlap) or 'none'}",
     )
 
     config_json = run(["docker", "compose", "config", "--format", "json"], timeout=60)
     config = json.loads(config_json.stdout) if config_json.returncode == 0 and config_json.stdout else {}
+    service_zones = {
+        "vulnerable": "vuln",
+        "sims-vulnerable": "vuln",
+        "vulnerable-edge-proxy": "vuln-edge",
+        "secure": "secure",
+        "secrets-broker": "secure",
+        "sims-secure": "secure",
+        "dynamodb-local": "secure",
+        "secure-edge-proxy": "secure-edge",
+    }
     cross_deps = []
     for service_name, service in (config.get("services") or {}).items():
-        zone = zone_map.get(f"fleetsec-{service_name}", None)
-        if zone is None:
-            zone = "vuln" if service_name in ("vulnerable", "sims-vulnerable") else "secure"
+        zone = service_zones.get(service_name)
         deps = service.get("depends_on") or []
         if isinstance(deps, dict):
             deps = list(deps.keys())
         for dep in deps:
-            dep_zone = zone_map.get(f"fleetsec-{dep}", None)
-            if dep_zone is None:
-                dep_zone = "vuln" if dep in ("vulnerable", "sims-vulnerable") else "secure"
-            if dep_zone != zone:
+            if service_zones.get(dep) != zone:
                 cross_deps.append(f"{service_name}->{dep}")
     record(
         "no startup dependency exists between zones",
-        not cross_deps and len(zone_map) == 6,
-        f"cross_zone_deps={cross_deps or 'none'}",
+        not cross_deps and len(service_zones) == 8 and set((config.get("services") or {}).keys()) == set(service_zones),
+        f"cross_zone_deps={cross_deps or 'none'} services={len(config.get('services') or {})}",
     )
 
     # ---------------------------------------------------------- 2. From inside Vulnerable
@@ -266,24 +321,38 @@ def main() -> int:
     )
 
     # ------------------------------------------------- 4. Broker authentication denial
-    unauth_jwt = probe_from_untrusted_container("jwt-signing-key")
-    unauth_hmac = probe_from_untrusted_container("account-hmac-key")
+    unauth_jwt = probe_from_untrusted_container("jwt-signing-key", csr_cn="secure")
+    unauth_hmac = probe_from_untrusted_container("account-hmac-key", csr_cn="secure")
     unauth_nocert = probe_from_untrusted_container("jwt-signing-key", do_enroll=False, with_cert=False)
+    spoof_self_signed = probe_from_untrusted_container(
+        "jwt-signing-key", do_enroll=False, csr_cn="secure", self_signed_get=True
+    )
     plain_status, plain_raw = plain_http_secret_denied()
     record(
-        "unauthorized secure-zone container is denied broker enrollment (403) and JWT fetch (401)",
+        "unauthorized container spoofing CN=secure is denied enrollment (403) and gets no JWT",
         unauth_jwt.enroll_status == 403 and unauth_jwt.get_status in (401, 403) and not unauth_jwt.body,
         f"enroll={unauth_jwt.enroll_status} get={unauth_jwt.get_status} body_empty={not unauth_jwt.body}",
     )
     record(
-        "unauthorized secure-zone container cannot obtain the account HMAC key",
+        "unauthorized container spoofing CN=secure gets no account HMAC key",
         unauth_hmac.enroll_status == 403 and unauth_hmac.get_status in (401, 403) and not unauth_hmac.body,
         f"enroll={unauth_hmac.enroll_status} get={unauth_hmac.get_status} body_empty={not unauth_hmac.body}",
+    )
+    record(
+        "self-signed certificate claiming CN=secure is rejected by broker CA chain validation (no secret)",
+        spoof_self_signed.get_status in (None, 401, 403) and not spoof_self_signed.body,
+        f"get={spoof_self_signed.get_status} body_empty={not spoof_self_signed.body}",
     )
     record(
         "secret endpoint without a client certificate is denied (401) and plain HTTP port serves no secret",
         unauth_nocert.get_status == 401 and not unauth_nocert.body and plain_status in (400, 404, 405),
         f"no_cert_get={unauth_nocert.get_status} plain_http={plain_status}",
+    )
+    ca_has_cert, ca_has_private_key = ca_endpoint_public_only()
+    record(
+        "broker CA endpoint exposes only its public certificate, never its private key",
+        ca_has_cert and not ca_has_private_key,
+        f"has_certificate={ca_has_cert} contains_private_key={ca_has_private_key}",
     )
 
     # ---------------------------------------------- 5. Authorized secret scoping

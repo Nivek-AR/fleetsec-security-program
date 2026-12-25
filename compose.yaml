@@ -10,16 +10,24 @@ name: fleetsec-lab
 #   * secure-zone: Secure + its authenticated in-memory secrets-broker + its own sims
 #     (diag-sim, fleetpay-sim with an independent random credential, metadata-sim) + DynamoDB Local
 #
-# The broker serves secrets only over mTLS after a consumer enrolls from its explicitly mapped
-# secure-zone source address; identity map below is non-secret (names/addresses only). No secret
-# value is in compose.yaml, images, files, volumes or variables visible with docker inspect.
+# Application workloads live ONLY on internal networks (zone + ingress), so they have no route to
+# the Docker host, host.docker.internal, the default gateway or any host-published service. The
+# loopback ports the demo and PoCs need are published by two fixed-map edge proxies:
+#   * vulnerable-edge-proxy publishes 18001 (Vulnerable) and 18081 (vulnerable fleetpay-sim)
+#   * secure-edge-proxy publishes 18002 (Secure) and 18000 (DynamoDB Local for host tests)
+# No other service is published. The broker serves secrets only over mTLS after a CSR enrollment
+# from its explicitly mapped secure-zone source address; identity map below is non-secret
+# (names/addresses/secret names only). No secret value is in compose.yaml, images, files, volumes
+# or variables visible with docker inspect.
 #
-# The lab uses 203.0.113.0/24 (RFC 5737 TEST-NET-3) as a SYNTHETIC documentation subnet, split into
-# 203.0.113.0/26 (vulnerable zone), 203.0.113.64/26 (vulnerable edge), 203.0.113.128/26 (secure
-# zone) and 203.0.113.192/26 (secure edge). It is NOT internet-public and represents no public host.
+# The lab uses 203.0.113.0/24 (RFC 5737 TEST-NET-3) as a SYNTHETIC documentation subnet:
+# 203.0.113.0/26 vulnerable-zone, 203.0.113.64/26 vulnerable-ingress (both internal),
+# 203.0.113.128/26 secure-zone, 203.0.113.192/26 secure-ingress (both internal). Edge networks let
+# only the fixed-map proxies publish the required ports. It is NOT internet-public and represents
+# no public host.
 #
 # Host ports are bound to 127.0.0.1 only (never the LAN):
-#   vulnerable 18001, secure 18002, vulnerable-zone sims 18080..18082, dynamodb-local 18000.
+#   vulnerable 18001, secure 18002, vulnerable fleetpay-sim 18081, dynamodb-local 18000.
 
 services:
   secrets-broker:
@@ -32,6 +40,11 @@ services:
         ipv4_address: 203.0.113.130
     environment:
       BROKER_IDENTITY_MAP: "secure@203.0.113.131=jwt-signing-key,account-hmac-key,fleetpay-api-key;sims-secure@203.0.113.132=fleetpay-api-key"
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: "no"
 
   sims-secure:
@@ -49,45 +62,13 @@ services:
     environment:
       FLEETPAY_API_KEY_URL: https://secrets-broker:8443/secrets/fleetpay-api-key
       SECRETS_BROKER_CA_URL: http://secrets-broker:8090/ca
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       secrets-broker:
-        condition: service_started
-
-  sims-vulnerable:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.sims-vulnerable
-    container_name: fleetsec-sims-vulnerable
-    networks:
-      vulnerable-zone:
-        ipv4_address: 203.0.113.11
-        aliases:
-          - diag-sim
-          - fleetpay-sim
-          - metadata-sim
-      vulnerable-edge: {}
-    environment:
-      FLEETPAY_API_KEY_DERIVE_FROM_SOURCE: /src/FleetPay.cs
-    ports:
-      - "127.0.0.1:18080:8080"
-      - "127.0.0.1:18081:8081"
-      - "127.0.0.1:18082:8082"
-
-  vulnerable:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.vulnerable
-    container_name: fleetsec-vulnerable
-    networks:
-      vulnerable-zone:
-        ipv4_address: 203.0.113.10
-      vulnerable-edge: {}
-    environment:
-      FLEETPAY_URL: http://fleetpay-sim:8081
-    ports:
-      - "127.0.0.1:18001:8080"
-    depends_on:
-      sims-vulnerable:
         condition: service_started
 
   secure:
@@ -98,7 +79,8 @@ services:
     networks:
       secure-zone:
         ipv4_address: 203.0.113.131
-      secure-edge: {}
+      secure-ingress:
+        ipv4_address: 203.0.113.201
     environment:
       SECRETS_BROKER_CA_URL: http://secrets-broker:8090/ca
       JWT_SIGNING_KEY_URL: https://secrets-broker:8443/secrets/jwt-signing-key
@@ -118,8 +100,11 @@ services:
       AUTH_GLOBAL_WINDOW_SECONDS: "60"
       AUTH_BLOCK_INITIAL_SECONDS: "30"
       AUTH_BLOCK_MAX_SECONDS: "900"
-    ports:
-      - "127.0.0.1:18002:8080"
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       secrets-broker:
         condition: service_started
@@ -133,9 +118,96 @@ services:
     networks:
       secure-zone:
         ipv4_address: 203.0.113.133
+      secure-ingress:
+        ipv4_address: 203.0.113.202
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  secure-edge-proxy:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.edge-proxy
+    container_name: fleetsec-secure-edge-proxy
+    networks:
+      secure-ingress:
+        ipv4_address: 203.0.113.200
       secure-edge: {}
+    environment:
+      EDGE_PROXY_MAP: "18002=203.0.113.201:8080;18000=203.0.113.202:8000"
     ports:
-      - "127.0.0.1:18000:8000"
+      - "127.0.0.1:18002:18002"
+      - "127.0.0.1:18000:18000"
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  sims-vulnerable:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.sims-vulnerable
+    container_name: fleetsec-sims-vulnerable
+    networks:
+      vulnerable-zone:
+        ipv4_address: 203.0.113.11
+        aliases:
+          - diag-sim
+          - fleetpay-sim
+          - metadata-sim
+      vulnerable-ingress:
+        ipv4_address: 203.0.113.71
+    environment:
+      FLEETPAY_API_KEY_DERIVE_FROM_SOURCE: /src/FleetPay.cs
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  vulnerable:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.vulnerable
+    container_name: fleetsec-vulnerable
+    networks:
+      vulnerable-zone:
+        ipv4_address: 203.0.113.10
+      vulnerable-ingress:
+        ipv4_address: 203.0.113.70
+    environment:
+      FLEETPAY_URL: http://fleetpay-sim:8081
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      sims-vulnerable:
+        condition: service_started
+
+  vulnerable-edge-proxy:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.edge-proxy
+    container_name: fleetsec-vulnerable-edge-proxy
+    networks:
+      vulnerable-ingress:
+        ipv4_address: 203.0.113.72
+      vulnerable-edge: {}
+    environment:
+      EDGE_PROXY_MAP: "18001=203.0.113.70:8080;18081=203.0.113.71:8081"
+    ports:
+      - "127.0.0.1:18001:18001"
+      - "127.0.0.1:18081:18081"
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
 networks:
   vulnerable-zone:
@@ -146,13 +218,17 @@ networks:
       config:
         - subnet: 203.0.113.0/26
           gateway: 203.0.113.1
-  vulnerable-edge:
-    name: fleetsec-vulnerable-edge
+  vulnerable-ingress:
+    name: fleetsec-vulnerable-ingress
     driver: bridge
+    internal: true
     ipam:
       config:
         - subnet: 203.0.113.64/26
           gateway: 203.0.113.65
+  vulnerable-edge:
+    name: fleetsec-vulnerable-edge
+    driver: bridge
   secure-zone:
     name: fleetsec-secure-zone
     driver: bridge
@@ -161,10 +237,14 @@ networks:
       config:
         - subnet: 203.0.113.128/26
           gateway: 203.0.113.129
-  secure-edge:
-    name: fleetsec-secure-edge
+  secure-ingress:
+    name: fleetsec-secure-ingress
     driver: bridge
+    internal: true
     ipam:
       config:
         - subnet: 203.0.113.192/26
           gateway: 203.0.113.193
+  secure-edge:
+    name: fleetsec-secure-edge
+    driver: bridge

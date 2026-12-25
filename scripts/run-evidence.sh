@@ -8,8 +8,9 @@
 #      commit, date, command and exit code on each file
 #   5. raw container logs stay in local/logs (never committed: the vulnerable build writes PII)
 #
-# Host ports (loopback only): vulnerable 18001, secure 18002, sims 18080..18082,
-# dynamodb-local 18000.
+# Host ports (loopback only): vulnerable 18001, secure 18002, vulnerable fleetpay-sim 18081,
+# dynamodb-local 18000. Only the two fixed-map edge proxies publish them; workloads are on
+# internal networks with no host route.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -102,6 +103,7 @@ run_step "secure-startup-jwt-key" 0 python poc/tests/secure_startup.py --json-ou
 run_step "regression-rate-limit-v07" 0 python poc/tests/regression_rate_limit.py --json-output "$RESULTS/regression-rate-limit.json"
 run_step "regression-client-ip" 0 python poc/tests/regression_client_ip.py --json-output "$RESULTS/regression-client-ip.json"
 run_step "isolation-zones" 0 python poc/tests/regression_isolation.py --json-output "$RESULTS/isolation.json"
+run_step "host-isolation" 0 python poc/tests/host_isolation.py --json-output "$RESULTS/host-isolation.json"
 run_step "v10-zones" 0 python poc/tests/regression_v10_zones.py --json-output "$RESULTS/v10-zones.json"
 run_step "exposure-check" 0 python poc/tests/exposure_check.py --json-output "$RESULTS/exposure.json"
 run_step "gitleaks-without-config" 1 local/tools/gitleaks.exe dir src --no-banner --redact --verbose --log-level error
@@ -111,7 +113,7 @@ printf 'string api_key = "9f2c7a41d8e64b0fa3c5d1e7b8a2c4d6";\n' > local/tmp/gitl
 run_step "gitleaks-other-secret" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-probe --config .gitleaks.toml --no-banner --redact --verbose --log-level error
 python poc/tests/make_gitleaks_path_probe.py >/dev/null
 run_step "gitleaks-same-value-other-path" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-same-value --config .gitleaks.toml --no-banner --redact --verbose --log-level error
-run_step "dotnet-restore-locked" 0 bash -c "dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode && dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode && dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode && dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode && dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode"
+run_step "dotnet-restore-locked" 0 bash -c "dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode && dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode && dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode && dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode && dotnet restore lab/FleetSec.EdgeProxy/FleetSec.EdgeProxy.csproj --locked-mode && dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode"
 run_step "dotnet-test-secure" 0 env DYNAMODB_SERVICE_URL=http://127.0.0.1:18000 \
   dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj -v q --nologo
 

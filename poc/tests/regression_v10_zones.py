@@ -88,10 +88,10 @@ def main() -> int:
         f"matches={len(vuln_matches)} file=src/FleetSec.Api.Vulnerable/FleetPay.cs fingerprint={fingerprint}",
     )
 
-    # The host port 18081 must be owned by the vulnerable-zone simulation.
-    port_proc = run(["docker", "port", "fleetsec-sims-vulnerable", "8081/tcp"])
+    # The host port 18081 must be published by the vulnerable-zone fixed-map edge proxy.
+    port_proc = run(["docker", "port", "fleetsec-vulnerable-edge-proxy", "18081/tcp"])
     record(
-        "host FleetPay port 18081 is published by the vulnerable-zone simulation",
+        "host FleetPay port 18081 is published by the vulnerable-zone edge proxy",
         port_proc.returncode == 0 and "127.0.0.1:18081" in port_proc.stdout.decode("utf-8", "replace"),
         f"mapping={port_proc.stdout.decode('utf-8', 'replace').strip()}",
     )

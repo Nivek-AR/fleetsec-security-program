@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PORTS = (18001, 18002, 18080, 18081, 18082)
+PORTS = (18000, 18001, 18002, 18081)
 
 
 def primary_lan_ip() -> str | None:

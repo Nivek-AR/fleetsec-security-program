@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -8,9 +7,10 @@ using Microsoft.AspNetCore.Server.Kestrel.Https;
 
 // FleetSec.Secrets — in-memory secret broker for the secure zone of the local lab.
 // Generates the JWT signing key, the separate account-key HMAC key and an independent random
-// FleetPay credential for the secure zone. No value is written to files, Docker volumes or
-// environment variables. Secrets are served only over mTLS to consumers that enrolled from an
-// explicitly mapped source address and whose certificate identity is allowed that secret name.
+// FleetPay credential for the secure zone. No secret value is written to files, Docker volumes
+// or environment variables. Secrets are served only over mTLS to consumers that enrolled with a
+// CSR from an explicitly mapped source address and present a client certificate signed by this
+// broker's CA. The CA private key lives only in this process memory and is never exported.
 
 var mapSpec = Environment.GetEnvironmentVariable("BROKER_IDENTITY_MAP");
 BrokerIdentityPolicy policy;
@@ -42,7 +42,8 @@ var secrets = new Dictionary<string, string>(StringComparer.Ordinal)
     ["fleetpay-api-key"] = fleetPayKey,
 };
 
-var (caCert, serverCert) = CreateCertificates();
+using var authority = BrokerCertificateAuthority.Create();
+var serverCert = authority.CreateServerCertificate();
 var registeredCerts = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
 
 var builder = WebApplication.CreateBuilder(args);
@@ -56,7 +57,7 @@ builder.WebHost.ConfigureKestrel(kestrel =>
         listen.UseHttps(serverCert, https =>
         {
             https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
-            https.ClientCertificateValidation = (_, _, _) => true;
+            https.ClientCertificateValidation = (cert, _, _) => authority.ValidateClientCertificate(cert);
         });
     });
 });
@@ -69,12 +70,12 @@ app.Logger.LogInformation(
     Fingerprint(accountHmacKey),
     Fingerprint(fleetPayKey));
 app.Logger.LogInformation(
-    "broker identity policy loaded: consumers={Consumers} default_deny=true", policy.ConsumerCount);
+    "broker identity policy loaded: consumers={Consumers} default_deny=true client_cert_chain=broker_ca", policy.ConsumerCount);
 
 app.MapGet("/health", () => Results.Text("ok", "text/plain"));
-app.MapGet("/ca", () => Results.Text(caCert.ExportCertificatePem(), "application/x-pem-file"));
+app.MapGet("/ca", () => Results.Text(authority.GetCaPem(), "application/x-pem-file"));
 
-app.MapPost("/enroll", (HttpContext ctx) =>
+app.MapPost("/enroll", async (HttpContext ctx) =>
 {
     if (!IsTlsBrokerPort(ctx))
     {
@@ -87,20 +88,31 @@ app.MapPost("/enroll", (HttpContext ctx) =>
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     }
 
-    var cert = ctx.Connection.ClientCertificate;
-    if (cert is null)
+    using var reader = new StreamReader(ctx.Request.Body, Encoding.UTF8);
+    var csrPem = await reader.ReadToEndAsync();
+    if (!authority.TrySignClientCertificate(csrPem, identity, out var certificatePem, out var error))
     {
-        app.Logger.LogWarning("broker.enroll denied identity={Identity} reason=missing_client_cert status=401", identity);
-        return Results.StatusCode(StatusCodes.Status401Unauthorized);
+        app.Logger.LogWarning(
+            "broker.enroll denied identity={Identity} reason=invalid_csr detail={Detail} status=400",
+            identity,
+            error);
+        return Results.Json(new { error = "invalid_csr" }, statusCode: StatusCodes.Status400BadRequest);
     }
 
-    var thumbprint = CertificateFingerprint(cert);
+    using var signed = X509Certificate2.CreateFromPem(certificatePem);
+    if (!authority.ValidateClientCertificate(signed))
+    {
+        app.Logger.LogWarning("broker.enroll denied identity={Identity} reason=signed_cert_invalid status=500", identity);
+        return Results.StatusCode(StatusCodes.Status500InternalServerError);
+    }
+
+    var thumbprint = CertificateFingerprint(signed);
     registeredCerts[thumbprint] = identity;
     app.Logger.LogInformation(
         "broker.enroll identity={Identity} cert_fingerprint={Fingerprint} status=200",
         identity,
         thumbprint[..16]);
-    return Results.Json(new { identity });
+    return Results.Text(certificatePem, "application/x-pem-file");
 });
 
 app.MapGet("/secrets/{name}", (HttpContext ctx, string name) =>
@@ -117,11 +129,27 @@ app.MapGet("/secrets/{name}", (HttpContext ctx, string name) =>
         return Results.StatusCode(StatusCodes.Status401Unauthorized);
     }
 
+    if (!authority.ValidateClientCertificate(cert))
+    {
+        app.Logger.LogWarning("broker.secret denied secret={Secret} reason=invalid_cert_chain status=401", name);
+        return Results.StatusCode(StatusCodes.Status401Unauthorized);
+    }
+
     var thumbprint = CertificateFingerprint(cert);
     if (!registeredCerts.TryGetValue(thumbprint, out var identity))
     {
         app.Logger.LogWarning("broker.secret denied secret={Secret} reason=unregistered_cert status=401", name);
         return Results.StatusCode(StatusCodes.Status401Unauthorized);
+    }
+
+    var presentedName = cert.GetNameInfo(X509NameType.SimpleName, false);
+    if (!string.Equals(presentedName, BrokerCertificateAuthority.ClientCommonName(identity), StringComparison.Ordinal))
+    {
+        app.Logger.LogWarning(
+            "broker.secret denied identity={Identity} secret={Secret} reason=cert_identity_mismatch status=403",
+            identity,
+            name);
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
     }
 
     if (!policy.TryResolveIdentity(ctx.Connection.RemoteIpAddress, out var currentIdentity) ||
@@ -169,54 +197,160 @@ static string CertificateFingerprint(X509Certificate2 certificate) =>
 static string Fingerprint(string value) =>
     Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)).AsSpan(0, 8));
 
-static (X509Certificate2 Ca, X509Certificate2 Server) CreateCertificates()
+internal sealed class BrokerCertificateAuthority : IDisposable
 {
-    var now = DateTimeOffset.UtcNow;
-    using var caKey = RSA.Create(2048);
-    var caRequest = new CertificateRequest(
-        "CN=FleetSec Lab Broker CA",
-        caKey,
-        HashAlgorithmName.SHA256,
-        RSASignaturePadding.Pkcs1);
-    caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-    caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(
-        X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign | X509KeyUsageFlags.DigitalSignature,
-        true));
-    caRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(caRequest.PublicKey, false));
-    using var caSelfSigned = caRequest.CreateSelfSigned(now.AddMinutes(-5), now.AddDays(2));
-    var caCert = X509CertificateLoader.LoadPkcs12(
-        caSelfSigned.Export(X509ContentType.Pfx),
-        null,
-        X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet,
-        null);
+    private const string ClientAuthOid = "1.3.6.1.5.5.7.3.2";
+    private const string ServerAuthOid = "1.3.6.1.5.5.7.3.1";
+    private readonly RSA _caKey;
+    private readonly X509Certificate2 _caCert;
 
-    using var serverKey = RSA.Create(2048);
-    var serverRequest = new CertificateRequest(
-        "CN=secrets-broker",
-        serverKey,
-        HashAlgorithmName.SHA256,
-        RSASignaturePadding.Pkcs1);
-    serverRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
-    serverRequest.CertificateExtensions.Add(new X509KeyUsageExtension(
-        X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment,
-        true));
-    serverRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
-        new OidCollection { new("1.3.6.1.5.5.7.3.1") },
-        false));
-    var san = new SubjectAlternativeNameBuilder();
-    san.AddDnsName("secrets-broker");
-    san.AddDnsName("localhost");
-    serverRequest.CertificateExtensions.Add(san.Build());
-    using var serverPublic = serverRequest.Create(
-        caCert,
-        now.AddMinutes(-5),
-        now.AddDays(1),
-        RandomNumberGenerator.GetBytes(16));
-    using var withKey = serverPublic.CopyWithPrivateKey(serverKey);
-    var serverCert = X509CertificateLoader.LoadPkcs12(
-        withKey.Export(X509ContentType.Pfx),
-        null,
-        X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet,
-        null);
-    return (caCert, serverCert);
+    private BrokerCertificateAuthority(RSA caKey, X509Certificate2 caCert)
+    {
+        _caKey = caKey;
+        _caCert = caCert;
+    }
+
+    public static BrokerCertificateAuthority Create()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var caKey = RSA.Create(2048);
+        var request = new CertificateRequest(
+            "CN=FleetSec Lab Broker CA",
+            caKey,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign | X509KeyUsageFlags.DigitalSignature,
+            true));
+        request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+        var caCert = request.CreateSelfSigned(now.AddMinutes(-5), now.AddDays(2));
+        return new BrokerCertificateAuthority(caKey, caCert);
+    }
+
+    public string GetCaPem() => _caCert.ExportCertificatePem();
+
+    public X509Certificate2 CreateServerCertificate()
+    {
+        var now = DateTimeOffset.UtcNow;
+        using var serverKey = RSA.Create(2048);
+        var request = new CertificateRequest(
+            "CN=secrets-broker",
+            serverKey,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment,
+            true));
+        request.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension(new OidCollection { new(ServerAuthOid) }, false));
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("secrets-broker");
+        san.AddDnsName("localhost");
+        request.CertificateExtensions.Add(san.Build());
+        using var issued = request.Create(
+            _caCert,
+            now.AddMinutes(-5),
+            now.AddDays(1),
+            RandomNumberGenerator.GetBytes(16));
+        using var withKey = issued.CopyWithPrivateKey(serverKey);
+        return X509CertificateLoader.LoadPkcs12(
+            withKey.Export(X509ContentType.Pfx),
+            null,
+            X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet,
+            null);
+    }
+
+    public bool TrySignClientCertificate(string csrPem, string identity, out string certificatePem, out string error)
+    {
+        certificatePem = string.Empty;
+        error = string.Empty;
+        if (string.IsNullOrWhiteSpace(csrPem))
+        {
+            error = "empty_csr";
+            return false;
+        }
+
+        CertificateRequest csr;
+        try
+        {
+            csr = CertificateRequest.LoadSigningRequestPem(
+                csrPem,
+                HashAlgorithmName.SHA256,
+                CertificateRequestLoadOptions.Default,
+                RSASignaturePadding.Pkcs1);
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
+        {
+            error = "csr_parse_failed";
+            return false;
+        }
+
+        if (csr.PublicKey.GetRSAPublicKey() is null)
+        {
+            error = "unsupported_key";
+            return false;
+        }
+
+        try
+        {
+            var request = new CertificateRequest(
+                new X500DistinguishedName($"CN={ClientCommonName(identity)}"),
+                csr.PublicKey,
+                HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1);
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            request.CertificateExtensions.Add(
+                new X509EnhancedKeyUsageExtension(new OidCollection { new(ClientAuthOid) }, false));
+            request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+            var now = DateTimeOffset.UtcNow;
+            using var issued = request.Create(
+                _caCert,
+                now.AddMinutes(-1),
+                now.AddHours(12),
+                RandomNumberGenerator.GetBytes(16));
+            certificatePem = issued.ExportCertificatePem();
+            return true;
+        }
+        catch (CryptographicException)
+        {
+            error = "csr_sign_failed";
+            return false;
+        }
+    }
+
+    public bool ValidateClientCertificate(X509Certificate2? certificate)
+    {
+        if (certificate is null)
+        {
+            return false;
+        }
+
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.Add(_caCert);
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+        chain.ChainPolicy.ApplicationPolicy.Add(new Oid(ClientAuthOid));
+        return chain.Build(certificate);
+    }
+
+    public static string ClientCommonName(string identity)
+    {
+        var safe = new string(identity.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.').ToArray());
+        if (safe.Length == 0)
+        {
+            safe = "unknown";
+        }
+
+        return $"fleetsec-consumer-{safe}";
+    }
+
+    public void Dispose()
+    {
+        _caCert.Dispose();
+        _caKey.Dispose();
+    }
 }

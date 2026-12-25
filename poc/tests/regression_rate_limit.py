@@ -67,6 +67,16 @@ class Container:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
             raise RuntimeError(f"docker run failed for {name}: {result.stderr.strip()[:300]}")
+        if network == NETWORK:
+            # The edge network only publishes the port; DynamoDB Local lives on the internal
+            # secure-zone network, so attach the test replica there as well.
+            connect = subprocess.run(
+                ["docker", "network", "connect", "fleetsec-secure-zone", name],
+                capture_output=True, text=True, timeout=30,
+            )
+            if connect.returncode != 0:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
+                raise RuntimeError(f"docker network connect failed for {name}: {connect.stderr.strip()[:300]}")
         self._wait_healthy()
 
     def _wait_healthy(self) -> None:

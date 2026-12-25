@@ -110,9 +110,10 @@ public sealed class BrokerIdentityPolicy
 
 /// <summary>
 /// Authenticated broker client used by Secure and the secure-zone simulated service. Each process
-/// generates an ephemeral keypair/certificate in memory, enrolls it with the broker from its
-/// explicitly mapped source address, and then retrieves only the secrets the broker policy allows
-/// for its identity. No key, certificate or secret value is written to disk, env or image layers.
+/// generates an ephemeral private key in memory, sends only its public-key CSR to the broker from
+/// its explicitly mapped source address, receives a CA-signed client certificate, and then
+/// retrieves only the secrets the broker policy allows for its identity. No private key, secret
+/// value or certificate file is written to disk, environment variables or image layers.
 /// </summary>
 public static class BrokerSecretClient
 {
@@ -149,13 +150,6 @@ public static class BrokerSecretClient
             try
             {
                 var session = GetOrCreateSession(caUrl);
-                var enroll = session.Client.PostAsync(session.EnrollUri, new StringContent(string.Empty)).GetAwaiter().GetResult();
-                if (!enroll.IsSuccessStatusCode)
-                {
-                    throw new InvalidOperationException(
-                        $"Broker enrollment denied (HTTP {(int)enroll.StatusCode}); consumer is not authorized.");
-                }
-
                 var response = session.Client.GetAsync(secretUrl).GetAwaiter().GetResult();
                 if (response.StatusCode == System.Net.HttpStatusCode.OK)
                 {
@@ -198,7 +192,51 @@ public static class BrokerSecretClient
         }
 
         var ca = FetchCa(caUrl);
-        var clientCertificate = CreateEphemeralClientCertificate();
+        var baseUri = new Uri(caUrl);
+        // The CA URL is http://secrets-broker:8090/ca; derive the HTTPS broker origin from it.
+        var brokerOrigin = new UriBuilder(new Uri(baseUri, "/enroll")) { Scheme = Uri.UriSchemeHttps, Port = 8443 }.Uri;
+
+        // The consumer generates its keypair locally; only the public-key CSR leaves the process.
+        var clientKey = RSA.Create(2048);
+        var csrRequest = new CertificateRequest(
+            "CN=fleetsec-lab-consumer",
+            clientKey,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        csrRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+        csrRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, false));
+        csrRequest.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.2") }, false));
+        var csrPem = csrRequest.CreateSigningRequestPem();
+
+        using var enrollHandler = new HttpClientHandler
+        {
+            UseProxy = false,
+            AllowAutoRedirect = false,
+        };
+        enrollHandler.ServerCertificateCustomValidationCallback = (_, serverCert, _, _) =>
+            serverCert is not null && VerifyWithCa(serverCert, ca);
+        using var enrollClient = new HttpClient(enrollHandler) { Timeout = TimeSpan.FromSeconds(10) };
+        var enroll = enrollClient.PostAsync(
+            brokerOrigin,
+            new StringContent(csrPem, Encoding.UTF8, "application/x-pem-file")).GetAwaiter().GetResult();
+        if (!enroll.IsSuccessStatusCode)
+        {
+            clientKey.Dispose();
+            throw new InvalidOperationException(
+                $"Broker enrollment denied (HTTP {(int)enroll.StatusCode}); consumer is not authorized.");
+        }
+
+        var signedPem = enroll.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        using var signedPublic = X509Certificate2.CreateFromPem(signedPem);
+        using var withPrivateKey = signedPublic.CopyWithPrivateKey(clientKey);
+        // Export/import the consumer's own ephemeral PFX only in memory; the private key never travels.
+        var clientCertificate = X509CertificateLoader.LoadPkcs12(
+            withPrivateKey.Export(X509ContentType.Pfx),
+            null,
+            X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet,
+            null);
+
         var handler = new HttpClientHandler
         {
             ClientCertificateOptions = ClientCertificateOption.Manual,
@@ -209,10 +247,7 @@ public static class BrokerSecretClient
         handler.ServerCertificateCustomValidationCallback = (_, serverCert, _, _) =>
             serverCert is not null && VerifyWithCa(serverCert, ca);
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-        var enrollUri = new Uri(new Uri(caUrl), "/enroll");
-        // The CA URL is http://secrets-broker:8090/ca; derive the HTTPS broker origin from it.
-        var builder = new UriBuilder(enrollUri) { Scheme = Uri.UriSchemeHttps, Port = 8443 };
-        var session = new BrokerSession(ca, clientCertificate, client, builder.Uri);
+        var session = new BrokerSession(ca, clientKey, clientCertificate, client);
         Sessions[caUrl] = session;
         return session;
     }
@@ -240,27 +275,6 @@ public static class BrokerSecretClient
             "Could not obtain the broker CA certificate" + (last is null ? "." : " before the timeout."));
     }
 
-    private static X509Certificate2 CreateEphemeralClientCertificate()
-    {
-        using var rsa = RSA.Create(2048);
-        var request = new CertificateRequest(
-            "CN=fleetsec-lab-consumer",
-            rsa,
-            HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, false));
-        request.CertificateExtensions.Add(
-            new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.2") }, false));
-        using var selfSigned = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
-        // Export/import ephemeral PFX bytes only in memory so the private key never touches disk.
-        return X509CertificateLoader.LoadPkcs12(
-            selfSigned.Export(X509ContentType.Pfx),
-            null,
-            X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet,
-            null);
-    }
-
     private static bool VerifyWithCa(X509Certificate2 serverCertificate, X509Certificate2 ca)
     {
         using var chain = new X509Chain();
@@ -273,7 +287,7 @@ public static class BrokerSecretClient
 
     private sealed record BrokerSession(
         X509Certificate2 Ca,
+        RSA ClientKey,
         X509Certificate2 ClientCertificate,
-        HttpClient Client,
-        Uri EnrollUri);
+        HttpClient Client);
 }
