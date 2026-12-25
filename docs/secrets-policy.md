@@ -99,3 +99,5 @@ Detalles de esa única excepción:
   contenedores, redes de zona/borde y secretos en memoria; `lab_setup_check.py` verifica
   `docker inspect`/`docker diff`, ausencia de volúmenes/redes/archivos y regeneración de claves;
   `secret_leak_check.py` verifica que ningún secreto quede en evidencias, resultados ni logs.
+  Las claves internas del framework de DataProtection también se mantienen en memoria
+  (`InMemoryXmlRepository`), sin archivos `DataProtection-Keys` en la capa del contenedor.

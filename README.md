@@ -381,6 +381,12 @@ verificó si GitHub inspeccionó o no el valor sintético.
     llamaban público/allowlisted a `203.0.113.0/24` (es TEST-NET-3 de documentación, red sintética
     del lab, no internet público) y el comentario de `metadata-sim`, que tenía un octeto incorrecto
     en la dirección de metadatos de AWS (la dirección correcta es `169.254.169.254`).
+31. **Claves de DataProtection persistidas en el contenedor.** `lab_setup_check.py` falló al detectar
+    archivos en `/home/app/.aspnet/DataProtection-Keys` (el framework inicializa el key manager al
+    usar `AddAuthentication` aunque se registre `EphemeralDataProtectionProvider`). Detectado por
+    `docker diff` en la corrida de evidencia; corregido con `InMemoryXmlRepository` como repositorio
+    de claves en memoria (`KeyManagementOptions.XmlRepository`) y verificado sin archivos en la capa
+    del contenedor.
 
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 
