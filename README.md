@@ -113,7 +113,9 @@ flowchart LR
   (`AUTH_DYNAMO_TIMEOUT_MS` por defecto 3000 ms, `AUTH_DYNAMO_MAX_RETRIES` 1,
   `AUTH_DYNAMO_BREAKER_SECONDS` 30 s) y usan una memoria local acotada con las mismas capas IP,
   IP+cuenta y cuenta; mientras está abierto no se consulta DynamoDB en cada login y un único probe
-  controlado comprueba la recuperación. La memoria barre vencidos, nunca expulsa contadores activos
+  controlado comprueba la recuperación. Un error de permisos o configuración es siempre permanente
+  aunque envuelva una falla de red/E-S/timeout o venga dentro de un `AggregateException`, y el
+  presupuesto de timeout cancela el token entregado al almacén compartido. La memoria barre vencidos, nunca expulsa contadores activos
   ni no vencidos y, si se llena, rechaza claves nuevas con 429 temporal (1–5 s) y un evento
   `auth.rate_limit.memory_saturated` (sin 500 y sin quedar abierto). Los contadores degradados se
   conservan al recuperarse (superposición hasta expirar o resetear). Los errores permanentes de
@@ -181,7 +183,7 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `gitleaks-*` | Detecta la credencial sintética sin config, la ignora con `.gitleaks.toml` solo en valor+archivo exactos (`condition=AND`), detecta otro secreto y detecta el mismo valor copiado a otra ruta |
 | `secret-leak-check` | Verifica que ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparezca en `evidence/`, `local/results/`, `local/logs/` ni en logs de contenedores |
 | `dotnet-restore-locked` | `dotnet restore --locked-mode` en los 6 proyectos (incluye `FleetSec.EdgeProxy`) |
-| `dotnet-test-secure` | Pruebas xunit (170: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, degradación controlada/clasificador/circuito/memoria acotada, global detect-only, DynamoDB Local, logging, hardening) |
+| `dotnet-test-secure` | Pruebas xunit (177: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, degradación controlada/clasificador con errores envueltos y fail-closed/circuito/memoria acotada, cancelación del token por timeout, recuperación concurrente determinista, global detect-only, DynamoDB Local, logging, hardening) |
 | `lab-setup-check` | 24/24: compose sin variables exportadas, sin `.env`, sin secretos en entorno/mounts/archivos, broker en memoria; privilegios mínimos (sin privileged, sin host network ni Docker socket, `CapDrop=ALL`, sin `CapAdd`, `no-new-privileges`, usuario no root, y en runtime `uid != 0`, `CapEff` vacío, `NoNewPrivs=1`); tras `docker compose down` sin contenedores, volúmenes, redes ni archivos con secretos; nuevo `up` regenera claves y deja el stack para el escaneo de secretos |
 
 Para bajar el entorno: `docker compose down`.
@@ -479,6 +481,12 @@ verificó si GitHub inspeccionó o no el valor sintético.
     misma tabla en memoria) con calentamiento previo, y se verifica que sólo el escenario de prueba
     cambió. En AWS la tabla es persistente y un `ResourceNotFoundException` real sigue siendo
     permanente y visible.
+40. **Permisos o configuración clasificados como transitorios por una causa envuelta.** En
+    `RateLimitFailureClassifier`, la búsqueda de red/E-S/timeout en `InnerException` se hacía antes
+    de revisar 401/403 y los códigos de acceso denegado; un error de permisos con una falla de red o
+    timeout adentro abría la degradación. Detectado en revisión del PR #2; corregido dando prioridad
+    a permisos/configuración (también dentro de `AggregateException`) y cubierto con pruebas de
+    regresión de clasificador y de `DegradingRateLimitStore` fail-closed sin memoria local.
 
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 

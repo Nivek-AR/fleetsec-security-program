@@ -201,11 +201,17 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   `auth.rate_limit.degraded` y `auth.rate_limit.recovered` (motivos de baja cardinalidad, sin
   usuarios/contraseñas/tokens/PII); las fallas permanentes se registran como
   `auth.rate_limit.store_error ... action=fail_closed` y quedan visibles como 500 genérico sin
-  ocultarse como caída. El límite global sigue siendo solo detección/alerta.
-  Pruebas: `RateLimitResilienceTests` + `poc/tests/regression_rate_limit.py` (Dynamo normal,
-  detenido/inalcanzable, fuerza bruta IP y distribuida con 429, dos réplicas con límites locales
-  separados, eventos únicos sin PII, retorno a DynamoDB conservando contadores, saturación y error
-  permanente). ADR-0008 documenta el diseño y el riesgo residual.
+  ocultarse como caída. Un error de permisos o configuración es siempre permanente aunque envuelva
+  una falla de red/E-S/timeout o venga dentro de un `AggregateException`; solo los errores de
+  servicio transitorios o de transporte abren la degradación. El presupuesto de timeout cancela el
+  token entregado al almacén compartido y, tras el enfriamiento, un único probe controlado compite
+  correctamente bajo operaciones concurrentes. El límite global sigue siendo solo detección/alerta.
+  Pruebas: `RateLimitResilienceTests` (errores envueltos/AggregateException, fail-closed de
+  permisos/configuración, cancelación del token por timeout, recuperación concurrente determinista)
+  + `poc/tests/regression_rate_limit.py` (Dynamo normal, detenido/inalcanzable, fuerza bruta IP y
+  distribuida con 429, dos réplicas con límites locales separados, eventos únicos sin PII, retorno
+  a DynamoDB conservando contadores, saturación y error permanente). ADR-0008 documenta el diseño y
+  el riesgo residual.
 - **Riesgo residual aceptado:** un tercero que conozca o enumere un nombre de cuenta puede causar
   demoras temporales bloqueando esa cuenta con intentos fallidos desde muchas IPs; el daño está
   acotado por el tope de espera (`AUTH_BLOCK_MAX_SECONDS`), el decaimiento y la expiración, nunca hay

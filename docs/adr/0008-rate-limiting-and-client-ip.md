@@ -124,7 +124,12 @@ réplica con un almacén local acotado y las mismas capas, volviendo a DynamoDB 
 - **Permanente** (`RateLimitFailureKind.Permanent`): configuración o permisos, p. ej.
   `AccessDeniedException`/HTTP 401/403, `ValidationException`/HTTP 400, tabla inexistente no
   recuperable, `ArgumentException`/`InvalidOperationException` de configuración y errores
-  inesperados. Motivos: `access_denied`, `configuration`, `unexpected`.
+  inesperados. Motivos: `access_denied`, `configuration`, `unexpected`. Un error de permisos o
+  configuración es siempre permanente: los 401/403 y los códigos de acceso denegado o de
+  configuración se evalúan antes de buscar fallas de red/E-S/timeout envueltas, y un permanente
+  dentro de un `AggregateException` prevalece sobre cualquier error transitorio agregado. Un
+  error de servicio de AWS sin código/estado de servicio explícito con una falla de red o timeout
+  adentro sí se clasifica como transitorio.
 
 Las fallas **permanentes no se degradan ni se ocultan como una caída**: se registra
 `auth.rate_limit.store_error store=dynamodb kind=permanent reason=<motivo> action=fail_closed` y la
@@ -136,7 +141,8 @@ usa el fallback local ni se abre el circuito.
 
 - Presupuesto por operación: `AUTH_DYNAMO_TIMEOUT_MS` (por defecto **3000 ms**, rango 100–5000 ms),
   aplicado con `CancellationTokenSource` enlazado al token del cliente y también como `Timeout` del
-  cliente AWS. Reintentos del SDK: `AUTH_DYNAMO_MAX_RETRIES` (por defecto **1**, rango 0–3).
+  cliente AWS; al vencer, el token entregado a la operación del almacén compartido queda cancelado.
+  Reintentos del SDK: `AUTH_DYNAMO_MAX_RETRIES` (por defecto **1**, rango 0–3).
 - Circuito por réplica: cerrado → ante una falla transitoria se abre una vez y se registra un solo
   evento de degradación. Mientras está abierto **no se consulta DynamoDB en cada login**; todas las
   capas usan el almacén local. Tras `AUTH_DYNAMO_BREAKER_SECONDS` (por defecto **30 s**, rango
@@ -144,6 +150,9 @@ usa el fallback local ni se abre el circuito.
   peticiones siguen en local). Si el probe tiene éxito el circuito se cierra y se registra un solo
   evento de recuperación; si falla transitoriamente se mantiene abierto y renueva el enfriamiento
   sin duplicar el evento de degradación; si falla permanentemente se registra el error y se propaga.
+  Con operaciones concurrentes sincronizadas, el lock garantiza que solo una llegue al almacén
+  compartido como probe mientras las demás usan la memoria local; al éxito se emite un solo evento
+  de recuperación y las operaciones siguientes vuelven al almacén compartido.
 - `DegradingRateLimitStore` es un decorador sobre `IRateLimitStore`: `RateLimiter` y el endpoint de
   login no conocen DynamoDB ni el circuito, y las implementaciones (`InMemoryRateLimitStore`,
   `DynamoDbRateLimitStore`) siguen separadas detrás de la interfaz.
@@ -200,9 +209,12 @@ contraseñas, tokens, cuentas HMAC, IPs ni datos personales; son sumables para m
 
 ### Pruebas y configuración
 
-- Unitarias: `RateLimitResilienceTests` (clasificación transitoria/permanente, circuito abierto sin
-  llamadas por petición, probe único controlado, timeout, conservación de contadores degradados,
-  saturación sin expulsión de bloqueos, eventos únicos) y `RateLimitTests`.
+- Unitarias: `RateLimitResilienceTests` (clasificación transitoria/permanente con errores
+  envueltos de AWS y `AggregateException`, permisos/configuración siempre permanentes y fail-closed
+  sin memoria local, circuito abierto sin llamadas por petición, probe único controlado, timeout
+  con cancelación del token entregado al almacén compartido, recuperación concurrente determinista
+  con reloj controlado, conservación de contadores degradados, saturación sin expulsión de
+  bloqueos, eventos únicos) y `RateLimitTests`.
 - Integración Docker: `poc/tests/regression_rate_limit.py` (normal con DynamoDB, login legítimo con
   Dynamo detenido o inalcanzable, fuerza bruta por IP y muchas IPs contra una cuenta con 429 durante
   degradación, dos réplicas con límites locales separados, eventos de degradación/recuperación sin
