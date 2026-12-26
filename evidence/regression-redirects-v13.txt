@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_redirects.py --json-output local/results/regression-redirects.json
-# date_utc: 2026-12-26T19:41:04Z
-# commit: 54c1a0c
+# date_utc: 2026-12-26T20:21:37Z
+# commit: 679e67f
 # exit_code: 0
 
 Caso                                                  Resultado Detalle

@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_isolation.py --json-output local/results/isolation.json
-# date_utc: 2026-12-26T19:46:55Z
-# commit: 54c1a0c
+# date_utc: 2026-12-26T20:27:21Z
+# commit: 679e67f
 # exit_code: 0
 
 Caso                                                                                    Resultado Detalle

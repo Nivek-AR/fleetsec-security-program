@@ -10,7 +10,7 @@ ejecutar nada. Cada archivo empieza con:
 # exit_code: código de salida real del comando
 ```
 
-- **Fecha de la corrida:** 2026-12-26 (UTC), `commit 54c1a0c` (corrección V-07: degradación controlada del rate limiter).
+- **Fecha de la corrida:** 2026-12-26 (UTC), `commit 679e67f` (corrección V-07: degradación controlada del rate limiter, clasificación permanente prioritaria y pruebas de resiliencia).
 - **Cómo se regenera:** `bash scripts/run-evidence.sh` (levanta el compose con un comando, corre todo y
   reescribe esta carpeta).
 - **Entorno:** Docker Desktop, contenedores Linux, `.NET 10.0.401`, Python 3.13 (solo stdlib),
@@ -42,7 +42,7 @@ ejecutar nada. Cada archivo empieza con:
 | `gitleaks-with-config.txt` | `gitleaks dir src --config .gitleaks.toml` | 0 | la única excepción (valor exacto) la oculta y no hay más hallazgos |
 | `gitleaks-other-secret.txt` | `gitleaks dir local/tmp/gitleaks-probe --config .gitleaks.toml` | 1 | otro secreto distinto sigue detectándose (la excepción no es global) |
 | `dotnet-restore-locked.txt` | `dotnet restore --locked-mode` en los 6 proyectos | 0 | restore reproducible con `packages.lock.json` (incluye `FleetSec.EdgeProxy`) |
-| `dotnet-test-secure.txt` | `dotnet test tests/FleetSec.Api.Secure.Tests` | 0 | 170 pruebas (JWT, contraseñas, redirecciones, SSRF/rebinding, ForwardedHeaders, HMAC de cuenta, política del broker, clasificador transitorio/permanente, circuito, fallback acotado, conservación de contadores, global detect-only, DynamoDB Local, logging, hardening) |
+| `dotnet-test-secure.txt` | `dotnet test tests/FleetSec.Api.Secure.Tests` | 0 | 177 pruebas (JWT, contraseñas, redirecciones, SSRF/rebinding, ForwardedHeaders, HMAC de cuenta, política del broker, clasificador transitorio/permanente con errores envueltos de AWS y `AggregateException`, fail-closed de permisos/configuración sin memoria local, cancelación del token por presupuesto de timeout, recuperación concurrente determinista, circuito, fallback acotado, conservación de contadores, global detect-only, DynamoDB Local, logging, hardening) |
 | `gitleaks-same-value-other-path.txt` | `gitleaks dir local/tmp/gitleaks-same-value --config .gitleaks.toml` | 1 | el mismo literal sintético copiado a otra ruta se sigue detectando (la única excepción está limitada a valor **y** archivo con `condition="AND"`) |
 | `lab-setup-check.txt` | `python poc/tests/lab_setup_check.py` | 0 | 24/24: compose sin variables exportadas ni `.env` ni volúmenes; `docker inspect`/`docker diff` sin secretos en entorno, mounts ni archivos (incluye claves DataProtection en memoria); privilegios mínimos verificados en inspect y runtime (sin privileged, sin host network ni Docker socket, CapDrop=ALL sin CapAdd, no-new-privileges, uid no root, CapEff vacío); broker en memoria; tras `docker compose down` sin contenedores, volúmenes, redes ni archivos; nuevo `up` regenera claves |
 | `secret-leak-check.txt` | `python poc/tests/secret_leak_check.py` | 0 | 3/3: ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparece en `evidence/`, `local/results`, `local/logs` ni en logs vivos de contenedores |
