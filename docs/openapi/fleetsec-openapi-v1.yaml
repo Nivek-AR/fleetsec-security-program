@@ -64,7 +64,7 @@ paths:
     get:
       tags: [health]
       operationId: getReadiness
-      summary: Sonda de listo (falla solo ante error permanente del almacén)
+      summary: Sonda de listo por operación (sin infraestructura; falla solo ante error permanente o inicio incompleto)
       security: []
       responses:
         '200':
@@ -74,9 +74,8 @@ paths:
               schema:
                 type: object
                 properties:
-                  status: { type: string, example: ready }
+                  status: { type: string, enum: [starting, ready, degraded, not_ready], example: ready }
                   ready: { type: boolean, example: true }
-                  reason: { type: string, nullable: true, example: null }
                   service: { type: string, example: FleetSec.Api.Secure }
                   version: { type: string, example: 1.0.0 }
         '503':
@@ -88,7 +87,6 @@ paths:
                 properties:
                   status: { type: string, example: not_ready }
                   ready: { type: boolean, example: false }
-                  reason: { type: string, example: configuration }
                   service: { type: string, example: FleetSec.Api.Secure }
                   version: { type: string, example: 1.0.0 }
   /api/v1/openapi.yaml:

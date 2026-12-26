@@ -135,9 +135,17 @@ flowchart LR
   `dynamodb-init` espera `service_healthy`, y `secure` espera `service_completed_successfully` antes
   de arrancar; su healthcheck de compose usa `/api/v1/health/ready`. `/api/v1/health/live` (y
   `/api/v1/health`) siempre responde `200` sin consultar DynamoDB; `/api/v1/health/ready` responde
-  `200` en estado `ready` o `degraded` durante una caída transitoria y `503 not_ready` ante errores
-  permanentes, reevaluado en segundo plano sin consulta lenta por petición y sin reiniciar cuando la
-  tabla o los permisos se corrigen.
+  `200` en estado `ready` o `degraded` y `503 not_ready` ante fallo permanente o comprobación inicial
+  incompleta, sin revelar infraestructura. El listo se modela de forma atómica e independiente por
+  operación (`read`/`write`/`delete`) con tickets contra resultados obsoletos: una lectura exitosa no
+  rehabilita escritura ni borrado; cada comprobación llama directamente a su operación DynamoDB con
+  una clave reservada única por réplica/instancia, condiciones de propietario para no tocar elementos
+  ajenos, acumulación acotada a un ítem por instancia, limpieza explícita y TTL de 300 s de respaldo;
+  nunca toca contadores reales. Mientras hay un permanente se recompueban solo las operaciones
+  afectadas, una a la vez, con timeout, intervalo configurable `AUTH_DYNAMO_READINESS_INTERVAL_MS`
+  (2000 ms por defecto, rango validado 500–30000 ms), backoff exponencial acotado a 30 s y jitter
+  50–100 %, y cesan al recuperarse. Solo se registran cambios de estado por operación con motivo
+  normalizado, sin claves de prueba, tabla, PII ni excepciones completas.
 - La red del lab usa `203.0.113.0/24` (**TEST-NET-3 / RFC 5737, reservado para documentación, NO es
   internet público**), dividida en cuatro `/26` internos (zona e ingreso de cada zona); las redes de
   borde de los proxies usan subredes asignadas por Docker. Se mantiene como **red sintética del
@@ -199,7 +207,7 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `gitleaks-*` | Detecta la credencial sintética sin config, la ignora con `.gitleaks.toml` solo en valor+archivo exactos (`condition=AND`), detecta otro secreto y detecta el mismo valor copiado a otra ruta |
 | `secret-leak-check` | Verifica que ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparezca en `evidence/`, `local/results/`, `local/logs/` ni en logs de contenedores |
 | `dotnet-restore-locked` | `dotnet restore --locked-mode` en los 7 proyectos (incluye `FleetSec.EdgeProxy` y `FleetSec.DynamoInit`) |
-| `dotnet-test-secure` | Pruebas xunit (185: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, degradación controlada/clasificador con errores envueltos y fail-closed/circuito/memoria acotada, cancelación del token por timeout, recuperación concurrente determinista, inicializador idempotente, expiración lógica sin TTL, solo operaciones de datos, readiness vivo/listo y recuperación sin reinicio, global detect-only, DynamoDB Local, logging, hardening) |
+| `dotnet-test-secure` | Pruebas xunit (198: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, degradación controlada/clasificador con errores envueltos y fail-closed/circuito/memoria acotada, cancelación del token por timeout, recuperación concurrente determinista, inicializador idempotente, expiración lógica sin TTL, solo operaciones de datos, readiness atómico por operación con cliente simulado e integración DynamoDB Local, claves reservadas y backoff configurable, global detect-only, logging, hardening) |
 | `lab-setup-check` | 24/24: compose sin variables exportadas, sin `.env`, sin secretos en entorno/mounts/archivos, broker en memoria; 8 contenedores activos más el inicializador one-shot completado; privilegios mínimos (sin privileged, sin host network ni Docker socket, `CapDrop=ALL`, sin `CapAdd`, `no-new-privileges`, usuario no root, y en runtime `uid != 0`, `CapEff` vacío, `NoNewPrivs=1`); tras `docker compose down` sin contenedores, volúmenes, redes ni archivos con secretos; nuevo `up` regenera claves y deja el stack para el escaneo de secretos |
 
 Para bajar el entorno: `docker compose down`.
@@ -530,6 +538,16 @@ verificó si GitHub inspeccionó o no el valor sintético.
     ventana del escenario a 6 s y la espera de expiración a 6.3 s sin reintentos, sin ocultar
     eventos y sin tocar el presupuesto de timeout de producción; el detalle ahora reporta cada
     estado observado.
+
+44. **Estado de listo único que oscilaba entre permanente y listo.** El primer modelo de readiness
+    tenía un solo valor global: `MarkReady()`/`CompleteProbe()` lo limpiaban ante el éxito de
+    cualquier operación y el monitor solo comprobaba lectura. Con `GetItem` permitido pero `PutItem`
+    o `DeleteItem` denegados por IAM, cada login marcaba `not_ready` y la siguiente lectura exitosa
+    volvía a `ready` aunque todos los logins fallaran con 500; `HitAsync` además mezclaba lectura y
+    escritura sin saber cuál falló. Corregido en revisión del PR #2 con estado atómico independiente
+    por `read`/`write`/`delete`, tickets contra resultados obsoletos, sondas directas a cada
+    operación con clave reservada única/acotada y condiciones de propietario, recuperación selectiva
+    con backoff/jitter y evento de transición por operación sin PII ni infraestructura.
 
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 

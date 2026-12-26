@@ -212,19 +212,31 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   crea la tabla y el TTL con el inicializador idempotente `FleetSec.DynamoInit` antes de iniciar
   Secure, y la expiración lógica no depende del barrido asíncrono del TTL. **Salud vivo/listo:** el
   proceso expone `/api/v1/health/live` (siempre 200, sin DynamoDB) y `/api/v1/health/ready` (200
-  ready/degraded en falla transitoria; 503 not_ready en error permanente); un monitor en segundo
-  plano reevalúa con una lectura `Peek` usando el mismo presupuesto y permisos, sin consulta por
-  petición, y vuelve a listo al corregirse sin reinicio. Compose espera el healthcheck real de
-  DynamoDB Local (`ListTables`) y la finalización exitosa del inicializador antes de Secure; el
-  ALB de AWS queda documentado como pendiente del bloque 5. El límite global sigue siendo solo
-  detección/alerta.
-  Pruebas: `RateLimitResilienceTests` (errores envueltos/AggregateException, fail-closed de
-  permisos/configuración, cancelación del token por timeout, recuperación concurrente determinista,
-  readiness vivo/listo y recuperación sin reinicio), `DynamoInitTests`,
+  ready/degraded en falla transitoria; 503 not_ready en error permanente o comprobación inicial
+  incompleta), sin revelar infraestructura. El listo es un estado atómico independiente por
+  operación DynamoDB (`read`/`write`/`delete`) con tickets que impiden que un resultado obsoleto pise
+  uno nuevo: el éxito de una operación nunca recupera otra, un permanente persiste hasta que esa
+  misma operación demuestre éxito y un transitorio no se vuelve permanente. Las comprobaciones
+  llaman directamente a `GetItem`, `PutItem` y `DeleteItem` (una condición no cumplida prueba el
+  permiso) con una clave reservada única por réplica/instancia, condiciones de propietario para no
+  sobrescribir ni borrar elementos ajenos, acumulación acotada, limpieza explícita y TTL de respaldo;
+  nunca tocan contadores reales. Mientras hay un fallo permanente se recompueban solo las
+  operaciones afectadas, una a la vez por operación y réplica, con timeout, intervalo configurable
+  `AUTH_DYNAMO_READINESS_INTERVAL_MS` (2000 ms por defecto, rango 500–30000 ms), backoff exponencial
+  acotado a 30 s y jitter 50–100 %; al recuperarse cesan las comprobaciones extra. Solo se registran
+  cambios de estado por operación con motivo normalizado, sin claves de prueba, tabla, PII ni
+  excepciones completas. Compose espera el healthcheck real de DynamoDB Local (`ListTables`) y la
+  finalización exitosa del inicializador antes de Secure; el ALB de AWS queda documentado como
+  pendiente del bloque 5. El límite global sigue siendo solo detección/alerta.
+  Pruebas: `RateLimitResilienceTests` (clasificación y degradación), `RateLimitOperationReadinessTests`
+  (cliente simulado que deniega GetItem/PutItem/DeleteItem por separado, estado por operación,
+  recuperación selectiva, claves reservadas/acotadas, condiciones, concurrencia/obsolescencia y
+  backoff; integración real contra DynamoDB Local), `DynamoInitTests`,
   `DynamoDbRateLimitStoreTests` (expiración lógica con TTL vencido aún presente),
   `poc/tests/regression_rate_limit.py` y `poc/tests/regression_startup_readiness.py` (arranque en
   frío, inicializador idempotente, arranque con Dynamo caído, tabla inexistente no lista y regreso
-  a lista sin reinicio). ADR-0008 documenta el diseño, comparación enterprise y el riesgo residual.
+  a lista sin reinicio). ADR-0008 documenta el diseño, comparación enterprise, números elegidos y
+  el riesgo residual.
 - **Riesgo residual aceptado:** un tercero que conozca o enumere un nombre de cuenta puede causar
   demoras temporales bloqueando esa cuenta con intentos fallidos desde muchas IPs; el daño está
   acotado por el tope de espera (`AUTH_BLOCK_MAX_SECONDS`), el decaimiento y la expiración, nunca hay
