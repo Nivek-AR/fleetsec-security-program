@@ -70,12 +70,53 @@ public static class RateLimitFailureClassifier
     public static RateLimitStoreFailure Classify(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
-        var root = Unwrap(exception);
+        if (exception is AggregateException aggregate)
+        {
+            return ClassifyAggregate(aggregate);
+        }
 
+        return ClassifySingle(exception);
+    }
+
+    private static RateLimitStoreFailure ClassifyAggregate(AggregateException aggregate)
+    {
+        var failures = aggregate.Flatten().InnerExceptions.Select(Classify).ToList();
+        if (failures.Count == 0)
+        {
+            return new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.Unexpected);
+        }
+
+        RateLimitStoreFailure? firstPermanent = null;
+        foreach (var failure in failures)
+        {
+            if (failure.Kind != RateLimitFailureKind.Permanent)
+            {
+                continue;
+            }
+
+            if (failure.Reason == RateLimitFailureReason.AccessDenied)
+            {
+                return failure;
+            }
+
+            firstPermanent ??= failure;
+        }
+
+        return firstPermanent ?? failures[0];
+    }
+
+    private static RateLimitStoreFailure ClassifySingle(Exception root)
+    {
         if (root is AmazonServiceException service)
         {
             var code = service.ErrorCode ?? string.Empty;
             var status = (int)service.StatusCode;
+
+            if (status is 401 or 403 || ContainsAny(code, AccessDeniedMarkers))
+            {
+                return new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.AccessDenied);
+            }
+
             if (IsThrottle(code, status))
             {
                 return new RateLimitStoreFailure(RateLimitFailureKind.Transient, RateLimitFailureReason.Throttled);
@@ -86,15 +127,17 @@ public static class RateLimitFailureClassifier
                 return new RateLimitStoreFailure(RateLimitFailureKind.Transient, RateLimitFailureReason.Unavailable);
             }
 
+            // A non-transient service response is a configuration/permission failure and must
+            // stay permanent no matter which transport failure may sit in the inner chain.
+            if (status != 0 || code.Length > 0)
+            {
+                return new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.Configuration);
+            }
+
             var networkCause = FindNetworkCause(service);
             if (networkCause is not null)
             {
                 return ClassifyNetwork(networkCause);
-            }
-
-            if (status is 401 or 403 || ContainsAny(code, AccessDeniedMarkers))
-            {
-                return new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.AccessDenied);
             }
 
             return new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.Configuration);
@@ -117,16 +160,6 @@ public static class RateLimitFailureClassifier
         return root is ArgumentException or InvalidOperationException
             ? new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.Configuration)
             : new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.Unexpected);
-    }
-
-    private static Exception Unwrap(Exception exception)
-    {
-        while (exception is AggregateException { InnerExceptions.Count: > 0 } aggregate)
-        {
-            exception = aggregate.InnerExceptions[0];
-        }
-
-        return exception;
     }
 
     private static Exception? FindNetworkCause(Exception exception)

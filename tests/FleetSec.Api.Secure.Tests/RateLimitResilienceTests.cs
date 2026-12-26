@@ -392,6 +392,68 @@ public class RateLimitResilienceTests
     }
 
     [Fact]
+    public async Task Permission_and_configuration_errors_with_wrapped_transport_failures_stay_permanent_and_fail_closed()
+    {
+        var deniedWithNetwork = new AmazonDynamoDBException("denied", new IOException("disk failure"))
+        {
+            ErrorCode = "AccessDeniedException",
+            StatusCode = HttpStatusCode.Forbidden,
+        };
+        var deniedWithTimeout = new AmazonDynamoDBException("denied", new TimeoutException("timed out"))
+        {
+            ErrorCode = "AccessDeniedException",
+            StatusCode = HttpStatusCode.Forbidden,
+        };
+        var unauthorizedWithNetwork = new AmazonDynamoDBException("unauthorized", new HttpRequestException("network down"))
+        {
+            ErrorCode = "UnrecognizedClientException",
+            StatusCode = HttpStatusCode.Unauthorized,
+        };
+        var validationWithNetwork = new AmazonDynamoDBException("invalid", new IOException("disk failure"))
+        {
+            ErrorCode = "ValidationException",
+            StatusCode = HttpStatusCode.BadRequest,
+        };
+
+        Assert.Equal(
+            new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.AccessDenied),
+            RateLimitFailureClassifier.Classify(deniedWithNetwork));
+        Assert.Equal(
+            new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.AccessDenied),
+            RateLimitFailureClassifier.Classify(deniedWithTimeout));
+        Assert.Equal(
+            new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.AccessDenied),
+            RateLimitFailureClassifier.Classify(unauthorizedWithNetwork));
+        Assert.Equal(
+            new RateLimitStoreFailure(RateLimitFailureKind.Permanent, RateLimitFailureReason.Configuration),
+            RateLimitFailureClassifier.Classify(validationWithNetwork));
+
+        var time = new ManualTimeProvider();
+        var logger = new RecordingLogger();
+        var primary = new FakeStore
+        {
+            HitHandler = (_, _, _) => throw new AmazonDynamoDBException("denied", new IOException("disk failure"))
+            {
+                ErrorCode = "AccessDeniedException",
+                StatusCode = HttpStatusCode.Forbidden,
+            },
+        };
+        var fallback = new InMemoryRateLimitStore(100, time, logger);
+        var store = new DegradingRateLimitStore(primary, fallback, Options(), logger, time);
+
+        await Assert.ThrowsAsync<AmazonDynamoDBException>(() => store.HitAsync("acct:k", Rule()));
+
+        Assert.Equal(1, primary.HitCalls);
+        Assert.Equal(0, fallback.Count);
+        Assert.False(store.IsDegraded);
+        Assert.Equal(0, CountEvents(logger.Messages, "auth.rate_limit.degraded"));
+        Assert.Equal(0, CountEvents(logger.Messages, "auth.rate_limit.recovered"));
+        Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.store_error"));
+        Assert.Contains(logger.Messages, message => message.Contains("kind=permanent", StringComparison.Ordinal));
+        Assert.Contains(logger.Messages, message => message.Contains("action=fail_closed", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Primary_timeout_is_transient_and_falls_back_without_throwing()
     {
         var time = new ManualTimeProvider();
