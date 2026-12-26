@@ -172,7 +172,7 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `regression-logging-v08` | Logs reales: Secure solo registra `driver_id`; Vulnerable sigue filtrando PII |
 | `secure-hardening-check` | Chequeo estático + sondas de runtime de la familia de fallas de Secure |
 | `secure-startup-jwt-key` | Secure no arranca sin clave / con clave débil o conocida; arranca y valida JWT con clave válida |
-| `regression-rate-limit-v07` | Capas por IP, IP+cuenta y cuenta (HMAC) con bloqueo progresivo, expiración, sin enumeración; global solo detección/alerta que no bloquea; muchas IPs contra una cuenta; **dos réplicas con DynamoDB Local**; degradación controlada con Dynamo detenido/inalcanzable (login legítimo 200, 429 por IP y por cuenta), dos réplicas con límites locales separados, eventos únicos sin PII, retorno a DynamoDB conservando contadores, error permanente visible 500 y saturación de memoria acotada (41/41) |
+| `regression-rate-limit-v07` | Capas por IP, IP+cuenta y cuenta (HMAC) con bloqueo progresivo, expiración, sin enumeración; global solo detección/alerta que no bloquea; muchas IPs contra una cuenta; **dos réplicas con DynamoDB Local**; degradación controlada con Dynamo detenido/inalcanzable (login legítimo 200, 429 por IP y por cuenta), dos réplicas con límites locales separados, eventos únicos sin PII, retorno a DynamoDB conservando contadores, error permanente visible 500 y saturación de memoria acotada (42/42) |
 | `regression-client-ip` | XFF falsificado/rotado desde conexión no confiable no cambia la IP; con proxy confiable el prefijo falsificado no prevalece sobre la IP agregada; sin proxy confiable se usa la IP de la conexión |
 | `isolation-zones` | 30/30: dos zonas en redes `internal` separadas (cargas solo zona+ingreso, proxies solo ingreso+borde), sin red compartida ni dependencias cruzadas; Vulnerable no resuelve ni conecta a broker/Secure; SSRF de Vulnerable falla por red (502) y sigue llegando a su metadata-sim; contenedor no autorizado que se presenta como `CN=secure` (CSR o autofirmado) no obtiene secretos; cadena cliente validada contra la CA y `/ca` solo expone el certificado público; Secure obtiene sus 3 secretos y sims-secure solo FleetPay; SSRF de Secure rechaza broker/secure con 400 |
 | `host-isolation` | 11/11: Vulnerable y sims-vulnerable sin ruta por defecto; no alcanzan `host.docker.internal` ni los gateways en puertos de fleetsec; el SSRF de Vulnerable a esos destinos falla (502) sin consultar puertos de otros proyectos; demo y PoC siguen respondiendo en `127.0.0.1`; solo los dos proxies publican exactamente 18001/18081 y 18002/18000 |
@@ -468,9 +468,17 @@ verificó si GitHub inspeccionó o no el valor sintético.
     recuperación se detuvo `fleetsec-dynamodb-local` y luego se creó el contenedor de la réplica;
     Docker reasignó su IP estática `203.0.113.133` al contenedor nuevo y `docker start` falló con
     `Address already in use`, dejando el escenario sin recuperación. Detectado por el fallo
-    `DynamoDB Local restarts for the recovery test`; corregido creando la réplica antes de detener
-    DynamoDB y restaurando el servicio en `finally`. Verificado: la recuperación, el evento único y
-    el retorno al estado compartido pasan.
+    `DynamoDB Local restarts for the recovery test`; se movió la creación de la réplica antes de la
+    caída y se restaura el servicio en `finally`.
+39. **Tabla in-memory perdida tras reiniciar el contenedor de DynamoDB Local.** Al corregir el orden,
+    detener y arrancar el contenedor reiniciaba DynamoDB Local en memoria sin la tabla ya
+    inicializada; la réplica conservaba `_tableInitialized=true` y el `ResourceNotFoundException`
+    se clasificó (correctamente) como permanente, devolviendo `500` en el intento de recuperación en
+    lugar de usar el contador local. Detectado por `degraded local counter survives recovery...
+    HTTP 500`; el escenario de prueba pasó a `docker pause`/`unpause` (proceso congelado, misma IP y
+    misma tabla en memoria) con calentamiento previo, y se verifica que sólo el escenario de prueba
+    cambió. En AWS la tabla es persistente y un `ResourceNotFoundException` real sigue siendo
+    permanente y visible.
 
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 
