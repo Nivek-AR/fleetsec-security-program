@@ -9,8 +9,11 @@ namespace FleetSec.Api.Secure.RateLimiting;
 /// <summary>
 /// DynamoDB rate-limit store (one item per key, partition key <c>pk</c>) used by Secure in AWS so
 /// every task replica shares the counters. Each item carries a <c>ttl</c> attribute (epoch seconds)
-/// for DynamoDB TTL expiry, and the state itself expires by window/block anyway. Writes are
-/// conditional on the previous values, so concurrent replicas cannot lose increments.
+/// for asynchronous storage cleanup, and the state itself expires logically by window/block and
+/// strikes regardless of whether the TTL sweeper has deleted the item. Writes are conditional on
+/// the previous values, so concurrent replicas cannot lose increments. The table and its TTL are
+/// provisioned externally (idempotent lab initializer or Terraform); this store only performs data
+/// operations: GetItem, PutItem and DeleteItem on the configured table.
 /// </summary>
 public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
 {
@@ -20,8 +23,6 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
     private readonly string _tableName;
     private readonly TimeProvider _time;
     private readonly bool _ownsClient;
-    private readonly SemaphoreSlim _tableGate = new(1, 1);
-    private bool _tableInitialized;
 
     public DynamoDbRateLimitStore(IAmazonDynamoDB client, string tableName, TimeProvider? timeProvider = null, bool ownsClient = false)
     {
@@ -80,7 +81,6 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
 
     public async Task<RateLimitDecision> HitAsync(string key, RateLimitRule rule, CancellationToken cancellationToken = default)
     {
-        await EnsureTableAsync(cancellationToken);
         for (var attempt = 0; attempt < MaxWriteAttempts; attempt++)
         {
             var previous = await ReadStateAsync(key, cancellationToken);
@@ -101,7 +101,6 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
 
     public async Task<RateLimitDecision> PeekAsync(string key, RateLimitRule rule, CancellationToken cancellationToken = default)
     {
-        await EnsureTableAsync(cancellationToken);
         var state = await ReadStateAsync(key, cancellationToken);
         var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
         return RateLimitMath.Peek(state, nowMs, rule).Decision;
@@ -109,7 +108,6 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
 
     public async Task ResetAsync(string key, CancellationToken cancellationToken = default)
     {
-        await EnsureTableAsync(cancellationToken);
         await _client.DeleteItemAsync(
             new DeleteItemRequest
             {
@@ -122,7 +120,6 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
     /// <summary>Raw item as stored (used by tests to assert the TTL attribute).</summary>
     public async Task<Dictionary<string, AttributeValue>?> GetRawItemAsync(string key, CancellationToken cancellationToken = default)
     {
-        await EnsureTableAsync(cancellationToken);
         var response = await _client.GetItemAsync(
             new GetItemRequest
             {
@@ -136,7 +133,6 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
 
     public void Dispose()
     {
-        _tableGate.Dispose();
         if (_ownsClient)
         {
             _client.Dispose();
@@ -216,64 +212,6 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
         catch (ConditionalCheckFailedException)
         {
             return false;
-        }
-    }
-
-    private async Task EnsureTableAsync(CancellationToken cancellationToken)
-    {
-        if (_tableInitialized)
-        {
-            return;
-        }
-
-        await _tableGate.WaitAsync(cancellationToken);
-        try
-        {
-            if (_tableInitialized)
-            {
-                return;
-            }
-
-            try
-            {
-                await _client.DescribeTableAsync(_tableName, cancellationToken);
-            }
-            catch (ResourceNotFoundException)
-            {
-                try
-                {
-                    await _client.CreateTableAsync(
-                        new CreateTableRequest
-                        {
-                            TableName = _tableName,
-                            BillingMode = BillingMode.PAY_PER_REQUEST,
-                            AttributeDefinitions = new List<AttributeDefinition> { new("pk", ScalarAttributeType.S) },
-                            KeySchema = new List<KeySchemaElement> { new("pk", KeyType.HASH) },
-                        },
-                        cancellationToken);
-                    await _client.UpdateTimeToLiveAsync(
-                        new UpdateTimeToLiveRequest
-                        {
-                            TableName = _tableName,
-                            TimeToLiveSpecification = new TimeToLiveSpecification
-                            {
-                                AttributeName = "ttl",
-                                Enabled = true,
-                            },
-                        },
-                        cancellationToken);
-                }
-                catch (ResourceInUseException)
-                {
-                    // Another replica created the table first.
-                }
-            }
-
-            _tableInitialized = true;
-        }
-        finally
-        {
-            _tableGate.Release();
         }
     }
 

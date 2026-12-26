@@ -18,6 +18,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\..\src\FleetSec.Api.Secure\FleetSec.Api.Secure.csproj" />
+    <ProjectReference Include="..\..\lab\FleetSec.DynamoInit\FleetSec.DynamoInit.csproj" />
   </ItemGroup>
 
   <ItemGroup>
