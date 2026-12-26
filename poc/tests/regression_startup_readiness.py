@@ -50,19 +50,26 @@ def parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def wait_ready(base_url: str, status: int, timeout: float = 15.0) -> tuple[int, dict]:
+def wait_ready(
+    base_url: str,
+    status: int,
+    body_status: str | None = None,
+    timeout: float = 15.0,
+) -> tuple[int, dict]:
     deadline = time.time() + timeout
     last_status, last_body = 0, {}
     while time.time() < deadline:
         try:
             response = http("GET", base_url + "/api/v1/health/ready", timeout=3)
             last_status, last_body = response.status, response.json() or {}
-            if response.status == status:
+            if response.status == status and (body_status is None or last_body.get("status") == body_status):
                 return last_status, last_body
         except Exception as exc:  # noqa: BLE001
             last_status, last_body = 0, {"error": f"{type(exc).__name__}: {exc}"}
         time.sleep(0.25)
-    raise AssertionError(f"ready status {status} not reached (last={last_status} body={last_body})")
+    raise AssertionError(
+        f"ready status {status} body_status {body_status} not reached (last={last_status} body={last_body})"
+    )
 
 
 def login_status(base_url: str, username: str, password: str) -> tuple[int, dict]:
@@ -196,7 +203,7 @@ def main() -> int:
             )
             containers.append(degraded)
             live = http("GET", degraded.base_url + "/api/v1/health/live")
-            ready_status, ready_body = wait_ready(degraded.base_url, 200, timeout=10)
+            ready_status, ready_body = wait_ready(degraded.base_url, 200, "degraded", timeout=10)
             login, login_body = login_status(degraded.base_url, "supervisor.demo", SEED_PASSWORD)
             logs = degraded.logs()
             ok = (
@@ -238,24 +245,34 @@ def main() -> int:
             containers.append(missing)
             before = inspect(name)
             live = http("GET", missing.base_url + "/api/v1/health/live")
-            not_ready_status, not_ready_body = wait_ready(missing.base_url, 503, timeout=10)
+            not_ready_status, not_ready_body = wait_ready(missing.base_url, 503, "not_ready", timeout=10)
             logs_before = missing.logs()
             ensure_dynamo_table(table)
-            ready_status, ready_body = wait_ready(missing.base_url, 200, timeout=15)
+            ready_status, ready_body = wait_ready(missing.base_url, 200, "ready", timeout=15)
             after = inspect(name)
             login, _ = login_status(missing.base_url, "supervisor.demo", SEED_PASSWORD)
             same_container = (
                 before.get("Id") == after.get("Id")
                 and before.get("State", {}).get("StartedAt") == after.get("State", {}).get("StartedAt")
             )
+            readiness_logged = (
+                "auth.rate_limit.readiness" in logs_before
+                and "operation=read state=permanent reason=configuration" in logs_before
+                and "operation=write state=permanent reason=configuration" in logs_before
+                and "operation=delete state=permanent reason=configuration" in logs_before
+                and "__fleetsec_probe__" not in logs_before
+                and table not in logs_before
+            )
+            ready_payload_has_no_infrastructure = set(not_ready_body.keys()) == {
+                "status", "ready", "service", "version"
+            }
             ok = (
                 live.status == 200
                 and not_ready_status == 503
                 and not_ready_body.get("ready") is False
                 and not_ready_body.get("status") == "not_ready"
-                and not_ready_body.get("reason") == "configuration"
-                and "action=fail_closed" in logs_before
-                and "kind=permanent" in logs_before
+                and ready_payload_has_no_infrastructure
+                and readiness_logged
                 and ready_status == 200
                 and ready_body.get("ready") is True
                 and ready_body.get("status") == "ready"
@@ -263,9 +280,9 @@ def main() -> int:
                 and login == 200
             )
             return ok, (
-                f"live={live.status} not_ready={not_ready_status}:{not_ready_body.get('status')}:"
-                f"{not_ready_body.get('reason')} recovered={ready_status}:{ready_body.get('status')} "
-                f"same_container={same_container} login={login}"
+                f"live={live.status} not_ready={not_ready_status}:{not_ready_body.get('status')} "
+                f"infra_hidden={ready_payload_has_no_infrastructure} readiness_logged={readiness_logged} "
+                f"recovered={ready_status}:{ready_body.get('status')} same_container={same_container} login={login}"
             )
 
         check("missing table is live but not ready, and recovery to ready happens without restart", missing_table_then_recovery)

@@ -186,7 +186,14 @@ if [ -n "${EVIDENCE_RUN_LABEL:-}" ]; then
   rm -rf "$RUN_DIR"
   mkdir -p "$RUN_DIR"
   cp "${EVIDENCE}"/*.txt "$RUN_DIR"/
-  SCENARIO_F="$(grep -m1 'two replicas share the IP+account rate-limit state through DynamoDB Local' "${EVIDENCE}/regression-rate-limit-v07.txt" 2>/dev/null || true)"
+  SCENARIO_F="$(python -c 'import json, sys
+try:
+    items = json.load(open(sys.argv[1], encoding="utf-8"))
+    item = next(x for x in items if x.get("case", "").startswith("two replicas share the IP+account rate-limit state"))
+    print(("PASS" if item.get("ok") else "FAIL") + " " + str(item.get("detail", "")))
+except Exception as exc:
+    print("FAIL scenario F result unavailable: " + type(exc).__name__)
+' "${RESULTS}/regression-rate-limit.json")"
   {
     echo "# run: ${EVIDENCE_RUN_LABEL}"
     echo "# command: EVIDENCE_RUN_LABEL=${EVIDENCE_RUN_LABEL} bash scripts/run-evidence.sh"
