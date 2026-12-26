@@ -185,11 +185,35 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   recupera (`poc/tests/regression_rate_limit.py` + `RateLimitTests`).
 - **Estado compartido:** dos réplicas contra DynamoDB Local comparten tanto IP+cuenta como cuenta
   (probado en `poc/tests/regression_rate_limit.py` y `DynamoDbRateLimitStoreTests`).
+- **Degradación controlada ante falla de DynamoDB (corrección V-07):** antes una caída del almacén
+  compartido subía como `500 internal_error` y bloqueaba todos los logins. Ahora
+  `DegradingRateLimitStore` (decorador de `IRateLimitStore`; el login no conoce DynamoDB) clasifica
+  fallas **transitorias** (red, timeout, throttling tras reintentos, 5xx) y **permanentes**
+  (permisos/configuración). Las transitorias abren un circuito por réplica con timeouts cortos
+  (`AUTH_DYNAMO_TIMEOUT_MS` por defecto 3000 ms, `AUTH_DYNAMO_MAX_RETRIES` 1,
+  `AUTH_DYNAMO_BREAKER_SECONDS` 30 s) y usan `InMemoryRateLimitStore` acotada con las mismas capas
+  IP, IP+cuenta y cuenta; mientras está abierto no se consulta DynamoDB por petición y un único
+  probe controlado comprueba la recuperación. La memoria local barre vencidos, nunca expulsa
+  contadores con bloqueos activos ni no vencidos, y ante capacidad llena rechaza claves nuevas con
+  `429` temporal 1–5 s y evento `auth.rate_limit.memory_saturated` (sin 500 y sin quedar abierto).
+  Los contadores generados en degradación se conservan al recuperarse (superposición sobre DynamoDB
+  hasta expirar o resetear). Eventos estructurados solo al cambiar de estado:
+  `auth.rate_limit.degraded` y `auth.rate_limit.recovered` (motivos de baja cardinalidad, sin
+  usuarios/contraseñas/tokens/PII); las fallas permanentes se registran como
+  `auth.rate_limit.store_error ... action=fail_closed` y quedan visibles como 500 genérico sin
+  ocultarse como caída. El límite global sigue siendo solo detección/alerta.
+  Pruebas: `RateLimitResilienceTests` + `poc/tests/regression_rate_limit.py` (Dynamo normal,
+  detenido/inalcanzable, fuerza bruta IP y distribuida con 429, dos réplicas con límites locales
+  separados, eventos únicos sin PII, retorno a DynamoDB conservando contadores, saturación y error
+  permanente). ADR-0008 documenta el diseño y el riesgo residual.
 - **Riesgo residual aceptado:** un tercero que conozca o enumere un nombre de cuenta puede causar
   demoras temporales bloqueando esa cuenta con intentos fallidos desde muchas IPs; el daño está
   acotado por el tope de espera (`AUTH_BLOCK_MAX_SECONDS`), el decaimiento y la expiración, nunca hay
   bloqueo permanente, y la detección/alerta permite responder. El compromiso se acepta frente a
-  permitir fuerza bruta distribuida ilimitada.
+  permitir fuerza bruta distribuida ilimitada. **Durante una degradación de DynamoDB los límites son
+  por réplica y no existe garantía distribuida** (cada réplica mantiene su propia memoria acotada y
+  el estado degradado no se comparte ni se reconcilia entre réplicas); la ventana está acotada por
+  el circuito y es observable por los eventos de degradación/recuperación.
 - **Configuración AWS y cliente IP:** el detalle de proxies confiables, `ForwardedHeaders` acotado y
   la topología CloudFront → ALB → ECS (incluido el ALB público de respaldo) está en
   `docs/adr/0008-rate-limiting-and-client-ip.md`.

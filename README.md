@@ -5,8 +5,9 @@ Todos los datos, usuarios y credenciales del repositorio son **ficticios**.
 
 Estado de avance: **bloques 1 y 2 ejecutados en local** (base documental + aplicación con V-01..V-13,
 PoC, remediación y rondas de revisión, incluido el cierre de revisión del PR #1: aislamiento del
-anfitrión, cadena del certificado cliente contra la CA del broker y privilegios mínimos de
-contenedores). Bloques 3 a 9 pendientes (ver "Próximos pasos").
+anfitrión, cadena del certificado cliente contra la CA del broker, privilegios mínimos de
+contenedores y corrección de V-07 para degradación controlada ante fallas de DynamoDB). Bloques 3 a 9
+pendientes (ver "Próximos pasos").
 
 ## 1. Qué hay en este repositorio
 
@@ -106,6 +107,21 @@ flowchart LR
   socket de Docker, todos usan `cap_drop: [ALL]` sin `cap_add`, `no-new-privileges:true` y usuario no
   root de la imagen (o `dynamodblocal` en DynamoDB Local). `lab_setup_check.py` lo verifica con
   `docker inspect` y dentro de cada contenedor (`uid != 0`, `CapEff` vacío, `NoNewPrivs=1`).
+- **Rate limit tolerante a fallas de DynamoDB (V-07):** `DegradingRateLimitStore` decora
+  `IRateLimitStore`; el login solo conoce la interfaz. Las fallas transitorias (red, timeout,
+  throttling tras reintentos, 5xx) abren un circuito por réplica con timeouts cortos
+  (`AUTH_DYNAMO_TIMEOUT_MS` por defecto 3000 ms, `AUTH_DYNAMO_MAX_RETRIES` 1,
+  `AUTH_DYNAMO_BREAKER_SECONDS` 30 s) y usan una memoria local acotada con las mismas capas IP,
+  IP+cuenta y cuenta; mientras está abierto no se consulta DynamoDB en cada login y un único probe
+  controlado comprueba la recuperación. La memoria barre vencidos, nunca expulsa contadores activos
+  ni no vencidos y, si se llena, rechaza claves nuevas con 429 temporal (1–5 s) y un evento
+  `auth.rate_limit.memory_saturated` (sin 500 y sin quedar abierto). Los contadores degradados se
+  conservan al recuperarse (superposición hasta expirar o resetear). Los errores permanentes de
+  configuración/permisos se registran como `auth.rate_limit.store_error ... action=fail_closed` y
+  responden 500 genérico visible; no se confunden con una caída. Eventos de degradación/recuperación
+  solo al cambiar de estado, estructurados, de baja cardinalidad y sin PII; el límite global sigue
+  siendo solo detección/alerta. Detalle y riesgo residual (límites por réplica durante la
+  degradación, sin garantía distribuida) en ADR-0008 y `docs/findings.md` V-07.
 - La red del lab usa `203.0.113.0/24` (**TEST-NET-3 / RFC 5737, reservado para documentación, NO es
   internet público**), dividida en cuatro `/26` internos (zona e ingreso de cada zona); las redes de
   borde de los proxies usan subredes asignadas por Docker. Se mantiene como **red sintética del
@@ -156,7 +172,7 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `regression-logging-v08` | Logs reales: Secure solo registra `driver_id`; Vulnerable sigue filtrando PII |
 | `secure-hardening-check` | Chequeo estático + sondas de runtime de la familia de fallas de Secure |
 | `secure-startup-jwt-key` | Secure no arranca sin clave / con clave débil o conocida; arranca y valida JWT con clave válida |
-| `regression-rate-limit-v07` | Capas por IP, IP+cuenta y cuenta (HMAC) con bloqueo progresivo, expiración, sin enumeración; global solo detección/alerta que no bloquea; muchas IPs contra una cuenta; **dos réplicas con DynamoDB Local** |
+| `regression-rate-limit-v07` | Capas por IP, IP+cuenta y cuenta (HMAC) con bloqueo progresivo, expiración, sin enumeración; global solo detección/alerta que no bloquea; muchas IPs contra una cuenta; **dos réplicas con DynamoDB Local**; degradación controlada con Dynamo detenido/inalcanzable (login legítimo 200, 429 por IP y por cuenta), dos réplicas con límites locales separados, eventos únicos sin PII, retorno a DynamoDB conservando contadores, error permanente visible 500 y saturación de memoria acotada (41/41) |
 | `regression-client-ip` | XFF falsificado/rotado desde conexión no confiable no cambia la IP; con proxy confiable el prefijo falsificado no prevalece sobre la IP agregada; sin proxy confiable se usa la IP de la conexión |
 | `isolation-zones` | 30/30: dos zonas en redes `internal` separadas (cargas solo zona+ingreso, proxies solo ingreso+borde), sin red compartida ni dependencias cruzadas; Vulnerable no resuelve ni conecta a broker/Secure; SSRF de Vulnerable falla por red (502) y sigue llegando a su metadata-sim; contenedor no autorizado que se presenta como `CN=secure` (CSR o autofirmado) no obtiene secretos; cadena cliente validada contra la CA y `/ca` solo expone el certificado público; Secure obtiene sus 3 secretos y sims-secure solo FleetPay; SSRF de Secure rechaza broker/secure con 400 |
 | `host-isolation` | 11/11: Vulnerable y sims-vulnerable sin ruta por defecto; no alcanzan `host.docker.internal` ni los gateways en puertos de fleetsec; el SSRF de Vulnerable a esos destinos falla (502) sin consultar puertos de otros proyectos; demo y PoC siguen respondiendo en `127.0.0.1`; solo los dos proxies publican exactamente 18001/18081 y 18002/18000 |
@@ -165,7 +181,7 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `gitleaks-*` | Detecta la credencial sintética sin config, la ignora con `.gitleaks.toml` solo en valor+archivo exactos (`condition=AND`), detecta otro secreto y detecta el mismo valor copiado a otra ruta |
 | `secret-leak-check` | Verifica que ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparezca en `evidence/`, `local/results/`, `local/logs/` ni en logs de contenedores |
 | `dotnet-restore-locked` | `dotnet restore --locked-mode` en los 6 proyectos (incluye `FleetSec.EdgeProxy`) |
-| `dotnet-test-secure` | Pruebas xunit (159: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, global detect-only, DynamoDB Local, logging, hardening) |
+| `dotnet-test-secure` | Pruebas xunit (170: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, degradación controlada/clasificador/circuito/memoria acotada, global detect-only, DynamoDB Local, logging, hardening) |
 | `lab-setup-check` | 24/24: compose sin variables exportadas, sin `.env`, sin secretos en entorno/mounts/archivos, broker en memoria; privilegios mínimos (sin privileged, sin host network ni Docker socket, `CapDrop=ALL`, sin `CapAdd`, `no-new-privileges`, usuario no root, y en runtime `uid != 0`, `CapEff` vacío, `NoNewPrivs=1`); tras `docker compose down` sin contenedores, volúmenes, redes ni archivos con secretos; nuevo `up` regenera claves y deja el stack para el escaneo de secretos |
 
 Para bajar el entorno: `docker compose down`.
@@ -439,6 +455,23 @@ verificó si GitHub inspeccionó o no el valor sintético.
     de los IDs del proyecto y `--filter name=fleetsec`/`name=lab-secrets` para respetar el límite de
     no inspeccionar nada fuera de fleetsec.
 
+**Corrección V-07 (degradación controlada del rate limiter):**
+
+37. **Timeout demasiado corto durante el primer uso de una tabla DynamoDB Local.** Con el presupuesto
+    de 2 s por operación, la primera petición de una tabla nueva (Describe + Create + UpdateTTL +
+    lectura/escritura) podía exceder el presupuesto en un arranque en frío; la réplica degradaba a
+    memoria local aunque DynamoDB estuviera sano, y la prueba de dos réplicas compartidas falló
+    (`replica2=401`, log `reason=timeout`). Detectado al ejecutar la regresión específica; se ajustó
+    el valor por defecto a 3000 ms (rango 100–5000 ms, siempre corto) y se mantienen 500 ms en los
+    escenarios de indisponibilidad de las pruebas. Verificado con la regresión completa.
+38. **IP estática robada al detener DynamoDB Local antes de crear la réplica.** En la prueba de
+    recuperación se detuvo `fleetsec-dynamodb-local` y luego se creó el contenedor de la réplica;
+    Docker reasignó su IP estática `203.0.113.133` al contenedor nuevo y `docker start` falló con
+    `Address already in use`, dejando el escenario sin recuperación. Detectado por el fallo
+    `DynamoDB Local restarts for the recovery test`; corregido creando la réplica antes de detener
+    DynamoDB y restaurando el servicio en `finally`. Verificado: la recuperación, el evento único y
+    el retorno al estado compartido pasan.
+
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 
 La respuesta a incidentes en producción (aislamiento, erradicación, comunicación a la SIC y a los
@@ -457,8 +490,11 @@ funciona o no está permitido y queda registrado en el archivo local del plan.
 
 Desafíos encontrados en la revisión: las capas de rate limit necesitan estado compartido y expirar
 siempre (se resolvió con DynamoDB TTL y escrituras condicionales, con fallback conservador ante
-contención); el límite global debía ser solo detección/métrica/alerta y no un punto caliente (se
-resolvió con un contador local por réplica y log estructurado sin rechazo); el ataque distribuido a
+contención); una caída de DynamoDB no puede tumbar el login ni quedar abierta (se resolvió con
+circuito por réplica, clasificación transitoria/permanente, memoria local acotada que no expulsa
+bloqueos activos y conserva contadores degradados, ADR-0008); el límite global debía ser solo
+detección/métrica/alerta y no un punto caliente (se resolvió con un contador local por réplica y log
+estructurado sin rechazo); el ataque distribuido a
 una cuenta exigió una capa por cuenta con HMAC-SHA256 y clave separada; la IP del cliente requiere
 `UseForwardedHeaders` con proxies explícitos y `ForwardLimit` acotado (ADR-0008); el SSRF exige fijar
 la IP validada para cerrar DNS rebinding y bloquear todos los A/AAAA no públicos; los secretos del lab

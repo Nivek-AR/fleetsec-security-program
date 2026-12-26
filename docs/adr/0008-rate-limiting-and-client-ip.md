@@ -100,6 +100,117 @@ Orden: **CloudFront → ALB → ECS Fargate**. El ALB es el proxy inmediato de l
   `DynamoDbRateLimitStoreTests`, `poc/tests/regression_client_ip.py` y
   `poc/tests/regression_rate_limit.py`.
 
+## Decisión — degradación controlada ante falla del almacén compartido (corrección V-07)
+
+### Contexto del hallazgo
+
+Si DynamoDB no respondía, la excepción de `DynamoDbRateLimitStore` subía hasta el manejador global
+y `POST /api/v1/auth/login` devolvía `500 internal_error`: nadie podía iniciar sesión durante la
+caída. Tampoco se acepta fallar abiertamente (sin límite): la decisión es degradación controlada por
+réplica con un almacén local acotado y las mismas capas, volviendo a DynamoDB al recuperarse.
+
+### Clasificación de fallas (transitoria vs permanente)
+
+`RateLimitFailureClassifier` separa:
+
+- **Transitoria** (`RateLimitFailureKind.Transient`): errores de red/socket/`IOException`,
+  `HttpRequestException`, timeouts (`TimeoutException`, `TaskCanceledException`,
+  `OperationCanceledException` de nuestro presupuesto, no la cancelación del cliente), HTTP 429/5xx
+  del servicio y códigos de DynamoDB de throttling o indisponibilidad **después de los reintentos
+  acotados del SDK** (`ProvisionedThroughputExceededException`, `ThrottlingException`,
+  `RequestLimitExceeded`, `LimitExceededException`, `ServiceUnavailable`, `InternalServerError`,
+  `RequestTimeout`, etc.). Motivos estructurados de baja cardinalidad: `unavailable`, `timeout`,
+  `throttled`.
+- **Permanente** (`RateLimitFailureKind.Permanent`): configuración o permisos, p. ej.
+  `AccessDeniedException`/HTTP 401/403, `ValidationException`/HTTP 400, tabla inexistente no
+  recuperable, `ArgumentException`/`InvalidOperationException` de configuración y errores
+  inesperados. Motivos: `access_denied`, `configuration`, `unexpected`.
+
+Las fallas **permanentes no se degradan ni se ocultan como una caída**: se registra
+`auth.rate_limit.store_error store=dynamodb kind=permanent reason=<motivo> action=fail_closed` y la
+excepción sigue al manejador global, que responde `500 {"error":"internal_error"}` sin detalles
+técnicos. Es un fallo cerrado visible para el operador hasta corregir configuración/permisos; no se
+usa el fallback local ni se abre el circuito.
+
+### Timeouts cortos y circuit breaker
+
+- Presupuesto por operación: `AUTH_DYNAMO_TIMEOUT_MS` (por defecto **3000 ms**, rango 100–5000 ms),
+  aplicado con `CancellationTokenSource` enlazado al token del cliente y también como `Timeout` del
+  cliente AWS. Reintentos del SDK: `AUTH_DYNAMO_MAX_RETRIES` (por defecto **1**, rango 0–3).
+- Circuito por réplica: cerrado → ante una falla transitoria se abre una vez y se registra un solo
+  evento de degradación. Mientras está abierto **no se consulta DynamoDB en cada login**; todas las
+  capas usan el almacén local. Tras `AUTH_DYNAMO_BREAKER_SECONDS` (por defecto **30 s**, rango
+  1–300 s) se permite **un único probe controlado** (un lock impide probes concurrentes; las demás
+  peticiones siguen en local). Si el probe tiene éxito el circuito se cierra y se registra un solo
+  evento de recuperación; si falla transitoriamente se mantiene abierto y renueva el enfriamiento
+  sin duplicar el evento de degradación; si falla permanentemente se registra el error y se propaga.
+- `DegradingRateLimitStore` es un decorador sobre `IRateLimitStore`: `RateLimiter` y el endpoint de
+  login no conocen DynamoDB ni el circuito, y las implementaciones (`InMemoryRateLimitStore`,
+  `DynamoDbRateLimitStore`) siguen separadas detrás de la interfaz.
+
+### Memoria local acotada en degradación
+
+- El fallback es `InMemoryRateLimitStore` con el mismo `AUTH_MEMORY_MAX_ENTRIES` (por defecto 10 000)
+  y las mismas capas y transiciones (`RateLimitMath`), con expiración lógica y barrido de vencidos en
+  cada operación.
+- **Nunca se expulsa un contador con bloqueo activo ni ningún contador no vencido.** Cuando la
+  capacidad se alcanza con entradas no vencidas, las claves nuevas se rechazan temporalmente con
+  `429 too_many_attempts` y `Retry-After` acotado a 1–5 s; no se responde 500 y no se permite pasar
+  sin límite. Las claves ya presentes siguen contando y pueden bloquearse normalmente; al expirar
+  entradas se recupera capacidad. Expulsar contadores no bloqueados permitiría rotar claves para
+  reiniciar el conteo (quedar abierto), por eso no se hace.
+- La saturación se observa una sola vez por episodio con
+  `auth.rate_limit.memory_saturated store=local_memory capacity=<n> action=reject_new_keys`.
+
+### Conservación de contadores degradados al recuperarse
+
+Los contadores creados en la memoria local durante la degradación **no se descartan al volver
+DynamoDB**. Tras cerrar el circuito, si la clave todavía tiene estado local no vencido, la operación
+se aplica también al almacén local y se combina la decisión más estricta (bloqueo y mayor
+`Retry-After`) con la de DynamoDB; `Peek` y `Reset` siguen la misma superposición. El estado local
+permanece hasta que expira lógicamente o un login exitoso lo resetea. Así un bloqueo generado
+durante la caída sigue vigente en esa réplica después de recuperarse y no se pierde antes de tiempo.
+
+### Eventos estructurados (solo transiciones, sin datos personales)
+
+| Evento | Cuándo | Campos |
+|---|---|---|
+| `auth.rate_limit.degraded` (Warning) | solo `Closed → Open` | `store=dynamodb fallback=local_memory reason=<unavailable|timeout|throttled> action=degrade` |
+| `auth.rate_limit.recovered` (Information) | solo `Open → Closed` | `store=dynamodb fallback=local_memory action=recover` |
+| `auth.rate_limit.store_error` (Error) | falla permanente, visible | `store=dynamodb kind=permanent reason=<access_denied|configuration|unexpected> action=fail_closed` |
+| `auth.rate_limit.memory_saturated` (Warning) | solo al entrar en saturación | `store=local_memory capacity=<n> action=reject_new_keys` |
+
+Nunca se emite un evento de degradación/recuperación por petición ni en probes fallidos repetidos.
+Los campos son de baja cardinalidad (estado/motivo/acción/capacidad fija) y no incluyen usuarios,
+contraseñas, tokens, cuentas HMAC, IPs ni datos personales; son sumables para métricas y alarmas.
+
+### Riesgo residual aceptado durante la degradación
+
+- Mientras el circuito está abierto, los límites son **por réplica**: no existe garantía distribuida
+  entre réplicas (cada una mantiene su propia memoria acotada) y el estado degradado no se comparte.
+  Un atacante puede obtener hasta el límite local de cada réplica activa; al recuperarse DynamoDB,
+  los contadores degradados se conservan localmente hasta expirar pero no se reconcilian entre
+  réplicas. La métrica de degradación permite alertar y acotar la ventana.
+- La memoria local se pierde si el proceso se reinicia durante la degradación (estado acotado y
+  temporal; el reinicio de réplica también reinicia su ventana local).
+- Con la memoria llena de entradas no vencidas, las claves nuevas reciben 429 temporal (1–5 s por
+  respuesta); es un rechazo acotado y observable, no un fallo abierto ni un 500.
+- Los errores permanentes de configuración/permisos fallan cerrados con 500 genérico y log de error
+  hasta corregirlos; no se confunden con una caída transitoria.
+
+### Pruebas y configuración
+
+- Unitarias: `RateLimitResilienceTests` (clasificación transitoria/permanente, circuito abierto sin
+  llamadas por petición, probe único controlado, timeout, conservación de contadores degradados,
+  saturación sin expulsión de bloqueos, eventos únicos) y `RateLimitTests`.
+- Integración Docker: `poc/tests/regression_rate_limit.py` (normal con DynamoDB, login legítimo con
+  Dynamo detenido o inalcanzable, fuerza bruta por IP y muchas IPs contra una cuenta con 429 durante
+  degradación, dos réplicas con límites locales separados, eventos de degradación/recuperación sin
+  duplicados ni PII, retorno al estado compartido y conservación de contadores, error permanente
+  visible y saturación de memoria).
+- El límite global sigue siendo solo detección/métrica/alerta (`GlobalAttemptMonitor`); nunca
+  rechaza un login.
+
 ## Referencias
 
 - `src/FleetSec.Api.Secure/ForwardedHeadersConfig.cs`, `AccountKeyHasher.cs`,
