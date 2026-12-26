@@ -1,4 +1,4 @@
-# Evidencia — bloques 1 y 2 (revisión de aislamiento de zonas y broker mTLS)
+# Evidencia — bloques 1 y 2 (revisión de aislamiento, broker mTLS y corrección V-07)
 
 Salidas limpias de la corrida de evidencia, versionadas para que el evaluador pueda revisarlas sin
 ejecutar nada. Cada archivo empieza con:
@@ -10,7 +10,7 @@ ejecutar nada. Cada archivo empieza con:
 # exit_code: código de salida real del comando
 ```
 
-- **Fecha de la corrida:** 2026-12-25 (UTC), `commit 92d71a9` (cierre de revisión del PR #1).
+- **Fecha de la corrida:** 2026-12-26 (UTC), `commit 54c1a0c` (corrección V-07: degradación controlada del rate limiter).
 - **Cómo se regenera:** `bash scripts/run-evidence.sh` (levanta el compose con un comando, corre todo y
   reescribe esta carpeta).
 - **Entorno:** Docker Desktop, contenedores Linux, `.NET 10.0.401`, Python 3.13 (solo stdlib),
@@ -35,14 +35,14 @@ ejecutar nada. Cada archivo empieza con:
 | `regression-logging-v08.txt` | `python poc/tests/regression_logging.py` | 0 | 12/12: Secure solo `driver_id`; Vulnerable sigue filtrando PII (contraste) |
 | `secure-hardening-check.txt` | `python poc/tests/secure_hardening_check.py` | 0 | 21/21: 13 aserciones estáticas + 8 sondas de runtime |
 | `secure-startup-jwt-key.txt` | `python poc/tests/secure_startup.py` | 0 | 9/9: no arranca sin clave JWT / HMAC de cuenta, débil, conocida, ni con ambas iguales; arranca y valida JWT con claves válidas separadas |
-| `regression-rate-limit-v07.txt` | `python poc/tests/regression_rate_limit.py` | 0 | 21/21: capas IP / IP+cuenta / cuenta HMAC, global solo detección/alerta que no bloquea, progresivo, expiración, sin enumeración, muchas IPs contra una cuenta, 2 réplicas + DynamoDB Local |
+| `regression-rate-limit-v07.txt` | `python poc/tests/regression_rate_limit.py` | 0 | 42/42: capas IP / IP+cuenta / cuenta HMAC, global solo detección/alerta que no bloquea, progresivo, expiración, sin enumeración, muchas IPs contra una cuenta, 2 réplicas + DynamoDB Local; degradación controlada con Dynamo inalcanzable o pausado (login legítimo 200, 429 por IP y por cuenta), dos réplicas con límites locales separados, eventos únicos sin PII, recuperación conservando contadores y volviendo al estado compartido, error permanente visible 500 y saturación de memoria acotada 429 |
 | `regression-client-ip.txt` | `python poc/tests/regression_client_ip.py` | 0 | 4/4: XFF falsificado/rotado desde conexión no confiable no cambia la IP; prefijo falsificado no prevalece sobre IP del proxy confiable; sin proxy confiable se usa la conexión |
 | `exposure-check.txt` | `python poc/tests/exposure_check.py` | 0 | 9/9: 18000/18001/18002/18081 solo en loopback; no responden en la IP de la LAN; bindings de Docker solo en 127.0.0.1 |
 | `gitleaks-without-config.txt` | `gitleaks dir src` (sin config) | 1 | detecta la credencial sintética (`generic-api-key`, entropía 4.12) |
 | `gitleaks-with-config.txt` | `gitleaks dir src --config .gitleaks.toml` | 0 | la única excepción (valor exacto) la oculta y no hay más hallazgos |
 | `gitleaks-other-secret.txt` | `gitleaks dir local/tmp/gitleaks-probe --config .gitleaks.toml` | 1 | otro secreto distinto sigue detectándose (la excepción no es global) |
 | `dotnet-restore-locked.txt` | `dotnet restore --locked-mode` en los 6 proyectos | 0 | restore reproducible con `packages.lock.json` (incluye `FleetSec.EdgeProxy`) |
-| `dotnet-test-secure.txt` | `dotnet test tests/FleetSec.Api.Secure.Tests` | 0 | 159 pruebas (JWT, contraseñas, redirecciones, SSRF/rebinding, ForwardedHeaders, HMAC de cuenta, política del broker, global detect-only, DynamoDB Local, logging, hardening) |
+| `dotnet-test-secure.txt` | `dotnet test tests/FleetSec.Api.Secure.Tests` | 0 | 170 pruebas (JWT, contraseñas, redirecciones, SSRF/rebinding, ForwardedHeaders, HMAC de cuenta, política del broker, clasificador transitorio/permanente, circuito, fallback acotado, conservación de contadores, global detect-only, DynamoDB Local, logging, hardening) |
 | `gitleaks-same-value-other-path.txt` | `gitleaks dir local/tmp/gitleaks-same-value --config .gitleaks.toml` | 1 | el mismo literal sintético copiado a otra ruta se sigue detectando (la única excepción está limitada a valor **y** archivo con `condition="AND"`) |
 | `lab-setup-check.txt` | `python poc/tests/lab_setup_check.py` | 0 | 24/24: compose sin variables exportadas ni `.env` ni volúmenes; `docker inspect`/`docker diff` sin secretos en entorno, mounts ni archivos (incluye claves DataProtection en memoria); privilegios mínimos verificados en inspect y runtime (sin privileged, sin host network ni Docker socket, CapDrop=ALL sin CapAdd, no-new-privileges, uid no root, CapEff vacío); broker en memoria; tras `docker compose down` sin contenedores, volúmenes, redes ni archivos; nuevo `up` regenera claves |
 | `secret-leak-check.txt` | `python poc/tests/secret_leak_check.py` | 0 | 3/3: ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparece en `evidence/`, `local/results`, `local/logs` ni en logs vivos de contenedores |

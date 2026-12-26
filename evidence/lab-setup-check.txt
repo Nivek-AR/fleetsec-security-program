@@ -1,6 +1,6 @@
 # command: python poc/tests/lab_setup_check.py --json-output local/results/lab-setup.json
-# date_utc: 2026-12-25T01:40:56Z
-# commit: 92d71a9
+# date_utc: 2026-12-26T19:48:57Z
+# commit: 54c1a0c
 # exit_code: 0
 
 Caso                                                                          Resultado Detalle
@@ -27,7 +27,7 @@ after shutdown: no fleetsec containers remain                                 PA
 after shutdown: no lab-secrets or fleetsec volumes remain                     PASS      volumes=none
 after shutdown: all fleetsec lab networks are gone                            PASS      networks_present=none
 after shutdown: repository has no .env or secret-named files                  PASS      env_files=none secret_files=none
-a fresh up regenerates new random JWT and account HMAC keys in memory         PASS      first_jwt=F1D94D5C40E3F0B8 second_jwt=A2D0568A8894AED5 first_hmac=99AECAEDA326244E second_hmac=5372F4A6E642440E
+a fresh up regenerates new random JWT and account HMAC keys in memory         PASS      first_jwt=6E49DD2CC6BC205D second_jwt=B9C58ACB8381B590 first_hmac=BD13632BBA73D6D8 second_hmac=C0A3F9897ECC155D
 fresh stack is left running for the subsequent secret-in-evidence scan        PASS      stack_running=True
 
 Lab setup check PASS: 24 of 24

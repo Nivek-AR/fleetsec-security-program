@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_rate_limit.py --json-output local/results/regression-rate-limit.json
-# date_utc: 2026-12-25T01:36:10Z
-# commit: 92d71a9
+# date_utc: 2026-12-26T19:41:46Z
+# commit: 54c1a0c
 # exit_code: 0
 
 Caso                                                                  Resultado Detalle
@@ -17,7 +17,7 @@ a different IP would be unaffected (single client here, so the layer is per IP k
 exceeding the global threshold never rejects attempts (detection only)PASS      statuses=[401, 401, 401, 401, 401] then 401
 another legitimate user still logs in after the global threshold is exceededPASS      HTTP 200 role=supervisor
 global threshold emits a detect_only alert/metric log line            PASS      log line present
-blocks grow progressively and never exceed the configured maximum     PASS      first=401 block1=2s block2=2s after_expiry=401 next_block=3s
+blocks grow progressively and never exceed the configured maximum     PASS      first=401 block1=2s block2=2s after_expiry=401 next_block=2s
 two replicas share the IP+account rate-limit state through DynamoDB LocalPASS      replica1=401,401 replica2=429 retry_after=10
 a different account is still served by the second replica             PASS      HTTP 200
 many IPs against the same account hit the per-account layer           PASS      statuses=[401, 401, 401] then 429 retry_after=5
@@ -26,5 +26,26 @@ account HMAC keys never put the plain username in logs                PASS      
 the legitimate user recovers after the temporary account block expiresPASS      HTTP 200
 two replicas share the per-account layer through DynamoDB Local       PASS      replica1=401,401 replica2=429 retry_after=5
 another account is still served by the second replica while one is blockedPASS      HTTP 200
+legitimate login works while DynamoDB is unreachable (controlled local degradation)PASS      HTTP 200 role=supervisor
+many IPs against one account receive 429 during degradation (per-account local layer)PASS      statuses=[401, 401, 429]
+another account still logs in during degradation                      PASS      HTTP 200
+degradation emits one structured event on transition, never recovered PASS      degraded=1 recovered=0 reason=unavailable
+degradation logs contain no usernames, passwords, tokens or PII       PASS      no PII markers in logs
+brute force from one IP receives 429 during degradation (per-IP local layer)PASS      statuses=[401, 401, 429]
+two replicas keep their own local limits during degradation (no shared guarantee)PASS      replicas=[[401, 401, 429], [401, 401, 429]]
+each degraded replica emits one degradation event and no recovery eventPASS      degraded=[1, 1]
+DynamoDB table and replica are warmed before the outage               PASS      HTTP 200
+legitimate login works while DynamoDB is paused/unreachable           PASS      HTTP 200 role=supervisor
+two wrong attempts during the DynamoDB outage use local degradation   PASS      statuses=[401, 401] degraded=1
+DynamoDB Local resumes for the recovery test                          PASS      unpause=0 available=True 
+degraded local counter survives recovery (third attempt still 429)    PASS      HTTP 429 degraded=1
+recovery emits one structured event when DynamoDB returns             PASS      recovered=1
+after recovery shared DynamoDB state is used again across replicas    PASS      replica1=401,401 replica2=429
+no duplicate degradation or recovery events after more requests       PASS      degraded=1 recovered=1
+degradation and recovery logs contain no usernames, passwords, tokens or PIIPASS      no PII markers in recovery logs
+configuration/permission error is visible as 500 internal_error, not a degradationPASS      HTTP 500 body={'error': 'internal_error'}
+permanent store error logs fail_closed and never degraded/recovered   PASS      store_error=1 degraded=0
+saturated local memory rejects new keys with 429 (no 500, not open) and keeps existing key workingPASS      first=429 second=429 existing=200 new_ip=429
+memory saturation is observable once per episode without PII          PASS      saturated_events=1
 
-V-07 rate-limit regression PASS: 21 of 21
+V-07 rate-limit regression PASS: 42 of 42

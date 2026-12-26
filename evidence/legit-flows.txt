@@ -1,12 +1,12 @@
 # command: python poc/tests/legit_flows.py --json-output local/results/legit-flows.json
-# date_utc: 2026-12-25T01:35:04Z
-# commit: 92d71a9
+# date_utc: 2026-12-26T19:40:51Z
+# commit: 54c1a0c
 # exit_code: 0
 
 Flujo legítimo                                            Resultado Evidencia
 --------------------------------------------------------------------------------------------------------------
 health reporta el servicio esperado                       PASS      HTTP 200 service=FleetSec.Api.Secure
-OpenAPI v1 servido por la API                             PASS      HTTP 200 bytes=14219
+OpenAPI v1 servido por la API                             PASS      HTTP 200 bytes=14670
 login con usuario semilla ficticio                        PASS      HTTP 200 role=driver
 login con contraseña incorrecta -> 401                    PASS      HTTP 401
 /auth/me devuelve la sesión                               PASS      HTTP 200 {'id': 1, 'username': 'conductor.demo', 'role': 'driver'}
@@ -14,7 +14,7 @@ búsqueda de vehículo por placa legítima                   PASS      HTTP 200 ite
 placa con formato inválido -> 400                         PASS      HTTP 400 body={"error":"invalid_plate"}
 conductor lee su propia ficha                             PASS      HTTP 200 email=a***@example.test (matched)
 conductor no lee ficha ajena -> 403                       PASS      HTTP 403
-descarga de reporte legítimo                              PASS      HTTP 200 bytes=159
+descarga de reporte legítimo                              PASS      HTTP 200 bytes=163
 diagnóstico contra host permitido                         PASS      HTTP 200
 importación XML válida                                    PASS      HTTP 200 {'imported': True, 'plate': 'FLT001', 'speed': 88, 'odometer': 120350}
 supervisor crea usuario con rol forzado a driver          PASS      HTTP 201 role=driver login=200
