@@ -332,9 +332,9 @@ def main() -> int:
             args.base_port + 4,
             {
                 "AUTH_IP_ACCOUNT_LIMIT": "1",
-                "AUTH_IP_ACCOUNT_WINDOW_SECONDS": "2",
+                "AUTH_IP_ACCOUNT_WINDOW_SECONDS": "6",
                 "AUTH_ACCOUNT_LIMIT": "1000",
-                "AUTH_ACCOUNT_WINDOW_SECONDS": "2",
+                "AUTH_ACCOUNT_WINDOW_SECONDS": "6",
                 "AUTH_IP_LIMIT": "1000",
                 "AUTH_GLOBAL_LIMIT": "1000",
                 "AUTH_BLOCK_INITIAL_SECONDS": "2",
@@ -342,12 +342,14 @@ def main() -> int:
             },
         )
         containers.append(prog)
+        # 600k PBKDF2 costs ~1 s per login; keep the counter window well above one login
+        # so the expiry step exercises the block/window reset deterministically.
         first = prog.login("conductor.demo", wrong)[0]
         second_status, second_body, _ = prog.login("conductor.demo", wrong)
         third_status, third_body, _ = prog.login("conductor.demo", wrong)
         first_block = second_body.get("retry_after_seconds", 0)
         second_block = third_body.get("retry_after_seconds", 0)
-        time.sleep(3.3)
+        time.sleep(6.3)
         later = prog.login("conductor.demo", wrong)[0]
         fourth_status, fourth_body, _ = prog.login("conductor.demo", wrong)
         grown = fourth_body.get("retry_after_seconds", 0)
@@ -355,7 +357,8 @@ def main() -> int:
             "blocks grow progressively and never exceed the configured maximum",
             first == 401 and second_status == 429 and third_status == 429
             and first_block >= 1 and second_block <= 3 and later == 401 and fourth_status == 429 and grown <= 3,
-            f"first={first} block1={first_block}s block2={second_block}s after_expiry={later} next_block={grown}s",
+            f"first={first} second={second_status} third={third_status} block1={first_block}s block2={second_block}s "
+            f"after_expiry={later} fourth={fourth_status} next_block={grown}s",
         )
 
         # ------------------------------------------- scenario F: two replicas + DynamoDB Local
