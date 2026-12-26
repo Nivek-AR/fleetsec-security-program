@@ -26,7 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from common import SEED_PASSWORD, http  # noqa: E402
+from common import SEED_PASSWORD, ensure_dynamo_table, http  # noqa: E402
 
 IMAGE = "fleetsec-lab-secure"
 NETWORK = "fleetsec-secure-edge"
@@ -360,6 +360,7 @@ def main() -> int:
 
         # ------------------------------------------- scenario F: two replicas + DynamoDB Local
         if not args.skip_dynamodb:
+            ensure_dynamo_table("fleetsec-rate-limits-test-ipacct")
             shared_hmac = random_key()
             replicas = []
             for index in (0, 1):
@@ -388,11 +389,16 @@ def main() -> int:
             r1 = one.login("conductor.demo", wrong)[0]
             r2 = one.login("conductor.demo", wrong)[0]
             other_replica_status, other_replica_body, _ = two.login("conductor.demo", wrong)
+            f_logs = [one.logs(), two.logs()]
+            f_degraded = [event_count(log, "auth.rate_limit.degraded") for log in f_logs]
+            f_errors = [event_count(log, "auth.rate_limit.store_error") for log in f_logs]
             record(
                 "two replicas share the IP+account rate-limit state through DynamoDB Local",
-                r1 == 401 and r2 == 401 and other_replica_status == 429,
+                r1 == 401 and r2 == 401 and other_replica_status == 429
+                and f_degraded == [0, 0] and f_errors == [0, 0],
                 f"replica1={r1},{r2} replica2={other_replica_status} "
-                f"retry_after={other_replica_body.get('retry_after_seconds')}",
+                f"retry_after={other_replica_body.get('retry_after_seconds')} "
+                f"degraded={f_degraded} store_errors={f_errors}",
             )
             other_ok = two.login("supervisor.demo", SEED_PASSWORD)[0]
             record("a different account is still served by the second replica", other_ok == 200, f"HTTP {other_ok}")
@@ -452,6 +458,7 @@ def main() -> int:
             )
 
             if not args.skip_dynamodb:
+                ensure_dynamo_table("fleetsec-rate-limits-test-account")
                 shared_hmac = random_key()
                 replicas = []
                 for index in (0, 1):
@@ -604,6 +611,7 @@ def main() -> int:
             if not args.skip_dynamodb:
                 # -------- scenario J: recovery, retained degraded counters and return to DynamoDB
                 recovery_table = f"fleetsec-rl-recover-{uuid.uuid4().hex[:8]}"
+                ensure_dynamo_table(recovery_table)
                 recovery_hmac = random_key()
                 # Create the replica while the compose DynamoDB IP is still allocated; pause the
                 # process later so the in-memory table survives the simulated outage.

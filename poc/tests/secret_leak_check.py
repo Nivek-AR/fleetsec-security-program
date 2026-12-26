@@ -88,6 +88,7 @@ def main() -> int:
         "fleetsec-sims-vulnerable",
         "fleetsec-sims-secure",
         "fleetsec-dynamodb-local",
+        "fleetsec-dynamodb-init",
     ]
     for name, text in container_logs(container_names).items():
         texts[f"docker-logs:{name}"] = text

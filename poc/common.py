@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import http.client as http_client
 import json
+import subprocess
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -109,3 +110,31 @@ class Ctx:
     def auth(self, role_key: str) -> dict:
         token = self.token(role_key)
         return {"Authorization": f"Bearer {token}"} if token else {}
+
+def ensure_dynamo_table(
+    table_name: str,
+    *,
+    network: str = "fleetsec-secure-zone",
+    service_url: str = "http://dynamodb-local:8000",
+    image: str = "fleetsec-lab-dynamodb-init",
+    timeout: int = 90,
+) -> str:
+    """Run the idempotent initializer container and fail loudly if it does not succeed."""
+    proc = subprocess.run(
+        [
+            "docker", "run", "--rm", "--network", network,
+            "-e", f"DYNAMODB_SERVICE_URL={service_url}",
+            "-e", f"DYNAMODB_TABLE={table_name}",
+            image,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    output = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"DynamoDB initializer failed for table {table_name} (exit {proc.returncode}): {output.strip()[:400]}"
+        )
+    return output.strip()
+
