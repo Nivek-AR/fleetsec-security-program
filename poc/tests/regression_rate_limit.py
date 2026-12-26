@@ -190,7 +190,7 @@ def main() -> int:
         results.append({"case": case, "ok": ok, "detail": detail})
 
     containers: list[Container] = []
-    dynamo_stopped = False
+    dynamo_paused = False
     try:
         # ---------------------------------------------------------------- scenario A: account layer
         account = Container(
@@ -605,9 +605,8 @@ def main() -> int:
                 # -------- scenario J: recovery, retained degraded counters and return to DynamoDB
                 recovery_table = f"fleetsec-rl-recover-{uuid.uuid4().hex[:8]}"
                 recovery_hmac = random_key()
-                # Create the replica while the compose DynamoDB IP is still allocated, then stop
-                # the database: creating a new container while it is down could steal its static IP
-                # and prevent restarting it later.
+                # Create the replica while the compose DynamoDB IP is still allocated; pause the
+                # process later so the in-memory table survives the simulated outage.
                 recovery = Container(
                     "fleetsec-rl-degrade-recover",
                     args.base_port + 14,
@@ -620,22 +619,27 @@ def main() -> int:
                     },
                 )
                 containers.append(recovery)
-                # Warm the table while DynamoDB is healthy so recovery verifies the controlled probe
-                # without depending on cold table-creation latency.
-                recovery.login("admin.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.29"})
-                stop = subprocess.run(
-                    ["docker", "stop", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60
+                warmup = recovery.login(
+                    "admin.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.29"}
                 )
-                if stop.returncode != 0:
-                    record("DynamoDB Local can be stopped for outage test", False, stop.stderr[:120])
+                record(
+                    "DynamoDB table and replica are warmed before the outage",
+                    warmup[0] == 200,
+                    f"HTTP {warmup[0]}",
+                )
+                pause = subprocess.run(
+                    ["docker", "pause", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60
+                )
+                if pause.returncode != 0:
+                    record("DynamoDB Local can be paused for outage test", False, pause.stderr[:120])
                 else:
-                    dynamo_stopped = True
+                    dynamo_paused = True
                     time.sleep(0.5)
                     stopped_legit = recovery.login(
                         "supervisor.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.30"}
                     )
                     record(
-                        "legitimate login works while DynamoDB is stopped",
+                        "legitimate login works while DynamoDB is paused/unreachable",
                         stopped_legit[0] == 200 and bool(stopped_legit[1].get("access_token")),
                         f"HTTP {stopped_legit[0]} role={stopped_legit[1].get('role')}",
                     )
@@ -654,16 +658,16 @@ def main() -> int:
                         f"degraded={event_count(before_start_logs, 'auth.rate_limit.degraded')}",
                     )
 
-                    start = subprocess.run(
-                        ["docker", "start", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60
+                    resume = subprocess.run(
+                        ["docker", "unpause", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60
                     )
-                    if start.returncode == 0:
-                        dynamo_stopped = False
-                    available = wait_dynamo_available() if start.returncode == 0 else False
+                    if resume.returncode == 0:
+                        dynamo_paused = False
+                    available = wait_dynamo_available() if resume.returncode == 0 else False
                     record(
-                        "DynamoDB Local restarts for the recovery test",
-                        start.returncode == 0 and available,
-                        f"start={start.returncode} available={available} {start.stderr.strip()[:80]}",
+                        "DynamoDB Local resumes for the recovery test",
+                        resume.returncode == 0 and available,
+                        f"unpause={resume.returncode} available={available} {resume.stderr.strip()[:80]}",
                     )
                     time.sleep(2.3)  # let the controlled recovery probe become eligible
                     third = recovery.login(
@@ -791,8 +795,8 @@ def main() -> int:
         else:
             record("network gateway discovered for trusted-proxy scenarios", False, "gateway not found")
     finally:
-        if dynamo_stopped:
-            subprocess.run(["docker", "start", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60)
+        if dynamo_paused:
+            subprocess.run(["docker", "unpause", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60)
             wait_dynamo_available()
         for container in containers:
             container.stop()
