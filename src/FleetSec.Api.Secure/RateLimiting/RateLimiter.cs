@@ -22,6 +22,9 @@ public sealed record RateLimitOptions(
     /// <summary>Cooldown before a single controlled recovery probe is allowed again.</summary>
     public TimeSpan BreakerOpenDuration { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>Base interval for selective readiness recovery checks while an operation is permanently failing.</summary>
+    public TimeSpan DynamoReadinessProbeInterval { get; init; } = TimeSpan.FromSeconds(2);
+
     public static RateLimitOptions FromEnvironment()
     {
         static int PositiveInt(string name, int fallback) =>
@@ -76,6 +79,8 @@ public sealed record RateLimitOptions(
             DynamoMaxRetries = ClampedInt("AUTH_DYNAMO_MAX_RETRIES", 1, 0, 3),
             BreakerOpenDuration = TimeSpan.FromSeconds(
                 ClampedInt("AUTH_DYNAMO_BREAKER_SECONDS", 30, 1, 300)),
+            DynamoReadinessProbeInterval = TimeSpan.FromMilliseconds(
+                ClampedInt("AUTH_DYNAMO_READINESS_INTERVAL_MS", 2000, 500, 30_000)),
         };
     }
 }

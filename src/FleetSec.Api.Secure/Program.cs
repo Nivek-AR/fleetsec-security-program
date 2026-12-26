@@ -221,7 +221,6 @@ app.MapGet("/api/v1/health/ready", () =>
     {
         status = readiness.Status,
         ready = readiness.IsReady,
-        reason = readiness.Reason,
         service = "FleetSec.Api.Secure",
         version = "1.0.0",
     };

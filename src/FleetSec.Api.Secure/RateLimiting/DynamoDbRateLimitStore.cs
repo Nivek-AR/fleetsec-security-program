@@ -15,7 +15,7 @@ namespace FleetSec.Api.Secure.RateLimiting;
 /// provisioned externally (idempotent lab initializer or Terraform); this store only performs data
 /// operations: GetItem, PutItem and DeleteItem on the configured table.
 /// </summary>
-public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
+public sealed class DynamoDbRateLimitStore : IRateLimitOperationSource, IDisposable
 {
     private const int MaxWriteAttempts = 6;
 
@@ -23,6 +23,7 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
     private readonly string _tableName;
     private readonly TimeProvider _time;
     private readonly bool _ownsClient;
+    private IRateLimitOperationObserver? _operationObserver;
 
     public DynamoDbRateLimitStore(IAmazonDynamoDB client, string tableName, TimeProvider? timeProvider = null, bool ownsClient = false)
     {
@@ -108,13 +109,89 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
 
     public async Task ResetAsync(string key, CancellationToken cancellationToken = default)
     {
-        await _client.DeleteItemAsync(
-            new DeleteItemRequest
+        await ObserveAsync(
+            RateLimitDataOperation.Delete,
+            async token =>
+            {
+                await _client.DeleteItemAsync(
+                    new DeleteItemRequest
+                    {
+                        TableName = _tableName,
+                        Key = new Dictionary<string, AttributeValue> { ["pk"] = new() { S = key } },
+                    },
+                    token);
+                return true;
+            },
+            cancellationToken);
+    }
+
+    void IRateLimitOperationSource.AttachOperationObserver(IRateLimitOperationObserver? observer) =>
+        Volatile.Write(ref _operationObserver, observer);
+
+    async Task IRateLimitOperationSource.ProbeReadAsync(string key, CancellationToken cancellationToken)
+    {
+        await _client.GetItemAsync(
+            new GetItemRequest
             {
                 TableName = _tableName,
                 Key = new Dictionary<string, AttributeValue> { ["pk"] = new() { S = key } },
+                ConsistentRead = true,
             },
             cancellationToken);
+    }
+
+    async Task IRateLimitOperationSource.ProbeWriteAsync(
+        string key,
+        string owner,
+        long ttlEpochSeconds,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _client.PutItemAsync(
+                new PutItemRequest
+                {
+                    TableName = _tableName,
+                    Item = new Dictionary<string, AttributeValue>
+                    {
+                        ["pk"] = new() { S = key },
+                        ["probeOwner"] = new() { S = owner },
+                        ["ttl"] = Number(ttlEpochSeconds),
+                    },
+                    ConditionExpression = "attribute_not_exists(pk) OR #probeOwner = :probeOwner",
+                    ExpressionAttributeNames = new Dictionary<string, string> { ["#probeOwner"] = "probeOwner" },
+                    ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":probeOwner"] = new() { S = owner } },
+                },
+                cancellationToken);
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            // The condition failed but the request was authorized and reached the service.
+        }
+    }
+
+    async Task IRateLimitOperationSource.ProbeDeleteAsync(
+        string key,
+        string owner,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _client.DeleteItemAsync(
+                new DeleteItemRequest
+                {
+                    TableName = _tableName,
+                    Key = new Dictionary<string, AttributeValue> { ["pk"] = new() { S = key } },
+                    ConditionExpression = "attribute_exists(pk) AND #probeOwner = :probeOwner",
+                    ExpressionAttributeNames = new Dictionary<string, string> { ["#probeOwner"] = "probeOwner" },
+                    ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":probeOwner"] = new() { S = owner } },
+                },
+                cancellationToken);
+        }
+        catch (ConditionalCheckFailedException)
+        {
+            // A conditional delete that is not satisfied still proves DeleteItem authorization.
+        }
     }
 
     /// <summary>Raw item as stored (used by tests to assert the TTL attribute).</summary>
@@ -141,13 +218,16 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
 
     private async Task<RateLimitCounterState?> ReadStateAsync(string key, CancellationToken cancellationToken)
     {
-        var response = await _client.GetItemAsync(
-            new GetItemRequest
-            {
-                TableName = _tableName,
-                Key = new Dictionary<string, AttributeValue> { ["pk"] = new() { S = key } },
-                ConsistentRead = true,
-            },
+        var response = await ObserveAsync(
+            RateLimitDataOperation.Read,
+            token => _client.GetItemAsync(
+                new GetItemRequest
+                {
+                    TableName = _tableName,
+                    Key = new Dictionary<string, AttributeValue> { ["pk"] = new() { S = key } },
+                    ConsistentRead = true,
+                },
+                token),
             cancellationToken);
         if (!response.IsItemSet)
         {
@@ -206,12 +286,52 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
 
         try
         {
-            await _client.PutItemAsync(request, cancellationToken);
+            await ObserveAsync(
+                RateLimitDataOperation.Write,
+                async token => { await _client.PutItemAsync(request, token); return true; },
+                cancellationToken);
             return true;
         }
         catch (ConditionalCheckFailedException)
         {
             return false;
+        }
+    }
+
+    private async Task<T> ObserveAsync<T>(
+        RateLimitDataOperation operation,
+        Func<CancellationToken, Task<T>> call,
+        CancellationToken cancellationToken)
+    {
+        var observer = Volatile.Read(ref _operationObserver);
+        var ticket = observer?.BeginOperation(operation);
+        try
+        {
+            var result = await call(cancellationToken);
+            if (observer is not null && ticket is not null)
+            {
+                observer.CompleteOperation(operation, ticket.Value);
+            }
+
+            return result;
+        }
+        catch (ConditionalCheckFailedException) when (operation == RateLimitDataOperation.Write)
+        {
+            if (observer is not null && ticket is not null)
+            {
+                observer.CompleteOperation(operation, ticket.Value);
+            }
+
+            throw;
+        }
+        catch (Exception exception)
+        {
+            if (observer is not null && ticket is not null)
+            {
+                observer.CompleteOperation(operation, ticket.Value, exception);
+            }
+
+            throw;
         }
     }
 

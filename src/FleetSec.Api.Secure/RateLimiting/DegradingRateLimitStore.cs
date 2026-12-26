@@ -11,9 +11,14 @@ namespace FleetSec.Api.Secure.RateLimiting;
 /// Permanent configuration/permission errors stay visible (rethrow to the caller) and never
 /// masquerade as a degradation. Counters created in the fallback during an outage are overlaid
 /// on top of the recovered primary store until they expire or are explicitly reset.
+/// Readiness is tracked independently per DynamoDB data operation (read, write, delete) from the
+/// exact call outcome and is never inferred from a composite operation or another operation's
+/// success.
 /// </summary>
-public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadinessProvider, IDisposable
+public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadinessProvider, IRateLimitOperationObserver, IDisposable
 {
+    internal const int ProbeTtlSeconds = 300;
+
     private enum CircuitState
     {
         Closed,
@@ -27,18 +32,34 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
         Fallback,
     }
 
+    private sealed class OperationStatus
+    {
+        public RateLimitOperationHealth Health { get; set; } = RateLimitOperationHealth.Unknown;
+        public RateLimitFailureReason Reason { get; set; } = RateLimitFailureReason.Unexpected;
+        public long LastTicket { get; set; }
+    }
+
     private readonly IRateLimitStore _primary;
+    private readonly IRateLimitOperationSource? _operationSource;
     private readonly InMemoryRateLimitStore _fallback;
     private readonly RateLimitOptions _options;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
     private readonly object _gate = new();
+    private readonly OperationStatus[] _operationStatuses =
+    {
+        new(), // Read
+        new(), // Write
+        new(), // Delete
+    };
+    private readonly SemaphoreSlim _permanentSignal = new(0, 1);
+    private readonly string _probeKey;
+    private readonly string _probeOwner;
     private CircuitState _state = CircuitState.Closed;
     private long _openUntilMs;
     private bool _probeInFlight;
     private bool _disposed;
-    private bool _permanentlyNotReady;
-    private RateLimitReadiness _readiness = RateLimitReadiness.Starting();
+    private long _nextTicket;
 
     public DegradingRateLimitStore(
         IRateLimitStore primary,
@@ -48,11 +69,19 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
         TimeProvider? timeProvider = null)
     {
         _primary = primary ?? throw new ArgumentNullException(nameof(primary));
+        _operationSource = primary as IRateLimitOperationSource;
+        _operationSource?.AttachOperationObserver(this);
         _fallback = fallback ?? throw new ArgumentNullException(nameof(fallback));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _time = timeProvider ?? TimeProvider.System;
+        _probeOwner = Guid.NewGuid().ToString("N");
+        _probeKey = RateLimitProbeKeys.ForInstance(_probeOwner);
     }
+
+    internal bool SupportsOperationProbes => _operationSource is not null;
+
+    internal string ProbeKey => _probeKey;
 
     public bool IsDegraded
     {
@@ -69,7 +98,111 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
     {
         lock (_gate)
         {
-            return _readiness;
+            var anyTransient = false;
+            for (var index = 0; index < _operationStatuses.Length; index++)
+            {
+                var health = _operationStatuses[index].Health;
+                if (health == RateLimitOperationHealth.Unknown)
+                {
+                    return RateLimitReadiness.Starting();
+                }
+
+                if (health == RateLimitOperationHealth.Permanent)
+                {
+                    return RateLimitReadiness.NotReady();
+                }
+
+                if (health == RateLimitOperationHealth.Transient)
+                {
+                    anyTransient = true;
+                }
+            }
+
+            return anyTransient ? RateLimitReadiness.Degraded() : RateLimitReadiness.Ready();
+        }
+    }
+
+    long IRateLimitOperationObserver.BeginOperation(RateLimitDataOperation operation)
+    {
+        lock (_gate)
+        {
+            return ++_nextTicket;
+        }
+    }
+
+    void IRateLimitOperationObserver.CompleteOperation(
+        RateLimitDataOperation operation,
+        long ticket,
+        Exception? failure)
+    {
+        CompleteOperation(operation, ticket, failure);
+    }
+
+    internal List<RateLimitDataOperation> GetPermanentOperations()
+    {
+        var result = new List<RateLimitDataOperation>();
+        lock (_gate)
+        {
+            for (var index = 0; index < _operationStatuses.Length; index++)
+            {
+                if (_operationStatuses[index].Health == RateLimitOperationHealth.Permanent)
+                {
+                    result.Add((RateLimitDataOperation)index);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    internal bool IsPermanent(RateLimitDataOperation operation)
+    {
+        lock (_gate)
+        {
+            return _operationStatuses[(int)operation].Health == RateLimitOperationHealth.Permanent;
+        }
+    }
+
+    internal Task WaitForPermanentSignalAsync(CancellationToken cancellationToken) =>
+        _permanentSignal.WaitAsync(cancellationToken);
+
+    internal async Task ProbeOperationAsync(RateLimitDataOperation operation, CancellationToken cancellationToken = default)
+    {
+        if (_operationSource is null)
+        {
+            return;
+        }
+
+        var ticket = ((IRateLimitOperationObserver)this).BeginOperation(operation);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(_options.DynamoOperationTimeout);
+        try
+        {
+            switch (operation)
+            {
+                case RateLimitDataOperation.Read:
+                    await _operationSource.ProbeReadAsync(_probeKey, timeoutCts.Token).WaitAsync(timeoutCts.Token);
+                    break;
+                case RateLimitDataOperation.Write:
+                    var ttl = _time.GetUtcNow().ToUnixTimeSeconds() + ProbeTtlSeconds;
+                    await _operationSource.ProbeWriteAsync(_probeKey, _probeOwner, ttl, timeoutCts.Token).WaitAsync(timeoutCts.Token);
+                    break;
+                case RateLimitDataOperation.Delete:
+                    await _operationSource.ProbeDeleteAsync(_probeKey, _probeOwner, timeoutCts.Token).WaitAsync(timeoutCts.Token);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(operation));
+            }
+
+            CompleteOperation(operation, ticket, failure: null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            CompleteOperation(operation, ticket, exception);
         }
     }
 
@@ -90,7 +223,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
                 return await HitWithOverlayAsync(key, rule, probe.Value, cancellationToken);
             }
 
-            CompleteProbe(success: false, probe.Failure.Kind, probe.Failure.Reason);
+            CompleteProbe(success: false);
             if (probe.Failure.Kind == RateLimitFailureKind.Permanent)
             {
                 LogPermanentFailure(probe.Failure);
@@ -103,13 +236,11 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
         var primaryResult = await TryPrimaryAsync(token => _primary.HitAsync(key, rule, token), cancellationToken);
         if (primaryResult.Success)
         {
-            MarkReady();
             return await HitWithOverlayAsync(key, rule, primaryResult.Value, cancellationToken);
         }
 
         if (primaryResult.Failure.Kind == RateLimitFailureKind.Permanent)
         {
-            MarkNotReady(primaryResult.Failure.Reason);
             LogPermanentFailure(primaryResult.Failure);
             Rethrow(primaryResult.Exception!);
         }
@@ -135,7 +266,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
                 return await PeekWithOverlayAsync(key, rule, probe.Value, cancellationToken);
             }
 
-            CompleteProbe(success: false, probe.Failure.Kind, probe.Failure.Reason);
+            CompleteProbe(success: false);
             if (probe.Failure.Kind == RateLimitFailureKind.Permanent)
             {
                 LogPermanentFailure(probe.Failure);
@@ -148,13 +279,11 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
         var primaryResult = await TryPrimaryAsync(token => _primary.PeekAsync(key, rule, token), cancellationToken);
         if (primaryResult.Success)
         {
-            MarkReady();
             return await PeekWithOverlayAsync(key, rule, primaryResult.Value, cancellationToken);
         }
 
         if (primaryResult.Failure.Kind == RateLimitFailureKind.Permanent)
         {
-            MarkNotReady(primaryResult.Failure.Reason);
             LogPermanentFailure(primaryResult.Failure);
             Rethrow(primaryResult.Exception!);
         }
@@ -188,7 +317,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
                 return;
             }
 
-            CompleteProbe(success: false, probe.Failure.Kind, probe.Failure.Reason);
+            CompleteProbe(success: false);
             if (probe.Failure.Kind == RateLimitFailureKind.Permanent)
             {
                 LogPermanentFailure(probe.Failure);
@@ -208,14 +337,12 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
             cancellationToken);
         if (primaryResult.Success)
         {
-            MarkReady();
             await _fallback.ResetAsync(key, cancellationToken);
             return;
         }
 
         if (primaryResult.Failure.Kind == RateLimitFailureKind.Permanent)
         {
-            MarkNotReady(primaryResult.Failure.Reason);
             LogPermanentFailure(primaryResult.Failure);
             Rethrow(primaryResult.Exception!);
         }
@@ -236,9 +363,132 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
             _disposed = true;
         }
 
+        _operationSource?.AttachOperationObserver(null);
+        _permanentSignal.Dispose();
         if (_primary is IDisposable disposable)
         {
             disposable.Dispose();
+        }
+    }
+
+    private void CompleteOperation(RateLimitDataOperation operation, long ticket, Exception? failure)
+    {
+        OperationStatus? changed = null;
+        RateLimitOperationHealth changedHealth = RateLimitOperationHealth.Unknown;
+        RateLimitFailureReason changedReason = RateLimitFailureReason.Unexpected;
+        var permanentTransition = false;
+
+        lock (_gate)
+        {
+            var status = _operationStatuses[(int)operation];
+            if (ticket <= status.LastTicket)
+            {
+                return;
+            }
+
+            status.LastTicket = ticket;
+
+            if (failure is null)
+            {
+                if (status.Health != RateLimitOperationHealth.Healthy)
+                {
+                    status.Health = RateLimitOperationHealth.Healthy;
+                    status.Reason = RateLimitFailureReason.Unexpected;
+                    changed = status;
+                    changedHealth = RateLimitOperationHealth.Healthy;
+                    changedReason = RateLimitFailureReason.Unexpected;
+                }
+            }
+            else if (status.Health != RateLimitOperationHealth.Permanent)
+            {
+                var classified = RateLimitFailureClassifier.Classify(failure);
+                var nextHealth = classified.Kind == RateLimitFailureKind.Permanent
+                    ? RateLimitOperationHealth.Permanent
+                    : RateLimitOperationHealth.Transient;
+                var changedState = status.Health != nextHealth
+                    || (nextHealth == RateLimitOperationHealth.Transient && status.Reason != classified.Reason);
+                if (changedState)
+                {
+                    if (nextHealth == RateLimitOperationHealth.Permanent)
+                    {
+                        permanentTransition = true;
+                    }
+
+                    status.Health = nextHealth;
+                    status.Reason = classified.Reason;
+                    changed = status;
+                    changedHealth = nextHealth;
+                    changedReason = classified.Reason;
+                }
+            }
+        }
+
+        if (changed is not null)
+        {
+            LogReadinessTransition(operation, changedHealth, changedReason);
+        }
+
+        if (permanentTransition)
+        {
+            SignalPermanent();
+        }
+    }
+
+    private void LogReadinessTransition(
+        RateLimitDataOperation operation,
+        RateLimitOperationHealth health,
+        RateLimitFailureReason reason)
+    {
+        var operationText = operation switch
+        {
+            RateLimitDataOperation.Read => "read",
+            RateLimitDataOperation.Write => "write",
+            RateLimitDataOperation.Delete => "delete",
+            _ => "unknown",
+        };
+        var stateText = health switch
+        {
+            RateLimitOperationHealth.Healthy => "healthy",
+            RateLimitOperationHealth.Transient => "transient",
+            RateLimitOperationHealth.Permanent => "permanent",
+            _ => "unknown",
+        };
+        var reasonText = health == RateLimitOperationHealth.Healthy ? "none" : ReasonText(reason);
+        if (health == RateLimitOperationHealth.Permanent)
+        {
+            _logger.LogError(
+                "auth.rate_limit.readiness operation={Operation} state={State} reason={Reason}",
+                operationText,
+                stateText,
+                reasonText);
+        }
+        else if (health == RateLimitOperationHealth.Transient)
+        {
+            _logger.LogWarning(
+                "auth.rate_limit.readiness operation={Operation} state={State} reason={Reason}",
+                operationText,
+                stateText,
+                reasonText);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "auth.rate_limit.readiness operation={Operation} state={State} reason={Reason}",
+                operationText,
+                stateText,
+                reasonText);
+        }
+    }
+
+    private void SignalPermanent()
+    {
+        try
+        {
+            _permanentSignal.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // One pending wake-up is enough; the monitor re-reads all permanent operations.
         }
     }
 
@@ -272,7 +522,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
         catch
         {
             // Caller cancellation must not leave the single probe slot stuck.
-            CompleteProbe(success: false, failureKind: null, failureReason: null);
+            CompleteProbe(success: false);
             throw;
         }
     }
@@ -356,10 +606,6 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
 
             _openUntilMs = NowMs() + (long)_options.BreakerOpenDuration.TotalMilliseconds;
             _probeInFlight = false;
-            if (!_permanentlyNotReady)
-            {
-                _readiness = RateLimitReadiness.Degraded(ReasonText(reason));
-            }
         }
 
         if (changed)
@@ -370,7 +616,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
         }
     }
 
-    private void CompleteProbe(bool success, RateLimitFailureKind? failureKind = null, RateLimitFailureReason? failureReason = null)
+    private void CompleteProbe(bool success)
     {
         var recovered = false;
         lock (_gate)
@@ -385,21 +631,10 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
                 }
 
                 _openUntilMs = 0;
-                _permanentlyNotReady = false;
-                _readiness = RateLimitReadiness.Ready();
             }
             else
             {
                 _openUntilMs = NowMs() + (long)_options.BreakerOpenDuration.TotalMilliseconds;
-                if (failureKind == RateLimitFailureKind.Permanent)
-                {
-                    _permanentlyNotReady = true;
-                    _readiness = RateLimitReadiness.NotReady(ReasonText(failureReason ?? RateLimitFailureReason.Unexpected));
-                }
-                else if (failureReason is not null && !_permanentlyNotReady)
-                {
-                    _readiness = RateLimitReadiness.Degraded(ReasonText(failureReason ?? RateLimitFailureReason.Unavailable));
-                }
             }
         }
 
@@ -407,24 +642,6 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadine
         {
             _logger.LogInformation(
                 "auth.rate_limit.recovered store=dynamodb fallback=local_memory action=recover");
-        }
-    }
-
-    private void MarkReady()
-    {
-        lock (_gate)
-        {
-            _permanentlyNotReady = false;
-            _readiness = RateLimitReadiness.Ready();
-        }
-    }
-
-    private void MarkNotReady(RateLimitFailureReason reason)
-    {
-        lock (_gate)
-        {
-            _permanentlyNotReady = true;
-            _readiness = RateLimitReadiness.NotReady(ReasonText(reason));
         }
     }
 
