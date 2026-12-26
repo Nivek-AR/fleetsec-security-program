@@ -109,6 +109,68 @@ y `POST /api/v1/auth/login` devolvía `500 internal_error`: nadie podía iniciar
 caída. Tampoco se acepta fallar abiertamente (sin límite): la decisión es degradación controlada por
 réplica con un almacén local acotado y las mismas capas, volviendo a DynamoDB al recuperarse.
 
+### Responsabilidades y mínimo privilegio de la tabla DynamoDB (revisión PR #2)
+
+- **La aplicación no administra la tabla ni su TTL.** `DynamoDbRateLimitStore` dejó de llamar a
+  `DescribeTable`, `CreateTable` y `UpdateTimeToLive` en runtime. La tabla debe existir antes de
+  recibir tráfico; si falta o los permisos son insuficientes, el error se clasifica como permanente,
+  se registra `auth.rate_limit.store_error ... action=fail_closed` y `/api/v1/health/ready` responde
+  `503 not_ready` (la vista de proceso `/api/v1/health/live` sigue `200`).
+- **Operaciones reales usadas y permiso IAM derivado:** `GetItem` (lectura del contador, `Peek` y
+  sonda de readiness), `PutItem` (escritura condicional del contador con el atributo `ttl`) y
+  `DeleteItem` (`Reset` tras login exitoso). El rol de tarea de AWS solo necesita
+  `dynamodb:GetItem`, `dynamodb:PutItem` y `dynamodb:DeleteItem` sobre el ARN exacto de la tabla, sin
+  `dynamodb:*`, sin índices, sin comodines y sin permisos de administración de tabla/TTL. Terraform
+  crea la tabla y la política mínima en el bloque 4; queda anotado como pendiente en el plan local
+  sin desarrollarlo en este bloque.
+- **Expiración lógica independiente del TTL asíncrono:** DynamoDB TTL borra ítems de forma asíncrona
+  y puede demorar horas; `RateLimitMath` decide siempre por ventana, bloqueo y strikes usando las
+  marcas de tiempo guardadas. Un ítem vencido que todavía existe se resetea lógicamente al leerlo
+  (`DynamoDbRateLimitStoreTests.Expired_item_kept_past_ttl_is_reset_logically_using_only_data_operations`).
+- **Inicializador local idempotente:** `lab/FleetSec.DynamoInit` crea la tabla (`pk` string, modo
+  `PAY_PER_REQUEST`) y habilita TTL sobre `ttl` cuando falta, tolera `ResourceInUse` de otro
+  inicializador y en corridas siguientes no cambia nada; es un job one-shot separado de la aplicación
+  (`docker/Dockerfile.dynamo-init`). En AWS la misma responsabilidad será de Terraform (bloque 4).
+
+### Arranque ordenado y salud vivo/listo (revisión PR #2)
+
+- **Orden oficial de Docker Compose:** `dynamodb-local` tiene healthcheck que ejecuta una operación
+  real de su API (`DynamoDB_20120810.ListTables`), no un simple puerto abierto; `dynamodb-init`
+  depende de `dynamodb-local` con `condition: service_healthy`; `secure` depende de
+  `dynamodb-local` `service_healthy` y de `dynamodb-init` `service_completed_successfully`. Compose
+  no arranca Secure antes de que el inicializador termine, y el healthcheck de Secure usa
+  `/api/v1/health/ready`. El arnés de evidencia espera con límite de tiempo y error explícito (logs
+  de los servicios) sin `sleep` fijo de arranque.
+- **Vivo (`/api/v1/health/live`, y compatibilidad `/api/v1/health`):** solo indica que el proceso
+  responde; nunca consulta DynamoDB y responde `200` aunque el almacén esté caído o mal configurado.
+- **Listo (`/api/v1/health/ready`):** responde `200` con `status=ready` o `status=degraded` durante
+  una falla transitoria (la aplicación sigue atendiendo con la degradación controlada). Responde
+  `503` con `status=not_ready` y `reason=configuration|access_denied|unexpected` ante un error
+  permanente. La respuesta usa el estado cacheado; no hace una consulta a DynamoDB por petición.
+- **Reevaluación automática sin reinicio:** `RateLimitReadinessMonitor` ejecuta en segundo plano una
+  lectura `Peek` sobre una clave reservada (`GetItem`, mismo permiso de datos y mismo presupuesto de
+  `AUTH_DYNAMO_TIMEOUT_MS`) cada 2 s. Ante una caída transitoria el circuito se abre, el estado queda
+  `ready/degraded` y no se emiten eventos de degradación duplicados; ante un error permanente el
+  estado queda `not_ready` y, cuando la tabla aparece o se corrigen los permisos, la siguiente sonda
+  exitosa vuelve a `ready` sin reiniciar. Los eventos de degradación/recuperación/error permanente se
+  conservan visibles; no se suprimen.
+- **Arranque con DynamoDB caído:** Secure inicia, queda vivo y listo en modo degradado, y el login
+  sigue protegido por la memoria local acotada. Si inicia con error permanente, queda vivo pero no
+  listo hasta corregir tabla/permisos.
+- **Conexión al balanceador AWS (bloque 5, no desarrollar ahora):** el target group del ALB usará
+  health check HTTP `/api/v1/health/ready` (matcher `200`) y ECS usará `/api/v1/health/live` como
+  sonda de vida; está anotado como pendiente del bloque 5 en el plan local.
+
+### Comparación con práctica de empresas grandes
+
+| Aspecto | Práctica habitual (p. ej. Flyway/Liquibase/Alembic, Terraform/CloudFormation, Kubernetes/ECS/ALB) | Implementación en este repo |
+|---|---|---|
+| Propiedad del esquema/tabla | La aplicación solo hace DML; un job de migración/inicialización o IaC crea y versiona los recursos | Inicializador one-shot local `FleetSec.DynamoInit`; Terraform en bloque 4; Secure solo GetItem/PutItem/DeleteItem |
+| Mínimo privilegio IAM | Políticas por acción y ARN de tabla, sin `dynamodb:*` ni administración de tabla/TTL en el rol de la app | Lista exacta de tres acciones sobre el ARN de la tabla, documentada y pendiente de Terraform bloque 4 |
+| Arranque ordenado | `initContainers`/migraciones antes de réplicas, `depends_on` con healthchecks o orquestador con condiciones | Compose `service_healthy` (API real) -> `service_completed_successfully` del inicializador -> Secure |
+| Liveness vs readiness | `/live` independiente de dependencias y `/ready` que falla solo por causas permanentes; el ALB retira tareas no listas | `/api/v1/health/live` y `/api/v1/health/ready` con monitor en segundo plano y ALB pendiente bloque 5 |
+| TTL como recolección de basura | La lógica de negocio expira por marcas de tiempo; el TTL solo limpia almacenamiento asíncrono | `RateLimitMath` Decide por ventana/bloque/strikes; prueba con ítem vencido aún presente |
+
 ### Clasificación de fallas (transitoria vs permanente)
 
 `RateLimitFailureClassifier` separa:
@@ -214,12 +276,17 @@ contraseñas, tokens, cuentas HMAC, IPs ni datos personales; son sumables para m
   sin memoria local, circuito abierto sin llamadas por petición, probe único controlado, timeout
   con cancelación del token entregado al almacén compartido, recuperación concurrente determinista
   con reloj controlado, conservación de contadores degradados, saturación sin expulsión de
-  bloqueos, eventos únicos) y `RateLimitTests`.
+  bloqueos, eventos únicos, readiness lista/degradada/no lista y recuperación sin reinicio),
+  `DynamoInitTests` (inicializador idempotente y carrera de creación), `DynamoDbRateLimitStoreTests`
+  (expiración lógica con ítem vencido aún presente y solo operaciones de datos) y `RateLimitTests`.
 - Integración Docker: `poc/tests/regression_rate_limit.py` (normal con DynamoDB, login legítimo con
   Dynamo detenido o inalcanzable, fuerza bruta por IP y muchas IPs contra una cuenta con 429 durante
   degradación, dos réplicas con límites locales separados, eventos de degradación/recuperación sin
   duplicados ni PII, retorno al estado compartido y conservación de contadores, error permanente
-  visible y saturación de memoria).
+  visible y saturación de memoria; el escenario F falla explícitamente si alguna réplica degrada) y
+  `poc/tests/regression_startup_readiness.py` (orden de compose, inicializador idempotente, fuente
+  sin operaciones de administración, arranque con Dynamo caído listo degradado, tabla inexistente
+  viva/no lista y recuperación sin reinicio).
 - El límite global sigue siendo solo detección/métrica/alerta (`GlobalAttemptMonitor`); nunca
   rechaza un login.
 

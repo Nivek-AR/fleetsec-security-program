@@ -205,13 +205,26 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   una falla de red/E-S/timeout o venga dentro de un `AggregateException`; solo los errores de
   servicio transitorios o de transporte abren la degradación. El presupuesto de timeout cancela el
   token entregado al almacén compartido y, tras el enfriamiento, un único probe controlado compite
-  correctamente bajo operaciones concurrentes. El límite global sigue siendo solo detección/alerta.
+  correctamente bajo operaciones concurrentes. **Responsabilidades y mínimo privilegio:** Secure no
+  crea ni modifica tablas ni TTL; solo usa `GetItem`, `PutItem` y `DeleteItem` sobre la tabla
+  configurada (`dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:DeleteItem` sobre su ARN en AWS,
+  sin `dynamodb:*` ni administración; Terraform/IAM queda pendiente del bloque 4). El laboratorio
+  crea la tabla y el TTL con el inicializador idempotente `FleetSec.DynamoInit` antes de iniciar
+  Secure, y la expiración lógica no depende del barrido asíncrono del TTL. **Salud vivo/listo:** el
+  proceso expone `/api/v1/health/live` (siempre 200, sin DynamoDB) y `/api/v1/health/ready` (200
+  ready/degraded en falla transitoria; 503 not_ready en error permanente); un monitor en segundo
+  plano reevalúa con una lectura `Peek` usando el mismo presupuesto y permisos, sin consulta por
+  petición, y vuelve a listo al corregirse sin reinicio. Compose espera el healthcheck real de
+  DynamoDB Local (`ListTables`) y la finalización exitosa del inicializador antes de Secure; el
+  ALB de AWS queda documentado como pendiente del bloque 5. El límite global sigue siendo solo
+  detección/alerta.
   Pruebas: `RateLimitResilienceTests` (errores envueltos/AggregateException, fail-closed de
-  permisos/configuración, cancelación del token por timeout, recuperación concurrente determinista)
-  + `poc/tests/regression_rate_limit.py` (Dynamo normal, detenido/inalcanzable, fuerza bruta IP y
-  distribuida con 429, dos réplicas con límites locales separados, eventos únicos sin PII, retorno
-  a DynamoDB conservando contadores, saturación y error permanente). ADR-0008 documenta el diseño y
-  el riesgo residual.
+  permisos/configuración, cancelación del token por timeout, recuperación concurrente determinista,
+  readiness vivo/listo y recuperación sin reinicio), `DynamoInitTests`,
+  `DynamoDbRateLimitStoreTests` (expiración lógica con TTL vencido aún presente),
+  `poc/tests/regression_rate_limit.py` y `poc/tests/regression_startup_readiness.py` (arranque en
+  frío, inicializador idempotente, arranque con Dynamo caído, tabla inexistente no lista y regreso
+  a lista sin reinicio). ADR-0008 documenta el diseño, comparación enterprise y el riesgo residual.
 - **Riesgo residual aceptado:** un tercero que conozca o enumere un nombre de cuenta puede causar
   demoras temporales bloqueando esa cuenta con intentos fallidos desde muchas IPs; el daño está
   acotado por el tope de espera (`AUTH_BLOCK_MAX_SECONDS`), el decaimiento y la expiración, nunca hay

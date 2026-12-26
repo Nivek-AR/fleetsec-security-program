@@ -61,7 +61,7 @@ flowchart LR
     S -- "mTLS + CSR + secret autorizado" --> B
     SS -- "mTLS + CSR + solo fleetpay" --> B
     S --> SS
-    S -. "tests/state" .-> D
+    S -- "rate limit (tabla inicializada)" --> D
   end
   VP["vulnerable-edge-proxy (mapa fijo, borde no interno)<br/>publica 127.0.0.1:18001 y 18081"]
   SP["secure-edge-proxy (mapa fijo, borde no interno)<br/>publica 127.0.0.1:18002 y 18000"]
@@ -76,8 +76,9 @@ flowchart LR
   (`vulnerable-edge-proxy` / `secure-edge-proxy`) conectado a su ingreso interno y a una red de
   borde no interna propia; es la única pieza que publica puertos, y solo reenvía un mapa fijo (sin
   destino elegido por el cliente). Ningún contenedor se conecta a ambas zonas ni comparte red con
-  ellas. `vulnerable` solo depende de `sims-vulnerable`; `secure` solo de `secrets-broker` y
-  `sims-secure`; no hay `depends_on` entre zonas. Detalle y limitaciones en ADR-0009.
+  ellas. `vulnerable` solo depende de `sims-vulnerable`; dentro de la zona segura `secure` depende
+  de `secrets-broker`, `sims-secure`, `dynamodb-local` sano y `dynamodb-init` terminado con éxito; no
+  hay `depends_on` entre zonas. Detalle y limitaciones en ADR-0009 y ADR-0008.
 - **Simulados independientes:** `sims-vulnerable` deriva en runtime la credencial sintética que está
   escrita en `FleetSec.Api.Vulnerable/FleetPay.cs`; `sims-secure` recibe del broker una credencial
   FleetPay aleatoria e independiente. `secrets-broker` ya no contiene ni el código fuente vulnerable
@@ -124,6 +125,19 @@ flowchart LR
   solo al cambiar de estado, estructurados, de baja cardinalidad y sin PII; el límite global sigue
   siendo solo detección/alerta. Detalle y riesgo residual (límites por réplica durante la
   degradación, sin garantía distribuida) en ADR-0008 y `docs/findings.md` V-07.
+- **Mínimo privilegio y arranque ordenado de DynamoDB (revisión PR #2):** Secure no crea ni modifica
+  tablas ni TTL; solo ejecuta `GetItem`, `PutItem` y `DeleteItem` sobre la tabla configurada (en AWS
+  `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:DeleteItem` sobre su ARN, sin `dynamodb:*` ni
+  administración; Terraform/IAM y ALB quedan pendientes de los bloques 4 y 5 en el plan local). El
+  inicializador one-shot idempotente `lab/FleetSec.DynamoInit` crea la tabla (`pk` string) y el TTL
+  `ttl` dentro del laboratorio; la expiración lógica decide por ventana/bloqueo/strikes y no depende
+  del borrado asíncrono del TTL. `dynamodb-local` tiene healthcheck por API real (`ListTables`),
+  `dynamodb-init` espera `service_healthy`, y `secure` espera `service_completed_successfully` antes
+  de arrancar; su healthcheck de compose usa `/api/v1/health/ready`. `/api/v1/health/live` (y
+  `/api/v1/health`) siempre responde `200` sin consultar DynamoDB; `/api/v1/health/ready` responde
+  `200` en estado `ready` o `degraded` durante una caída transitoria y `503 not_ready` ante errores
+  permanentes, reevaluado en segundo plano sin consulta lenta por petición y sin reiniciar cuando la
+  tabla o los permisos se corrigen.
 - La red del lab usa `203.0.113.0/24` (**TEST-NET-3 / RFC 5737, reservado para documentación, NO es
   internet público**), dividida en cuatro `/26` internos (zona e ingreso de cada zona); las redes de
   borde de los proxies usan subredes asignadas por Docker. Se mantiene como **red sintética del
@@ -139,7 +153,8 @@ Servicios y puertos en el host (todos en **127.0.0.1**, nunca en la interfaz de 
 | `vulnerable` (vía `vulnerable-edge-proxy`) | http://127.0.0.1:18001 | `FleetSec.Api.Vulnerable` |
 | `secure` (vía `secure-edge-proxy`) | http://127.0.0.1:18002 | `FleetSec.Api.Secure` |
 | `sims-vulnerable` (vía `vulnerable-edge-proxy`) | 18081 (`fleetpay-sim`) | simulado de la zona vulnerable (credencial sintética de V-10); `diag-sim`/`metadata-sim` quedan solo internos |
-| `dynamodb-local` (vía `secure-edge-proxy`) | http://127.0.0.1:18000 | DynamoDB Local (zona segura) para réplicas del rate limiter y pruebas del host |
+| `dynamodb-local` (vía `secure-edge-proxy`) | http://127.0.0.1:18000 | DynamoDB Local (zona segura) para `secure`, réplicas del rate limiter y pruebas del host |
+| `dynamodb-init` | one-shot interno | Inicializador idempotente de tabla y TTL antes de Secure; no publicado |
 | `sims-secure` | interno `fleetpay-sim:8081`, `diag-sim:8080`, `metadata-sim:8082` | simulados de la zona segura (credencial FleetPay del broker); no publicado al host |
 | `secrets-broker` | interno `https://secrets-broker:8443` (mTLS) y CA `http://secrets-broker:8090/ca` | Broker de secretos en memoria; no publicado al host |
 
@@ -174,7 +189,8 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `regression-logging-v08` | Logs reales: Secure solo registra `driver_id`; Vulnerable sigue filtrando PII |
 | `secure-hardening-check` | Chequeo estático + sondas de runtime de la familia de fallas de Secure |
 | `secure-startup-jwt-key` | Secure no arranca sin clave / con clave débil o conocida; arranca y valida JWT con clave válida |
-| `regression-rate-limit-v07` | Capas por IP, IP+cuenta y cuenta (HMAC) con bloqueo progresivo, expiración, sin enumeración; global solo detección/alerta que no bloquea; muchas IPs contra una cuenta; **dos réplicas con DynamoDB Local**; degradación controlada con Dynamo detenido/inalcanzable (login legítimo 200, 429 por IP y por cuenta), dos réplicas con límites locales separados, eventos únicos sin PII, retorno a DynamoDB conservando contadores, error permanente visible 500 y saturación de memoria acotada (42/42) |
+| `regression-rate-limit-v07` | Capas por IP, IP+cuenta y cuenta (HMAC) con bloqueo progresivo, expiración, sin enumeración; global solo detección/alerta que no bloquea; muchas IPs contra una cuenta; **dos réplicas con DynamoDB Local** y tablas creadas por el inicializador; el escenario F falla explícitamente si alguna réplica degrada; degradación controlada con Dynamo detenido/inalcanzable (login legítimo 200, 429 por IP y por cuenta), dos réplicas con límites locales separados, eventos únicos sin PII, retorno a DynamoDB conservando contadores, error permanente visible 500 y saturación de memoria acotada (42/42) |
+| `regression-startup-readiness` | Orden real de Compose (DynamoDB Local sano por API real -> inicializador exitoso -> Secure listo), inicializador idempotente, Secure sin operaciones de administración de tablas, arranque con DynamoDB caído vivo y listo degradado, tabla inexistente viva pero no lista (503) y regreso a lista sin reinicio (6/6) |
 | `regression-client-ip` | XFF falsificado/rotado desde conexión no confiable no cambia la IP; con proxy confiable el prefijo falsificado no prevalece sobre la IP agregada; sin proxy confiable se usa la IP de la conexión |
 | `isolation-zones` | 30/30: dos zonas en redes `internal` separadas (cargas solo zona+ingreso, proxies solo ingreso+borde), sin red compartida ni dependencias cruzadas; Vulnerable no resuelve ni conecta a broker/Secure; SSRF de Vulnerable falla por red (502) y sigue llegando a su metadata-sim; contenedor no autorizado que se presenta como `CN=secure` (CSR o autofirmado) no obtiene secretos; cadena cliente validada contra la CA y `/ca` solo expone el certificado público; Secure obtiene sus 3 secretos y sims-secure solo FleetPay; SSRF de Secure rechaza broker/secure con 400 |
 | `host-isolation` | 11/11: Vulnerable y sims-vulnerable sin ruta por defecto; no alcanzan `host.docker.internal` ni los gateways en puertos de fleetsec; el SSRF de Vulnerable a esos destinos falla (502) sin consultar puertos de otros proyectos; demo y PoC siguen respondiendo en `127.0.0.1`; solo los dos proxies publican exactamente 18001/18081 y 18002/18000 |
@@ -182,9 +198,9 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `exposure-check` | Puertos solo en loopback: no responden en la IP de la LAN |
 | `gitleaks-*` | Detecta la credencial sintética sin config, la ignora con `.gitleaks.toml` solo en valor+archivo exactos (`condition=AND`), detecta otro secreto y detecta el mismo valor copiado a otra ruta |
 | `secret-leak-check` | Verifica que ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparezca en `evidence/`, `local/results/`, `local/logs/` ni en logs de contenedores |
-| `dotnet-restore-locked` | `dotnet restore --locked-mode` en los 6 proyectos (incluye `FleetSec.EdgeProxy`) |
-| `dotnet-test-secure` | Pruebas xunit (177: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, degradación controlada/clasificador con errores envueltos y fail-closed/circuito/memoria acotada, cancelación del token por timeout, recuperación concurrente determinista, global detect-only, DynamoDB Local, logging, hardening) |
-| `lab-setup-check` | 24/24: compose sin variables exportadas, sin `.env`, sin secretos en entorno/mounts/archivos, broker en memoria; privilegios mínimos (sin privileged, sin host network ni Docker socket, `CapDrop=ALL`, sin `CapAdd`, `no-new-privileges`, usuario no root, y en runtime `uid != 0`, `CapEff` vacío, `NoNewPrivs=1`); tras `docker compose down` sin contenedores, volúmenes, redes ni archivos con secretos; nuevo `up` regenera claves y deja el stack para el escaneo de secretos |
+| `dotnet-restore-locked` | `dotnet restore --locked-mode` en los 7 proyectos (incluye `FleetSec.EdgeProxy` y `FleetSec.DynamoInit`) |
+| `dotnet-test-secure` | Pruebas xunit (185: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, degradación controlada/clasificador con errores envueltos y fail-closed/circuito/memoria acotada, cancelación del token por timeout, recuperación concurrente determinista, inicializador idempotente, expiración lógica sin TTL, solo operaciones de datos, readiness vivo/listo y recuperación sin reinicio, global detect-only, DynamoDB Local, logging, hardening) |
+| `lab-setup-check` | 24/24: compose sin variables exportadas, sin `.env`, sin secretos en entorno/mounts/archivos, broker en memoria; 8 contenedores activos más el inicializador one-shot completado; privilegios mínimos (sin privileged, sin host network ni Docker socket, `CapDrop=ALL`, sin `CapAdd`, `no-new-privileges`, usuario no root, y en runtime `uid != 0`, `CapEff` vacío, `NoNewPrivs=1`); tras `docker compose down` sin contenedores, volúmenes, redes ni archivos con secretos; nuevo `up` regenera claves y deja el stack para el escaneo de secretos |
 
 Para bajar el entorno: `docker compose down`.
 
@@ -192,7 +208,9 @@ Para bajar el entorno: `docker compose down`.
 
 | Método y ruta | Auth | V-ID |
 |---|---|---|
-| `GET /api/v1/health` | anónimo | — |
+| `GET /api/v1/health` | anónimo | vivo (compatibilidad) |
+| `GET /api/v1/health/live` | anónimo | vivo, no depende de DynamoDB |
+| `GET /api/v1/health/ready` | anónimo | listo (200 ready/degraded, 503 not_ready) |
 | `GET /api/v1/openapi.yaml` | anónimo | — |
 | `POST /api/v1/auth/login` | anónimo | V-07 (throttling), V-08 (logs) |
 | `GET /api/v1/auth/me` | JWT | V-02 (alg:none) |
@@ -487,6 +505,23 @@ verificó si GitHub inspeccionó o no el valor sintético.
     timeout adentro abría la degradación. Detectado en revisión del PR #2; corregido dando prioridad
     a permisos/configuración (también dentro de `AggregateException`) y cubierto con pruebas de
     regresión de clasificador y de `DegradingRateLimitStore` fail-closed sin memoria local.
+41. **Tabla y TTL creados en runtime dentro del presupuesto del primer login (causa del fallo del
+    escenario F).** La primera corrida de evidencia falló el escenario F de forma intermitente:
+    `replica1=401,401 replica2=401` porque la réplica 1 degradó durante la creación de la tabla y el
+    TTL dentro de los 3 s del primer login (`auth.rate_limit.degraded reason=timeout`), y la réplica 2
+    ya no vio el contador compartido. Reproducido en frío con los logs de la réplica; los logs de la
+    corrida fallida original ya no existían (fueron sobrescritos por la corrida siguiente y los
+    contenedores temporales se eliminan). Se movió la provisión a un inicializador one-shot
+    idempotente (`FleetSec.DynamoInit`), Secure solo hace operaciones de datos (GetItem/PutItem/
+    DeleteItem) y Compose ordena DynamoDB Local sano -> inicializador -> Secure; en el escenario F
+    toda degradación se reporta como fallo explícito.
+42. **Un único endpoint de salud sin distinguir vivo de listo.** `/api/v1/health` respondía 200
+    siempre, incluso con tabla inexistente o permisos denegados, y no había reevaluación automática
+    ni orden de arranque en compose. Se separaron `/api/v1/health/live` y `/api/v1/health/ready`
+    (503 solo por error permanente), se agregó `RateLimitReadinessMonitor` con sonda de lectura en
+    segundo plano y presupuesto acotado, y healthchecks oficiales de Compose (API real de DynamoDB
+    Local y estado ready de Secure). Queda documentado en ADR-0008 y anotado como pendiente de los
+    bloques 4 y 5 (Terraform/IAM mínimo y ALB) en el plan local.
 
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 
@@ -505,8 +540,8 @@ funciona o no está permitido y queda registrado en el archivo local del plan.
 ## 9. Desafíos y próximos pasos
 
 Desafíos encontrados en la revisión: las capas de rate limit necesitan estado compartido y expirar
-siempre (se resolvió con DynamoDB TTL y escrituras condicionales, con fallback conservador ante
-contención); una caída de DynamoDB no puede tumbar el login ni quedar abierta (se resolvió con
+siempre (se resolvió con expiración lógica por marcas de tiempo, TTL solo como limpieza asíncrona y
+escrituras condicionales, con fallback conservador ante contención); una caída de DynamoDB no puede tumbar el login ni quedar abierta (se resolvió con
 circuito por réplica, clasificación transitoria/permanente, memoria local acotada que no expulsa
 bloqueos activos y conserva contadores degradados, ADR-0008); el límite global debía ser solo
 detección/métrica/alerta y no un punto caliente (se resolvió con un contador local por réplica y log
