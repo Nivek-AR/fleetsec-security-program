@@ -1,6 +1,6 @@
 # command: python poc/verify_cvss.py
-# date_utc: 2026-12-26T20:21:32Z
-# commit: 679e67f
+# date_utc: 2026-12-26T23:05:43Z
+# commit: 1ccf754
 # exit_code: 0
 
 ID    Vector                                                    Score  PDF ref  Severity  Declared  PDF diff

@@ -1,12 +1,12 @@
 # command: python poc/tests/legit_flows.py --json-output local/results/legit-flows.json
-# date_utc: 2026-12-26T20:21:25Z
-# commit: 679e67f
+# date_utc: 2026-12-26T23:05:33Z
+# commit: 1ccf754
 # exit_code: 0
 
 Flujo legítimo                                            Resultado Evidencia
 --------------------------------------------------------------------------------------------------------------
 health reporta el servicio esperado                       PASS      HTTP 200 service=FleetSec.Api.Secure
-OpenAPI v1 servido por la API                             PASS      HTTP 200 bytes=14670
+OpenAPI v1 servido por la API                             PASS      HTTP 200 bytes=16644
 login con usuario semilla ficticio                        PASS      HTTP 200 role=driver
 login con contraseña incorrecta -> 401                    PASS      HTTP 401
 /auth/me devuelve la sesión                               PASS      HTTP 200 {'id': 1, 'username': 'conductor.demo', 'role': 'driver'}

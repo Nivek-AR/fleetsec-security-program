@@ -1,6 +1,6 @@
 # command: python poc/tests/lab_setup_check.py --json-output local/results/lab-setup.json
-# date_utc: 2026-12-26T20:28:56Z
-# commit: 679e67f
+# date_utc: 2026-12-26T23:15:15Z
+# commit: 1ccf754
 # exit_code: 0
 
 Caso                                                                          Resultado Detalle
@@ -10,7 +10,7 @@ compose.yaml needs no exported secret and has no top-level volumes            PA
 compose passes no secret values in environment variables (only non-secret _URL sources)PASS      secret_env=none
 compose mounts no volumes (secrets are not stored on disk)                    PASS      services_with_volumes=none
 compose.yaml contains no synthetic credential literal                         PASS      no fpk_live_ literal
-fleetsec lab containers are running                                           PASS      containers=8
+fleetsec lab containers are running and the one-shot initializer completed successfullyPASS      containers=9 running=8 init_status=exited init_exit=0
 no running container carries lab secrets in Docker configuration (Config.Env) PASS      env_leaks=none
 no running container mounts a secret file or volume                           PASS      mounts=none
 no running container writes secret files in its writable layer                PASS      file_leaks=none
@@ -20,14 +20,14 @@ all containers drop ALL capabilities and add none (no NET_ADMIN/NET_RAW)      PA
 all containers enforce no-new-privileges                                      PASS      issues=none
 all containers run as a non-root user                                         PASS      issues=none
 no container mounts the Docker socket                                         PASS      issues=none
-runtime: every container has uid!=0, empty CapEff and NoNewPrivs=1            PASS      issues=none
+runtime: every running container has uid!=0, empty CapEff and NoNewPrivs=1    PASS      issues=none
 broker generates secrets in memory and logs only fingerprints (never values)  PASS      fingerprints=present values_leaked=False
 documented shutdown `docker compose down` succeeds                            PASS      exit=0
 after shutdown: no fleetsec containers remain                                 PASS      containers=none
 after shutdown: no lab-secrets or fleetsec volumes remain                     PASS      volumes=none
 after shutdown: all fleetsec lab networks are gone                            PASS      networks_present=none
 after shutdown: repository has no .env or secret-named files                  PASS      env_files=none secret_files=none
-a fresh up regenerates new random JWT and account HMAC keys in memory         PASS      first_jwt=D20E48B91C4BA8C7 second_jwt=6741C3B21FA9F2B1 first_hmac=7C2B66138A097C60 second_hmac=7D968868731E71D6
+a fresh up regenerates new random JWT and account HMAC keys in memory         PASS      first_jwt=76321E3DCF6A9057 second_jwt=4966FA4C3EF65295 first_hmac=B253FED2D5E5DD1E second_hmac=C056B908C6222277
 fresh stack is left running for the subsequent secret-in-evidence scan        PASS      stack_running=True
 
 Lab setup check PASS: 24 of 24

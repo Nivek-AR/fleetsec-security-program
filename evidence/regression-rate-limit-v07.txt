@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_rate_limit.py --json-output local/results/regression-rate-limit.json
-# date_utc: 2026-12-26T20:22:17Z
-# commit: 679e67f
+# date_utc: 2026-12-26T23:06:30Z
+# commit: 1ccf754
 # exit_code: 0
 
 Caso                                                                  Resultado Detalle
@@ -17,8 +17,8 @@ a different IP would be unaffected (single client here, so the layer is per IP k
 exceeding the global threshold never rejects attempts (detection only)PASS      statuses=[401, 401, 401, 401, 401] then 401
 another legitimate user still logs in after the global threshold is exceededPASS      HTTP 200 role=supervisor
 global threshold emits a detect_only alert/metric log line            PASS      log line present
-blocks grow progressively and never exceed the configured maximum     PASS      first=401 block1=2s block2=2s after_expiry=401 next_block=2s
-two replicas share the IP+account rate-limit state through DynamoDB LocalPASS      replica1=401,401 replica2=429 retry_after=10
+blocks grow progressively and never exceed the configured maximum     PASS      first=401 second=429 third=429 block1=2s block2=2s after_expiry=401 fourth=429 next_block=2s
+two replicas share the IP+account rate-limit state through DynamoDB LocalPASS      replica1=401,401 replica2=429 retry_after=10 degraded=[0, 0] store_errors=[0, 0]
 a different account is still served by the second replica             PASS      HTTP 200
 many IPs against the same account hit the per-account layer           PASS      statuses=[401, 401, 401] then 429 retry_after=5
 another account still works while the attacked account is blocked     PASS      HTTP 200
@@ -29,7 +29,7 @@ another account is still served by the second replica while one is blockedPASS  
 legitimate login works while DynamoDB is unreachable (controlled local degradation)PASS      HTTP 200 role=supervisor
 many IPs against one account receive 429 during degradation (per-account local layer)PASS      statuses=[401, 401, 429]
 another account still logs in during degradation                      PASS      HTTP 200
-degradation emits one structured event on transition, never recovered PASS      degraded=1 recovered=0 reason=unavailable
+degradation emits one structured event on transition, never recovered PASS      degraded=1 recovered=0 reason=timeout
 degradation logs contain no usernames, passwords, tokens or PII       PASS      no PII markers in logs
 brute force from one IP receives 429 during degradation (per-IP local layer)PASS      statuses=[401, 401, 429]
 two replicas keep their own local limits during degradation (no shared guarantee)PASS      replicas=[[401, 401, 429], [401, 401, 429]]
@@ -44,7 +44,7 @@ after recovery shared DynamoDB state is used again across replicas    PASS      
 no duplicate degradation or recovery events after more requests       PASS      degraded=1 recovered=1
 degradation and recovery logs contain no usernames, passwords, tokens or PIIPASS      no PII markers in recovery logs
 configuration/permission error is visible as 500 internal_error, not a degradationPASS      HTTP 500 body={'error': 'internal_error'}
-permanent store error logs fail_closed and never degraded/recovered   PASS      store_error=1 degraded=0
+permanent store error logs fail_closed and never degraded/recovered   PASS      store_error=2 degraded=0
 saturated local memory rejects new keys with 429 (no 500, not open) and keeps existing key workingPASS      first=429 second=429 existing=200 new_ip=429
 memory saturation is observable once per episode without PII          PASS      saturated_events=1
 
