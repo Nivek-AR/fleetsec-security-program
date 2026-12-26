@@ -523,6 +523,14 @@ verificó si GitHub inspeccionó o no el valor sintético.
     Local y estado ready de Secure). Queda documentado en ADR-0008 y anotado como pendiente de los
     bloques 4 y 5 (Terraform/IAM mínimo y ALB) en el plan local.
 
+43. **Ventana demasiado corta frente al costo real de PBKDF2 en la regresión V-07.** El escenario E
+    de `regression_rate_limit.py` usaba ventana de 2 s con logins de ~1 s (600.000 iteraciones); en
+    corridas frías el cuarto intento podía cruzar la ventana antes de contar y devolver `401` en vez
+    del `429` progresivo (`next_block=0s`). Detectado en las corridas frías de evidencia; se amplió la
+    ventana del escenario a 6 s y la espera de expiración a 6.3 s sin reintentos, sin ocultar
+    eventos y sin tocar el presupuesto de timeout de producción; el detalle ahora reporta cada
+    estado observado.
+
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 
 La respuesta a incidentes en producción (aislamiento, erradicación, comunicación a la SIC y a los
