@@ -112,6 +112,12 @@ builder.Services
 builder.Services.AddAuthorization();
 builder.Services.Configure<KeyManagementOptions>(options => options.XmlRepository = new InMemoryXmlRepository());
 var rateLimitOptions = RateLimitOptions.FromEnvironment();
+builder.Services.AddSingleton<IRateLimitStore>(sp =>
+    RateLimiter.CreateStore(
+        rateLimitOptions,
+        sp.GetRequiredService<ILoggerFactory>().CreateLogger("RateLimitStore")));
+builder.Services.AddHostedService(sp =>
+    new RateLimitReadinessMonitor(sp.GetRequiredService<IRateLimitStore>(), rateLimitOptions));
 
 var allowedOrigins = (Environment.GetEnvironmentVariable("CORS_ALLOWED_ORIGINS") ?? "https://app.fleetsec.example.test")
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -127,8 +133,7 @@ if (forwardedHeadersConfig is not null)
     app.UseForwardedHeaders();
 }
 
-var rateLimitLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RateLimitStore");
-var rateLimitStore = RateLimiter.CreateStore(rateLimitOptions, rateLimitLogger);
+var rateLimitStore = app.Services.GetRequiredService<IRateLimitStore>();
 var rateLimiter = new RateLimiter(
     rateLimitStore,
     rateLimitOptions,
@@ -199,6 +204,31 @@ app.MapGet("/api/v1/health", () => Results.Json(new
     service = "FleetSec.Api.Secure",
     version = "1.0.0",
 }));
+
+app.MapGet("/api/v1/health/live", () => Results.Json(new
+{
+    status = "ok",
+    service = "FleetSec.Api.Secure",
+    version = "1.0.0",
+}));
+
+app.MapGet("/api/v1/health/ready", () =>
+{
+    var readiness = rateLimitStore is IRateLimitReadinessProvider provider
+        ? provider.GetReadiness()
+        : RateLimitReadiness.Ready();
+    var body = new
+    {
+        status = readiness.Status,
+        ready = readiness.IsReady,
+        reason = readiness.Reason,
+        service = "FleetSec.Api.Secure",
+        version = "1.0.0",
+    };
+    return readiness.IsReady
+        ? Results.Json(body)
+        : Results.Json(body, statusCode: StatusCodes.Status503ServiceUnavailable);
+});
 
 app.MapGet("/api/v1/openapi.yaml", () =>
     File.Exists(openApiPath)

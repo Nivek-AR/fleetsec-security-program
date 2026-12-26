@@ -11,7 +11,7 @@ namespace FleetSec.Api.Secure.RateLimiting;
 /// existing counters keep their state until they expire. Saturation is observable once per
 /// capacity episode through a structured low-cardinality log event.
 /// </summary>
-public sealed class InMemoryRateLimitStore : IRateLimitStore
+public sealed class InMemoryRateLimitStore : IRateLimitStore, IRateLimitReadinessProvider
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
@@ -31,6 +31,8 @@ public sealed class InMemoryRateLimitStore : IRateLimitStore
     }
 
     public int Capacity => _maxEntries;
+
+    public RateLimitReadiness GetReadiness() => RateLimitReadiness.Ready();
 
     public int Count
     {

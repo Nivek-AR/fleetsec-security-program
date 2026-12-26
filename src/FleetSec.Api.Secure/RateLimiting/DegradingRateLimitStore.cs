@@ -12,7 +12,7 @@ namespace FleetSec.Api.Secure.RateLimiting;
 /// masquerade as a degradation. Counters created in the fallback during an outage are overlaid
 /// on top of the recovered primary store until they expire or are explicitly reset.
 /// </summary>
-public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
+public sealed class DegradingRateLimitStore : IRateLimitStore, IRateLimitReadinessProvider, IDisposable
 {
     private enum CircuitState
     {
@@ -37,6 +37,8 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
     private long _openUntilMs;
     private bool _probeInFlight;
     private bool _disposed;
+    private bool _permanentlyNotReady;
+    private RateLimitReadiness _readiness = RateLimitReadiness.Starting();
 
     public DegradingRateLimitStore(
         IRateLimitStore primary,
@@ -63,6 +65,14 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
         }
     }
 
+    public RateLimitReadiness GetReadiness()
+    {
+        lock (_gate)
+        {
+            return _readiness;
+        }
+    }
+
     public async Task<RateLimitDecision> HitAsync(string key, RateLimitRule rule, CancellationToken cancellationToken = default)
     {
         var route = AcquireRoute();
@@ -80,7 +90,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
                 return await HitWithOverlayAsync(key, rule, probe.Value, cancellationToken);
             }
 
-            CompleteProbe(success: false);
+            CompleteProbe(success: false, probe.Failure.Kind, probe.Failure.Reason);
             if (probe.Failure.Kind == RateLimitFailureKind.Permanent)
             {
                 LogPermanentFailure(probe.Failure);
@@ -93,11 +103,13 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
         var primaryResult = await TryPrimaryAsync(token => _primary.HitAsync(key, rule, token), cancellationToken);
         if (primaryResult.Success)
         {
+            MarkReady();
             return await HitWithOverlayAsync(key, rule, primaryResult.Value, cancellationToken);
         }
 
         if (primaryResult.Failure.Kind == RateLimitFailureKind.Permanent)
         {
+            MarkNotReady(primaryResult.Failure.Reason);
             LogPermanentFailure(primaryResult.Failure);
             Rethrow(primaryResult.Exception!);
         }
@@ -123,7 +135,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
                 return await PeekWithOverlayAsync(key, rule, probe.Value, cancellationToken);
             }
 
-            CompleteProbe(success: false);
+            CompleteProbe(success: false, probe.Failure.Kind, probe.Failure.Reason);
             if (probe.Failure.Kind == RateLimitFailureKind.Permanent)
             {
                 LogPermanentFailure(probe.Failure);
@@ -136,11 +148,13 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
         var primaryResult = await TryPrimaryAsync(token => _primary.PeekAsync(key, rule, token), cancellationToken);
         if (primaryResult.Success)
         {
+            MarkReady();
             return await PeekWithOverlayAsync(key, rule, primaryResult.Value, cancellationToken);
         }
 
         if (primaryResult.Failure.Kind == RateLimitFailureKind.Permanent)
         {
+            MarkNotReady(primaryResult.Failure.Reason);
             LogPermanentFailure(primaryResult.Failure);
             Rethrow(primaryResult.Exception!);
         }
@@ -174,7 +188,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
                 return;
             }
 
-            CompleteProbe(success: false);
+            CompleteProbe(success: false, probe.Failure.Kind, probe.Failure.Reason);
             if (probe.Failure.Kind == RateLimitFailureKind.Permanent)
             {
                 LogPermanentFailure(probe.Failure);
@@ -194,12 +208,14 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
             cancellationToken);
         if (primaryResult.Success)
         {
+            MarkReady();
             await _fallback.ResetAsync(key, cancellationToken);
             return;
         }
 
         if (primaryResult.Failure.Kind == RateLimitFailureKind.Permanent)
         {
+            MarkNotReady(primaryResult.Failure.Reason);
             LogPermanentFailure(primaryResult.Failure);
             Rethrow(primaryResult.Exception!);
         }
@@ -256,7 +272,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
         catch
         {
             // Caller cancellation must not leave the single probe slot stuck.
-            CompleteProbe(success: false);
+            CompleteProbe(success: false, failureKind: null, failureReason: null);
             throw;
         }
     }
@@ -340,6 +356,10 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
 
             _openUntilMs = NowMs() + (long)_options.BreakerOpenDuration.TotalMilliseconds;
             _probeInFlight = false;
+            if (!_permanentlyNotReady)
+            {
+                _readiness = RateLimitReadiness.Degraded(ReasonText(reason));
+            }
         }
 
         if (changed)
@@ -350,7 +370,7 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
         }
     }
 
-    private void CompleteProbe(bool success)
+    private void CompleteProbe(bool success, RateLimitFailureKind? failureKind = null, RateLimitFailureReason? failureReason = null)
     {
         var recovered = false;
         lock (_gate)
@@ -365,10 +385,21 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
                 }
 
                 _openUntilMs = 0;
+                _permanentlyNotReady = false;
+                _readiness = RateLimitReadiness.Ready();
             }
             else
             {
                 _openUntilMs = NowMs() + (long)_options.BreakerOpenDuration.TotalMilliseconds;
+                if (failureKind == RateLimitFailureKind.Permanent)
+                {
+                    _permanentlyNotReady = true;
+                    _readiness = RateLimitReadiness.NotReady(ReasonText(failureReason ?? RateLimitFailureReason.Unexpected));
+                }
+                else if (failureReason is not null && !_permanentlyNotReady)
+                {
+                    _readiness = RateLimitReadiness.Degraded(ReasonText(failureReason ?? RateLimitFailureReason.Unavailable));
+                }
             }
         }
 
@@ -376,6 +407,24 @@ public sealed class DegradingRateLimitStore : IRateLimitStore, IDisposable
         {
             _logger.LogInformation(
                 "auth.rate_limit.recovered store=dynamodb fallback=local_memory action=recover");
+        }
+    }
+
+    private void MarkReady()
+    {
+        lock (_gate)
+        {
+            _permanentlyNotReady = false;
+            _readiness = RateLimitReadiness.Ready();
+        }
+    }
+
+    private void MarkNotReady(RateLimitFailureReason reason)
+    {
+        lock (_gate)
+        {
+            _permanentlyNotReady = true;
+            _readiness = RateLimitReadiness.NotReady(ReasonText(reason));
         }
     }
 

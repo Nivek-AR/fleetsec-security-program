@@ -740,6 +740,118 @@ public class RateLimitResilienceTests
     }
 
     [Fact]
+    public void Memory_store_is_always_ready()
+    {
+        var store = new InMemoryRateLimitStore(10, new ManualTimeProvider(), new RecordingLogger());
+
+        Assert.Equal(RateLimitReadiness.Ready(), store.GetReadiness());
+    }
+
+    [Fact]
+    public async Task Transient_failure_keeps_readiness_ready_degraded_and_recovers_without_restart()
+    {
+        var time = new ManualTimeProvider();
+        var logger = new RecordingLogger();
+        var healthy = false;
+        var primary = new FakeStore
+        {
+            HitHandler = (_, rule, _) => healthy
+                ? Task.FromResult(RateLimitDecision.Allow(rule.Name))
+                : Task.FromException<RateLimitDecision>(new HttpRequestException("dynamo down")),
+            PeekHandler = (_, rule, _) => healthy
+                ? Task.FromResult(RateLimitDecision.Allow(rule.Name))
+                : Task.FromException<RateLimitDecision>(new HttpRequestException("dynamo down")),
+        };
+        var fallback = new InMemoryRateLimitStore(100, time, logger);
+        var options = Options(breakerSeconds: 30);
+        var store = new DegradingRateLimitStore(primary, fallback, options, logger, time);
+        var monitor = new RateLimitReadinessMonitor(store, options, time);
+
+        Assert.Equal(RateLimitReadiness.Starting(), store.GetReadiness());
+
+        var decision = await store.HitAsync("acct:k", Rule());
+        Assert.True(decision.Allowed);
+        Assert.Equal(RateLimitReadiness.Degraded("unavailable"), store.GetReadiness());
+
+        healthy = true;
+        time.Advance(TimeSpan.FromSeconds(31));
+        await monitor.ProbeOnceAsync();
+
+        Assert.Equal(RateLimitReadiness.Ready(), store.GetReadiness());
+        Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.degraded"));
+        Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.recovered"));
+    }
+
+    [Fact]
+    public async Task Permanent_errors_mark_not_ready_and_monitor_returns_to_ready_after_correction()
+    {
+        var cases = new (string Code, HttpStatusCode Status, string ExpectedReason)[]
+        {
+            ("ResourceNotFoundException", HttpStatusCode.BadRequest, "configuration"),
+            ("AccessDeniedException", HttpStatusCode.Forbidden, "access_denied"),
+        };
+
+        foreach (var testCase in cases)
+        {
+            var time = new ManualTimeProvider();
+            var logger = new RecordingLogger();
+            Exception? failure = new AmazonDynamoDBException("store failure")
+            {
+                ErrorCode = testCase.Code,
+                StatusCode = testCase.Status,
+            };
+            var primary = new FakeStore
+            {
+                HitHandler = (_, rule, _) => failure is null
+                    ? Task.FromResult(RateLimitDecision.Allow(rule.Name))
+                    : Task.FromException<RateLimitDecision>(failure),
+                PeekHandler = (_, rule, _) => failure is null
+                    ? Task.FromResult(RateLimitDecision.Allow(rule.Name))
+                    : Task.FromException<RateLimitDecision>(failure),
+            };
+            var fallback = new InMemoryRateLimitStore(100, time, logger);
+            var options = Options(breakerSeconds: 30);
+            var store = new DegradingRateLimitStore(primary, fallback, options, logger, time);
+            var monitor = new RateLimitReadinessMonitor(store, options, time);
+
+            await Assert.ThrowsAsync<AmazonDynamoDBException>(() => store.HitAsync("acct:k", Rule()));
+            Assert.Equal(RateLimitReadiness.NotReady(testCase.ExpectedReason), store.GetReadiness());
+            Assert.Equal(0, fallback.Count);
+
+            await monitor.ProbeOnceAsync();
+            Assert.False(store.GetReadiness().IsReady);
+
+            failure = null;
+            await monitor.ProbeOnceAsync();
+            Assert.Equal(RateLimitReadiness.Ready(), store.GetReadiness());
+            Assert.Equal(2, CountEvents(logger.Messages, "auth.rate_limit.store_error"));
+            Assert.Equal(0, CountEvents(logger.Messages, "auth.rate_limit.degraded"));
+            Assert.Equal(0, CountEvents(logger.Messages, "auth.rate_limit.recovered"));
+        }
+    }
+
+    [Fact]
+    public async Task Starting_store_becomes_ready_degraded_when_primary_is_down_at_startup()
+    {
+        var time = new ManualTimeProvider();
+        var logger = new RecordingLogger();
+        var primary = new FakeStore
+        {
+            PeekHandler = (_, _, _) => Task.FromException<RateLimitDecision>(new IOException("network down")),
+        };
+        var fallback = new InMemoryRateLimitStore(100, time, logger);
+        var options = Options(breakerSeconds: 30);
+        var store = new DegradingRateLimitStore(primary, fallback, options, logger, time);
+        var monitor = new RateLimitReadinessMonitor(store, options, time);
+
+        Assert.Equal(RateLimitReadiness.Starting(), store.GetReadiness());
+        await monitor.ProbeOnceAsync();
+
+        Assert.Equal(RateLimitReadiness.Degraded("unavailable"), store.GetReadiness());
+        Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.degraded"));
+    }
+
+    [Fact]
     public async Task Saturated_memory_store_keeps_existing_counters_and_rejects_new_keys_observably()
     {
         var time = new ManualTimeProvider();

@@ -89,7 +89,9 @@ services:
       FLEETPAY_URL: http://fleetpay-sim:8081
       DIAG_ALLOWED_HOSTS: diag-sim
       CORS_ALLOWED_ORIGINS: https://app.fleetsec.example.test
-      RATE_LIMIT_STORE: memory
+      RATE_LIMIT_STORE: dynamodb
+      DYNAMODB_SERVICE_URL: http://dynamodb-local:8000
+      DYNAMODB_TABLE: fleetsec-rate-limits
       AUTH_IP_LIMIT: "30"
       AUTH_IP_WINDOW_SECONDS: "60"
       AUTH_IP_ACCOUNT_LIMIT: "5"
@@ -110,6 +112,16 @@ services:
         condition: service_started
       sims-secure:
         condition: service_started
+      dynamodb-local:
+        condition: service_healthy
+      dynamodb-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck-secure.sh", "ready"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
 
   dynamodb-local:
     image: amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
@@ -120,6 +132,35 @@ services:
         ipv4_address: 203.0.113.133
       secure-ingress:
         ipv4_address: 203.0.113.202
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -X POST http://127.0.0.1:8000/ -H 'Content-Type: application/x-amz-json-1.0' -H 'X-Amz-Target: DynamoDB_20120810.ListTables' -H 'Authorization: AWS4-HMAC-SHA256 Credential=local/20261226/us-east-1/dynamodb/aws4_request, SignedHeaders=host;x-amz-date;x-amz-target, Signature=0000' -d '{}' | grep -q TableNames"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+      start_period: 2s
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  dynamodb-init:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.dynamo-init
+    container_name: fleetsec-dynamodb-init
+    networks:
+      secure-zone:
+        ipv4_address: 203.0.113.134
+    environment:
+      DYNAMODB_SERVICE_URL: http://dynamodb-local:8000
+      DYNAMODB_TABLE: fleetsec-rate-limits
+      DYNAMODB_TTL_ATTRIBUTE: ttl
+      AWS_REGION: us-east-1
+    depends_on:
+      dynamodb-local:
+        condition: service_healthy
+    restart: "no"
     privileged: false
     cap_drop:
       - ALL
