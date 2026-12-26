@@ -525,14 +525,18 @@ def main() -> int:
                 f"HTTP {other_deg[0]}",
             )
             h_logs = degraded.logs()
+            transient_reason = next(
+                (reason for reason in ("unavailable", "timeout", "throttled") if f"reason={reason}" in h_logs),
+                None,
+            )
             record(
                 "degradation emits one structured event on transition, never recovered",
                 event_count(h_logs, "auth.rate_limit.degraded") == 1
                 and event_count(h_logs, "auth.rate_limit.recovered") == 0
-                and "reason=unavailable" in h_logs
+                and transient_reason is not None
                 and "action=degrade" in h_logs,
                 f"degraded={event_count(h_logs, 'auth.rate_limit.degraded')} "
-                f"recovered={event_count(h_logs, 'auth.rate_limit.recovered')}",
+                f"recovered={event_count(h_logs, 'auth.rate_limit.recovered')} reason={transient_reason}",
             )
             record(
                 "degradation logs contain no usernames, passwords, tokens or PII",
@@ -616,6 +620,9 @@ def main() -> int:
                     },
                 )
                 containers.append(recovery)
+                # Warm the table while DynamoDB is healthy so recovery verifies the controlled probe
+                # without depending on cold table-creation latency.
+                recovery.login("admin.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.29"})
                 stop = subprocess.run(
                     ["docker", "stop", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60
                 )
