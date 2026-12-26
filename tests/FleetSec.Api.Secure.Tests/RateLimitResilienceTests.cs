@@ -1,6 +1,7 @@
 using System.Net;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using Amazon.Runtime;
 using FleetSec.Api.Secure.RateLimiting;
 using Microsoft.Extensions.Logging;
 
@@ -105,6 +106,56 @@ public class RateLimitResilienceTests
 
     private static int CountEvents(IEnumerable<string> messages, string marker) =>
         messages.Count(message => message.Contains(marker, StringComparison.Ordinal));
+
+    private static async Task AssertTransientOpensDegradation(
+        Exception exception,
+        RateLimitFailureReason expectedReason,
+        string expectedReasonText)
+    {
+        var failure = RateLimitFailureClassifier.Classify(exception);
+        Assert.Equal(new RateLimitStoreFailure(RateLimitFailureKind.Transient, expectedReason), failure);
+
+        var time = new ManualTimeProvider();
+        var logger = new RecordingLogger();
+        var primary = new FakeStore { HitHandler = (_, _, _) => Task.FromException<RateLimitDecision>(exception) };
+        var fallback = new InMemoryRateLimitStore(100, time, logger);
+        var store = new DegradingRateLimitStore(primary, fallback, Options(), logger, time);
+
+        var decision = await store.HitAsync("acct:k", Rule());
+
+        Assert.True(decision.Allowed);
+        Assert.Equal(1, primary.HitCalls);
+        Assert.Equal(1, fallback.Count);
+        Assert.True(store.IsDegraded);
+        Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.degraded"));
+        Assert.Contains(logger.Messages, message => message.Contains($"reason={expectedReasonText}", StringComparison.Ordinal));
+    }
+
+    private static async Task AssertPermanentFailsClosed(Exception exception, RateLimitFailureReason expectedReason)
+    {
+        var failure = RateLimitFailureClassifier.Classify(exception);
+        Assert.Equal(new RateLimitStoreFailure(RateLimitFailureKind.Permanent, expectedReason), failure);
+
+        var time = new ManualTimeProvider();
+        var logger = new RecordingLogger();
+        var primary = new FakeStore { HitHandler = (_, _, _) => Task.FromException<RateLimitDecision>(exception) };
+        var fallback = new InMemoryRateLimitStore(100, time, logger);
+        var store = new DegradingRateLimitStore(primary, fallback, Options(), logger, time);
+
+        var thrown = await Assert.ThrowsAsync(exception.GetType(), () => store.HitAsync("acct:k", Rule()));
+
+        Assert.Same(exception, thrown);
+        Assert.Equal(1, primary.HitCalls);
+        Assert.Equal(0, fallback.Count);
+        Assert.False(store.IsDegraded);
+        Assert.Equal(0, CountEvents(logger.Messages, "auth.rate_limit.degraded"));
+        Assert.Equal(0, CountEvents(logger.Messages, "auth.rate_limit.recovered"));
+        Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.store_error"));
+        Assert.Contains(logger.Messages, message => message.Contains("kind=permanent", StringComparison.Ordinal));
+        Assert.Contains(logger.Messages, message => message.Contains("action=fail_closed", StringComparison.Ordinal));
+        var reasonText = expectedReason == RateLimitFailureReason.AccessDenied ? "access_denied" : "configuration";
+        Assert.Contains(logger.Messages, message => message.Contains($"reason={reasonText}", StringComparison.Ordinal));
+    }
 
     [Fact]
     public void Transient_failures_are_classified_as_unavailable_timeout_or_throttled()
@@ -451,6 +502,217 @@ public class RateLimitResilienceTests
         Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.store_error"));
         Assert.Contains(logger.Messages, message => message.Contains("kind=permanent", StringComparison.Ordinal));
         Assert.Contains(logger.Messages, message => message.Contains("action=fail_closed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Wrapped_aws_service_network_and_timeout_errors_open_degradation()
+    {
+        await AssertTransientOpensDegradation(
+            new AmazonDynamoDBException("network wrapper", new HttpRequestException("connection refused")),
+            RateLimitFailureReason.Unavailable,
+            "unavailable");
+        await AssertTransientOpensDegradation(
+            new AmazonServiceException("timeout wrapper", new TimeoutException("timed out")),
+            RateLimitFailureReason.Timeout,
+            "timeout");
+        await AssertTransientOpensDegradation(
+            new InternalServerErrorException("network inside service error", new System.Net.Sockets.SocketException()),
+            RateLimitFailureReason.Unavailable,
+            "unavailable");
+    }
+
+    [Fact]
+    public async Task Aggregate_exception_with_transient_inner_opens_degradation()
+    {
+        await AssertTransientOpensDegradation(
+            new AggregateException(new HttpRequestException("network")),
+            RateLimitFailureReason.Unavailable,
+            "unavailable");
+        await AssertTransientOpensDegradation(
+            new AggregateException(new AmazonClientException("sdk timeout", new TaskCanceledException("timeout"))),
+            RateLimitFailureReason.Timeout,
+            "timeout");
+    }
+
+    [Fact]
+    public async Task Aws_access_denied_with_or_without_wrapped_error_fails_closed_without_local_memory()
+    {
+        var cases = new Exception[]
+        {
+            new AmazonDynamoDBException("unauthorized")
+            {
+                ErrorCode = "UnrecognizedClientException",
+                StatusCode = HttpStatusCode.Unauthorized,
+            },
+            new AmazonDynamoDBException("unauthorized", new HttpRequestException("network"))
+            {
+                ErrorCode = "UnrecognizedClientException",
+                StatusCode = HttpStatusCode.Unauthorized,
+            },
+            new AmazonDynamoDBException("denied")
+            {
+                ErrorCode = "AccessDeniedException",
+                StatusCode = HttpStatusCode.Forbidden,
+            },
+            new AmazonDynamoDBException("denied", new IOException("disk failure"))
+            {
+                ErrorCode = "AccessDeniedException",
+                StatusCode = HttpStatusCode.Forbidden,
+            },
+            new AmazonDynamoDBException("denied by code", new TimeoutException("timed out"))
+            {
+                ErrorCode = "AccessDeniedException",
+                StatusCode = HttpStatusCode.BadRequest,
+            },
+        };
+
+        foreach (var exception in cases)
+        {
+            await AssertPermanentFailsClosed(exception, RateLimitFailureReason.AccessDenied);
+        }
+    }
+
+    [Fact]
+    public async Task Permanent_error_inside_aggregate_exception_does_not_become_transient()
+    {
+        var validationWithInner = new AggregateException(
+            new AmazonDynamoDBException("invalid", new IOException("disk failure"))
+            {
+                ErrorCode = "ValidationException",
+                StatusCode = HttpStatusCode.BadRequest,
+            });
+        await AssertPermanentFailsClosed(validationWithInner, RateLimitFailureReason.Configuration);
+
+        var mixed = new AggregateException(
+            new HttpRequestException("network"),
+            new AmazonDynamoDBException("denied", new IOException("disk failure"))
+            {
+                ErrorCode = "AccessDeniedException",
+                StatusCode = HttpStatusCode.Forbidden,
+            });
+        await AssertPermanentFailsClosed(mixed, RateLimitFailureReason.AccessDenied);
+    }
+
+    [Fact]
+    public async Task Expired_operation_budget_cancels_the_token_passed_to_the_shared_store()
+    {
+        var time = new ManualTimeProvider();
+        var logger = new RecordingLogger();
+        var observed = default(CancellationToken);
+        var primary = new FakeStore
+        {
+            HitHandler = async (_, _, cancellationToken) =>
+            {
+                observed = cancellationToken;
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return RateLimitDecision.Allow("never");
+            },
+        };
+        var fallback = new InMemoryRateLimitStore(100, time, logger);
+        var store = new DegradingRateLimitStore(primary, fallback, Options(timeoutMs: 50), logger, time);
+
+        var decision = await store.HitAsync("acct:slow", Rule()).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(decision.Allowed);
+        Assert.True(observed.CanBeCanceled);
+        Assert.True(observed.IsCancellationRequested);
+        Assert.True(store.IsDegraded);
+        Assert.Contains(logger.Messages, message => message.Contains("reason=timeout", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Concurrent_recovery_allows_one_probe_and_uses_local_memory_until_release()
+    {
+        var time = new ManualTimeProvider();
+        var logger = new RecordingLogger();
+        var healthy = false;
+        var probeStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseProbe = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var primaryCalls = 0;
+        var primary = new FakeStore
+        {
+            HitHandler = async (_, rule, _) =>
+            {
+                var call = Interlocked.Increment(ref primaryCalls);
+                if (!healthy)
+                {
+                    throw new HttpRequestException("dynamo down");
+                }
+
+                if (call == 2)
+                {
+                    probeStarted.TrySetResult(true);
+                    await releaseProbe.Task.ConfigureAwait(false);
+                }
+
+                return RateLimitDecision.Allow(rule.Name);
+            },
+        };
+        var fallback = new InMemoryRateLimitStore(1000, time, logger);
+        var store = new DegradingRateLimitStore(
+            primary,
+            fallback,
+            Options(timeoutMs: 60_000, breakerSeconds: 30),
+            logger,
+            time);
+        var rule = Rule(limit: 1000);
+
+        Assert.True((await store.HitAsync("acct:initial", rule)).Allowed);
+        Assert.Equal(1, Volatile.Read(ref primaryCalls));
+        Assert.True(store.IsDegraded);
+
+        healthy = true;
+        time.Advance(TimeSpan.FromSeconds(31));
+
+        const int concurrency = 20;
+        var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = Enumerable.Range(0, concurrency)
+            .Select(index => Task.Run(async () =>
+            {
+                await start.Task.ConfigureAwait(false);
+                return await store.HitAsync($"acct:concurrent-{index}", rule).ConfigureAwait(false);
+            }))
+            .ToArray();
+
+        start.SetResult(true);
+        await probeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var othersCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = 0;
+        foreach (var task in tasks)
+        {
+            _ = task.ContinueWith(
+                _ =>
+                {
+                    if (Interlocked.Increment(ref completed) == concurrency - 1)
+                    {
+                        othersCompleted.TrySetResult(true);
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        await othersCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, Volatile.Read(ref primaryCalls));
+        Assert.Equal(concurrency, fallback.Count);
+        Assert.True(store.IsDegraded);
+        Assert.Equal(0, CountEvents(logger.Messages, "auth.rate_limit.recovered"));
+
+        releaseProbe.SetResult(true);
+        var decisions = await Task.WhenAll(tasks);
+
+        Assert.All(decisions, decision => Assert.True(decision.Allowed));
+        Assert.False(store.IsDegraded);
+        Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.recovered"));
+        Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.degraded"));
+        Assert.Equal(2, Volatile.Read(ref primaryCalls));
+
+        Assert.True((await store.HitAsync("acct:after", rule)).Allowed);
+        Assert.Equal(3, Volatile.Read(ref primaryCalls));
+        Assert.Equal(1, CountEvents(logger.Messages, "auth.rate_limit.recovered"));
     }
 
     [Fact]
