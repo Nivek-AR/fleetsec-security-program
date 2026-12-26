@@ -2,8 +2,11 @@
 """P5 / V-07 regression: progressive login rate limiting on FleetSec.Api.Secure.
 
 Starts dedicated containers from the built image (memory store) with short windows so the
-progression and the expiry are observable, and two replicas on the compose network configured
-with the DynamoDB store to prove that the state is shared between replicas.
+progression and the expiry are observable, and replicas on the compose network configured with the
+DynamoDB store to prove shared state and controlled degradation: with DynamoDB unreachable or
+stopped the login keeps working with bounded local limits, abusive attempts still get 429, events
+only emit on state transitions without PII, recovered degraded counters survive, shared DynamoDB
+resumes, permanent errors stay visible and memory saturation is bounded.
 
 Every container gets a random JWT signing key generated at runtime (never written to the repo).
 """
@@ -28,6 +31,17 @@ from common import SEED_PASSWORD, http  # noqa: E402
 IMAGE = "fleetsec-lab-secure"
 NETWORK = "fleetsec-secure-edge"
 DYNAMO_URL = "http://dynamodb-local:8000"
+DYNAMO_CONTAINER = "fleetsec-dynamodb-local"
+WRONG = "WrongPassword!1"
+PII_MARKERS = (
+    "conductor.demo",
+    "supervisor.demo",
+    "admin.demo",
+    SEED_PASSWORD,
+    WRONG,
+    "access_token",
+    "Bearer ",
+)
 
 BASE_ENV = {
     "JWT_SIGNING_KEY": "",  # filled with a random key per container
@@ -46,6 +60,52 @@ def network_gateway() -> str:
         capture_output=True, text=True, timeout=30,
     )
     return proc.stdout.strip()
+
+
+def wait_dynamo_available(timeout: float = 40.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            response = http("GET", "http://127.0.0.1:18000/")
+            if response.status in (400, 200):
+                return True
+        except Exception:  # noqa: BLE001 - proxy/backend still restarting
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def event_count(logs: str, marker: str) -> int:
+    return logs.count(marker)
+
+
+def has_no_pii(logs: str) -> bool:
+    return not any(marker in logs for marker in PII_MARKERS)
+
+
+def degrade_scenario_env(gateway: str, shared_hmac: str | None = None, **overrides) -> dict:
+    env = {
+        "RATE_LIMIT_STORE": "dynamodb",
+        "DYNAMODB_SERVICE_URL": "http://127.0.0.1:9",
+        "DYNAMODB_TABLE": f"fleetsec-rl-degrade-{uuid.uuid4().hex[:8]}",
+        "AUTH_DYNAMO_TIMEOUT_MS": "500",
+        "AUTH_DYNAMO_MAX_RETRIES": "0",
+        "AUTH_DYNAMO_BREAKER_SECONDS": "30",
+        "TRUSTED_PROXIES": gateway,
+        "AUTH_IP_LIMIT": "1000",
+        "AUTH_IP_WINDOW_SECONDS": "60",
+        "AUTH_IP_ACCOUNT_LIMIT": "1000",
+        "AUTH_IP_ACCOUNT_WINDOW_SECONDS": "60",
+        "AUTH_ACCOUNT_LIMIT": "1000",
+        "AUTH_ACCOUNT_WINDOW_SECONDS": "60",
+        "AUTH_GLOBAL_LIMIT": "1000",
+        "AUTH_BLOCK_INITIAL_SECONDS": "5",
+        "AUTH_BLOCK_MAX_SECONDS": "20",
+    }
+    if shared_hmac is not None:
+        env["AUTH_ACCOUNT_HMAC_KEY"] = shared_hmac
+    env.update(overrides)
+    return env
 
 
 class Container:
@@ -130,6 +190,7 @@ def main() -> int:
         results.append({"case": case, "ok": ok, "detail": detail})
 
     containers: list[Container] = []
+    dynamo_stopped = False
     try:
         # ---------------------------------------------------------------- scenario A: account layer
         account = Container(
@@ -430,9 +491,302 @@ def main() -> int:
                     other_status == 200,
                     f"HTTP {other_status}",
                 )
+
+            # ------------------------------------------ scenario H: controlled degradation (unreachable)
+            degraded = Container(
+                "fleetsec-rl-degrade-h",
+                args.base_port + 10,
+                degrade_scenario_env(gateway, AUTH_ACCOUNT_LIMIT="2"),
+            )
+            containers.append(degraded)
+            legit_deg = degraded.login("supervisor.demo", SEED_PASSWORD)
+            record(
+                "legitimate login works while DynamoDB is unreachable (controlled local degradation)",
+                legit_deg[0] == 200 and bool(legit_deg[1].get("access_token")),
+                f"HTTP {legit_deg[0]} role={legit_deg[1].get('role')}",
+            )
+            distributed_deg = [
+                degraded.login(
+                    "conductor.demo", wrong, headers={"X-Forwarded-For": f"203.0.113.{i}"}
+                )[0]
+                for i in (21, 22, 23)
+            ]
+            other_deg = degraded.login(
+                "admin.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.24"}
+            )
+            record(
+                "many IPs against one account receive 429 during degradation (per-account local layer)",
+                distributed_deg == [401, 401, 429],
+                f"statuses={distributed_deg}",
+            )
+            record(
+                "another account still logs in during degradation",
+                other_deg[0] == 200 and bool(other_deg[1].get("access_token")),
+                f"HTTP {other_deg[0]}",
+            )
+            h_logs = degraded.logs()
+            record(
+                "degradation emits one structured event on transition, never recovered",
+                event_count(h_logs, "auth.rate_limit.degraded") == 1
+                and event_count(h_logs, "auth.rate_limit.recovered") == 0
+                and "reason=unavailable" in h_logs
+                and "action=degrade" in h_logs,
+                f"degraded={event_count(h_logs, 'auth.rate_limit.degraded')} "
+                f"recovered={event_count(h_logs, 'auth.rate_limit.recovered')}",
+            )
+            record(
+                "degradation logs contain no usernames, passwords, tokens or PII",
+                has_no_pii(h_logs),
+                "no PII markers in logs" if has_no_pii(h_logs) else "PII marker found in logs",
+            )
+
+            ip_degraded = Container(
+                "fleetsec-rl-degrade-ip",
+                args.base_port + 11,
+                degrade_scenario_env(gateway, AUTH_IP_LIMIT="2"),
+            )
+            containers.append(ip_degraded)
+            ip_statuses = [
+                ip_degraded.login(
+                    f"victim.{i}", wrong, headers={"X-Forwarded-For": "203.0.113.30"}
+                )[0]
+                for i in range(3)
+            ]
+            record(
+                "brute force from one IP receives 429 during degradation (per-IP local layer)",
+                ip_statuses == [401, 401, 429],
+                f"statuses={ip_statuses}",
+            )
+
+            # ------------------------- scenario I: two replicas each keep their own local limits
+            shared_degrade_hmac = random_key()
+            degraded_replicas = []
+            for index in (0, 1):
+                replica = Container(
+                    f"fleetsec-rl-degrade-replica-{index}",
+                    args.base_port + 12 + index,
+                    degrade_scenario_env(
+                        gateway,
+                        shared_hmac=shared_degrade_hmac,
+                        AUTH_ACCOUNT_LIMIT="2",
+                    ),
+                )
+                degraded_replicas.append(replica)
+                containers.append(replica)
+            replica_statuses = []
+            for index, replica in enumerate(degraded_replicas):
+                statuses = [
+                    replica.login(
+                        "conductor.demo",
+                        wrong,
+                        headers={"X-Forwarded-For": f"203.0.113.{40 + index * 4 + attempt}"},
+                    )[0]
+                    for attempt in range(3)
+                ]
+                replica_statuses.append(statuses)
+            record(
+                "two replicas keep their own local limits during degradation (no shared guarantee)",
+                replica_statuses == [[401, 401, 429], [401, 401, 429]],
+                f"replicas={replica_statuses}",
+            )
+            replica_logs = [replica.logs() for replica in degraded_replicas]
+            record(
+                "each degraded replica emits one degradation event and no recovery event",
+                all(event_count(log, "auth.rate_limit.degraded") == 1 for log in replica_logs)
+                and all(event_count(log, "auth.rate_limit.recovered") == 0 for log in replica_logs),
+                f"degraded={[event_count(log, 'auth.rate_limit.degraded') for log in replica_logs]}",
+            )
+
+            if not args.skip_dynamodb:
+                # -------- scenario J: recovery, retained degraded counters and return to DynamoDB
+                recovery_table = f"fleetsec-rl-recover-{uuid.uuid4().hex[:8]}"
+                recovery_hmac = random_key()
+                # Create the replica while the compose DynamoDB IP is still allocated, then stop
+                # the database: creating a new container while it is down could steal its static IP
+                # and prevent restarting it later.
+                recovery = Container(
+                    "fleetsec-rl-degrade-recover",
+                    args.base_port + 14,
+                    {
+                        **degrade_scenario_env(gateway, shared_hmac=recovery_hmac, AUTH_ACCOUNT_LIMIT="2"),
+                        "DYNAMODB_SERVICE_URL": DYNAMO_URL,
+                        "DYNAMODB_TABLE": recovery_table,
+                        "AUTH_DYNAMO_TIMEOUT_MS": "3000",
+                        "AUTH_DYNAMO_BREAKER_SECONDS": "2",
+                    },
+                )
+                containers.append(recovery)
+                stop = subprocess.run(
+                    ["docker", "stop", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60
+                )
+                if stop.returncode != 0:
+                    record("DynamoDB Local can be stopped for outage test", False, stop.stderr[:120])
+                else:
+                    dynamo_stopped = True
+                    time.sleep(0.5)
+                    stopped_legit = recovery.login(
+                        "supervisor.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.30"}
+                    )
+                    record(
+                        "legitimate login works while DynamoDB is stopped",
+                        stopped_legit[0] == 200 and bool(stopped_legit[1].get("access_token")),
+                        f"HTTP {stopped_legit[0]} role={stopped_legit[1].get('role')}",
+                    )
+                    first = recovery.login(
+                        "conductor.demo", wrong, headers={"X-Forwarded-For": "203.0.113.31"}
+                    )
+                    second = recovery.login(
+                        "conductor.demo", wrong, headers={"X-Forwarded-For": "203.0.113.32"}
+                    )
+                    before_start_logs = recovery.logs()
+                    record(
+                        "two wrong attempts during the DynamoDB outage use local degradation",
+                        first[0] == 401 and second[0] == 401
+                        and event_count(before_start_logs, "auth.rate_limit.degraded") == 1,
+                        f"statuses={[first[0], second[0]]} "
+                        f"degraded={event_count(before_start_logs, 'auth.rate_limit.degraded')}",
+                    )
+
+                    start = subprocess.run(
+                        ["docker", "start", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60
+                    )
+                    if start.returncode == 0:
+                        dynamo_stopped = False
+                    available = wait_dynamo_available() if start.returncode == 0 else False
+                    record(
+                        "DynamoDB Local restarts for the recovery test",
+                        start.returncode == 0 and available,
+                        f"start={start.returncode} available={available} {start.stderr.strip()[:80]}",
+                    )
+                    time.sleep(2.3)  # let the controlled recovery probe become eligible
+                    third = recovery.login(
+                        "conductor.demo", wrong, headers={"X-Forwarded-For": "203.0.113.33"}
+                    )
+                    after_logs = recovery.logs()
+                    record(
+                        "degraded local counter survives recovery (third attempt still 429)",
+                        third[0] == 429 and event_count(after_logs, "auth.rate_limit.degraded") == 1,
+                        f"HTTP {third[0]} degraded={event_count(after_logs, 'auth.rate_limit.degraded')}",
+                    )
+                    record(
+                        "recovery emits one structured event when DynamoDB returns",
+                        event_count(after_logs, "auth.rate_limit.recovered") == 1
+                        and "action=recover" in after_logs,
+                        f"recovered={event_count(after_logs, 'auth.rate_limit.recovered')}",
+                    )
+
+                    shared_replica = Container(
+                        "fleetsec-rl-degrade-shared",
+                        args.base_port + 15,
+                        {
+                            **degrade_scenario_env(gateway, shared_hmac=recovery_hmac, AUTH_ACCOUNT_LIMIT="2"),
+                            "DYNAMODB_SERVICE_URL": DYNAMO_URL,
+                            "DYNAMODB_TABLE": recovery_table,
+                            "AUTH_DYNAMO_TIMEOUT_MS": "3000",
+                            "AUTH_DYNAMO_BREAKER_SECONDS": "2",
+                        },
+                    )
+                    containers.append(shared_replica)
+                    shared_first = recovery.login(
+                        "admin.demo", wrong, headers={"X-Forwarded-For": "203.0.113.34"}
+                    )[0]
+                    shared_second = recovery.login(
+                        "admin.demo", wrong, headers={"X-Forwarded-For": "203.0.113.35"}
+                    )[0]
+                    shared_third = shared_replica.login(
+                        "admin.demo", wrong, headers={"X-Forwarded-For": "203.0.113.36"}
+                    )[0]
+                    final_logs = recovery.logs()
+                    record(
+                        "after recovery shared DynamoDB state is used again across replicas",
+                        shared_first == 401 and shared_second == 401 and shared_third == 429,
+                        f"replica1={shared_first},{shared_second} replica2={shared_third}",
+                    )
+                    record(
+                        "no duplicate degradation or recovery events after more requests",
+                        event_count(final_logs, "auth.rate_limit.degraded") == 1
+                        and event_count(final_logs, "auth.rate_limit.recovered") == 1,
+                        f"degraded={event_count(final_logs, 'auth.rate_limit.degraded')} "
+                        f"recovered={event_count(final_logs, 'auth.rate_limit.recovered')}",
+                    )
+                    record(
+                        "degradation and recovery logs contain no usernames, passwords, tokens or PII",
+                        has_no_pii(final_logs) and has_no_pii(after_logs),
+                        "no PII markers in recovery logs" if has_no_pii(final_logs) else "PII marker found",
+                    )
+
+                # ------------------------------------- scenario K: permanent config error is visible
+                permanent = Container(
+                    "fleetsec-rl-permanent",
+                    args.base_port + 16,
+                    {
+                        **degrade_scenario_env(gateway, AUTH_ACCOUNT_LIMIT="2"),
+                        "DYNAMODB_SERVICE_URL": DYNAMO_URL,
+                        "DYNAMODB_TABLE": "invalid table name!",
+                        "AUTH_DYNAMO_TIMEOUT_MS": "3000",
+                    },
+                )
+                containers.append(permanent)
+                perm_status, perm_body, _ = permanent.login("conductor.demo", SEED_PASSWORD)
+                perm_logs = permanent.logs()
+                record(
+                    "configuration/permission error is visible as 500 internal_error, not a degradation",
+                    perm_status == 500 and perm_body == {"error": "internal_error"},
+                    f"HTTP {perm_status} body={perm_body}",
+                )
+                record(
+                    "permanent store error logs fail_closed and never degraded/recovered",
+                    event_count(perm_logs, "auth.rate_limit.store_error") >= 1
+                    and "kind=permanent" in perm_logs
+                    and "action=fail_closed" in perm_logs
+                    and event_count(perm_logs, "auth.rate_limit.degraded") == 0
+                    and event_count(perm_logs, "auth.rate_limit.recovered") == 0,
+                    f"store_error={event_count(perm_logs, 'auth.rate_limit.store_error')} "
+                    f"degraded={event_count(perm_logs, 'auth.rate_limit.degraded')}",
+                )
+
+            # ----------------------------------- scenario L: local memory saturation is bounded/safe
+            saturated = Container(
+                "fleetsec-rl-degrade-saturation",
+                args.base_port + 17,
+                degrade_scenario_env(
+                    gateway,
+                    AUTH_MEMORY_MAX_ENTRIES="2",
+                    AUTH_ACCOUNT_LIMIT="1",
+                ),
+            )
+            containers.append(saturated)
+            sat_first = saturated.login(
+                "conductor.demo", wrong, headers={"X-Forwarded-For": "203.0.113.60"}
+            )[0]
+            sat_second = saturated.login(
+                "conductor.demo", wrong, headers={"X-Forwarded-For": "203.0.113.61"}
+            )[0]
+            sat_legit_existing_ip = saturated.login(
+                "supervisor.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.60"}
+            )
+            sat_new_ip = saturated.login(
+                "supervisor.demo", SEED_PASSWORD, headers={"X-Forwarded-For": "203.0.113.62"}
+            )[0]
+            sat_logs = saturated.logs()
+            record(
+                "saturated local memory rejects new keys with 429 (no 500, not open) and keeps existing key working",
+                sat_first == 429 and sat_second == 429 and sat_legit_existing_ip[0] == 200 and sat_new_ip == 429,
+                f"first={sat_first} second={sat_second} existing={sat_legit_existing_ip[0]} new_ip={sat_new_ip}",
+            )
+            record(
+                "memory saturation is observable once per episode without PII",
+                event_count(sat_logs, "auth.rate_limit.memory_saturated") == 1
+                and "capacity=2" in sat_logs
+                and has_no_pii(sat_logs),
+                f"saturated_events={event_count(sat_logs, 'auth.rate_limit.memory_saturated')}",
+            )
         else:
             record("network gateway discovered for trusted-proxy scenarios", False, "gateway not found")
     finally:
+        if dynamo_stopped:
+            subprocess.run(["docker", "start", DYNAMO_CONTAINER], capture_output=True, text=True, timeout=60)
+            wait_dynamo_available()
         for container in containers:
             container.stop()
 

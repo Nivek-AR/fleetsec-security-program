@@ -36,21 +36,36 @@ public sealed class DynamoDbRateLimitStore : IRateLimitStore, IDisposable
     /// Local) and no AWS credentials are present, the local dummy credentials are used: they are
     /// not secrets and the endpoint is local.
     /// </summary>
-    public static DynamoDbRateLimitStore FromEnvironment()
+    public static DynamoDbRateLimitStore FromEnvironment(RateLimitOptions? options = null)
     {
         var table = Environment.GetEnvironmentVariable("DYNAMODB_TABLE") ?? "fleetsec-rate-limits";
         var serviceUrl = Environment.GetEnvironmentVariable("DYNAMODB_SERVICE_URL");
         var region = Environment.GetEnvironmentVariable("AWS_REGION") ?? "us-east-1";
-        return new DynamoDbRateLimitStore(CreateClient(serviceUrl, region), table, ownsClient: true);
+        var timeout = options?.DynamoOperationTimeout ?? TimeSpan.FromSeconds(3);
+        var maxRetries = options?.DynamoMaxRetries ?? 1;
+        return new DynamoDbRateLimitStore(
+            CreateClient(serviceUrl, region, timeout, maxRetries),
+            table,
+            ownsClient: true);
     }
 
     /// <summary>
     /// Builds the DynamoDB client. The region is set first and the service URL afterwards: setting
-    /// RegionEndpoint after ServiceURL resets the endpoint back to the public AWS endpoint.
+    /// RegionEndpoint after ServiceURL resets the endpoint back to the public AWS endpoint. Short
+    /// HTTP timeouts and bounded SDK retries keep the login path from hanging during an outage.
     /// </summary>
-    public static AmazonDynamoDBClient CreateClient(string? serviceUrl, string region)
+    public static AmazonDynamoDBClient CreateClient(
+        string? serviceUrl,
+        string region,
+        TimeSpan? timeout = null,
+        int? maxRetries = null)
     {
-        var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.GetBySystemName(region) };
+        var config = new AmazonDynamoDBConfig
+        {
+            RegionEndpoint = RegionEndpoint.GetBySystemName(region),
+            Timeout = timeout ?? TimeSpan.FromSeconds(3),
+            MaxErrorRetry = maxRetries ?? 1,
+        };
         if (string.IsNullOrWhiteSpace(serviceUrl))
         {
             return new AmazonDynamoDBClient(config);

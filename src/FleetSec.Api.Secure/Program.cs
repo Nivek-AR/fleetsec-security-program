@@ -112,7 +112,6 @@ builder.Services
 builder.Services.AddAuthorization();
 builder.Services.Configure<KeyManagementOptions>(options => options.XmlRepository = new InMemoryXmlRepository());
 var rateLimitOptions = RateLimitOptions.FromEnvironment();
-var rateLimitStore = RateLimiter.CreateStore(rateLimitOptions);
 
 var allowedOrigins = (Environment.GetEnvironmentVariable("CORS_ALLOWED_ORIGINS") ?? "https://app.fleetsec.example.test")
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -128,6 +127,8 @@ if (forwardedHeadersConfig is not null)
     app.UseForwardedHeaders();
 }
 
+var rateLimitLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RateLimitStore");
+var rateLimitStore = RateLimiter.CreateStore(rateLimitOptions, rateLimitLogger);
 var rateLimiter = new RateLimiter(
     rateLimitStore,
     rateLimitOptions,
