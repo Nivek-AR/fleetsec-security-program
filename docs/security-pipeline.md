@@ -95,18 +95,25 @@ ADR-0012). El publicador exige:
 - Los forks no pueden usar break-glass; un PR de fork que falla un escáner no es integrable.
 
 Reevaluación de vencimiento: el verde por break-glass solo se publica después de que
-`security-policy` despache y **confirme** una corrida activa de `break-glass-watchdog.yml`
-correlacionada por PR, SHA, clave y chunk contra la API; la publicación re-verifica esa corrida
-activa justo antes de escribir el estado. Si la confirmación falta, la corrida no está visible o el
+`security-policy` despache y **confirme** una corrida visible de `break-glass-watchdog.yml`
+identificada por `workflow_id`, `path`, evento `workflow_dispatch`, rama `main`, repositorio y
+`display_title` con correlación exacta PR/SHA/clave/chunk (nunca por `run["name"]`, que con
+`run-name` es el título); la publicación re-verifica esa corrida activa por identidad justo antes de
+escribir el estado. La exclusión entre corridas la dan los grupos de concurrencia (publicador global
+`security-policy-publisher` con `queue: max`; vigilante `break-glass-watchdog-<key>-<chunk>`), sin
+bloqueo propio. Datos incompletos o inconsistentes de la API fallan cerrado: no confirman despacho ni
+se toman como ausencia de duplicado. Si la confirmación falta, la corrida no está visible o el
 despacho falla, se publica `failure` (`blocked: break-glass watchdog not confirmed`) sobre el SHA
 exacto. El plan se evalúa por PR y un error en un PR no impide armar el vigilante de otro. El
 watchdog espera en chunks de hasta 330 minutos (máximo 5), con relectura completa y reintentos
 acotados de excepción, Issue, reviews y política; si la verificación persiste fallida, o al llegar a
 `chain_limit`, publica `failure`. Un error al consultar corridas para deduplicar falla cerrado. El
 job `finalize` (`if: always()`) cierra dentro del mismo workflow fallas, timeouts o cancelaciones del
-`watch` y fallas de `chain` publicando `failure` sobre el HEAD abierto coincidente. El supervisor
+`watch` y fallas de `chain` publicando `failure` sobre el HEAD abierto coincidente; el `chain` verifica
+la identidad del tramo actual y crea una sola corrida del tramo siguiente. El supervisor
 independiente `break-glass-watchdog-supervisor.yml` (`workflow_run` `completed`, código solo de
-`main`, lecturas + `statuses: write`) verifica la corrida y su correlación contra la API y publica
+`main`, lecturas + `statuses: write`) verifica la identidad de la corrida, que esté completada y su
+correlación exacta con el evento `workflow_run` contra la API y publica
 `failure` ante conclusiones `failure`, `cancelled` o `timed_out` (y `startup_failure`), sin escribir
 sobre el SHA viejo si el PR se cerró o el HEAD cambió, sin contradecir otro watcher activo y de forma
 idempotente ante eventos repetidos. Plazo máximo de excepción: **24 horas**. El `schedule` cada 15

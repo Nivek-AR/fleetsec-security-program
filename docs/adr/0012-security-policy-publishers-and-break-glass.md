@@ -92,17 +92,31 @@ permisos de escritura.
    omitir corridas). Ningún camino de error puede dejar `security-policy` en `success` si no está
    demostrado que el break-glass sigue vigilado, y nunca se escribe sobre el SHA viejo si el PR se
    cerró o el HEAD cambió.
+   - **Identidad de corrida del vigilante:** con `run-name`, la API devuelve en `run["name"]` el
+     título de la corrida, no el nombre del workflow. La identidad de una corrida del vigilante se
+     valida por `workflow_id` (configurado en `policy.json`), `path`
+     (`.github/workflows/break-glass-watchdog.yml`), `event == workflow_dispatch`,
+     `head_branch == main`, repositorio y `display_title` parseado con correlación exacta
+     `pr`/`sha`/`key`/`chunk`; nunca por `name`. Datos incompletos o inconsistentes de la API no
+     confirman el despacho ni se interpretan como ausencia de duplicado (fallan cerrado).
+     Identidad y estado se evalúan por separado: la confirmación exige identidad + corrida visible;
+     el dedupe exige identidad + estado activo (o terminal `completed`/`success` cuando corresponde);
+     el supervisor exige identidad + corrida completada + correlación exacta con el evento
+     `workflow_run`; el `chain` verifica la identidad del tramo actual y crea una sola corrida del
+     siguiente. La exclusión entre corridas la dan los grupos de concurrencia: publicador global
+     `security-policy-publisher` con `queue: max` y `cancel-in-progress: false`, y vigilante por
+     `break-glass-watchdog-<key>-<chunk>` con `cancel-in-progress: false`; no hay bloqueo propio.
    - **Publicador en tres etapas con mínimos privilegios:** `security-policy.yml` separa `evaluate`
      (solo lectura: `contents`, `actions`, `checks`, `pull-requests`, `issues`), `dispatch-watchdog`
      (`contents: read` para ejecutar código de `main` y `actions: write`; sin `statuses: write`) y
      `publish-status` (`statuses: write` y lecturas; sin `actions: write`). El plan incluye por cada
      PR la decisión y, si corresponde break-glass, el descriptor idempotente. El job de despacho
-     despacha y **confirma que la corrida del vigilante existe** consultando la API (no alcanza un
-     HTTP 204); un error en un descriptor se aísla y no impide procesar los demás PR. La publicación
-     re-verifica la corrida activa justo antes de escribir el verde y solo entonces publica
-     `success`; si la confirmación falta o la corrida ya no está activa publica
-     `blocked: break-glass watchdog not confirmed` sobre el SHA exacto. Un error en un PR no impide
-     armar el vigilante de otro ni publicar su estado.
+     despacha y **confirma que la corrida del vigilante existe** por identidad y corrida visible
+     consultando la API (no alcanza un HTTP 204); un error en un descriptor se aísla y no impide
+     procesar los demás PR. La publicación re-verifica la corrida activa por identidad justo antes
+     de escribir el verde y solo entonces publica `success`; si la confirmación falta o la corrida
+     ya no está activa publica `blocked: break-glass watchdog not confirmed` sobre el SHA exacto. Un
+     error en un PR no impide armar el vigilante de otro ni publicar su estado.
    - **Aislamiento y visibilidad de errores:** el plan por PR no hace fallar el job `evaluate`
      por errores de un PR: el modo `plan` devuelve 0, emite anotaciones/summary con los errores y
      publica el plan; un PR identificable con error recibe una decisión `failure` sobre su SHA
@@ -134,10 +148,11 @@ permisos de escritura.
    - **Supervisor independiente:** `break-glass-watchdog-supervisor.yml` se dispara con
      `workflow_run` `completed` sobre `Break-glass Watchdog`, corre código y política solo de `main`
      y tiene permisos de lectura más `statuses: write` (sin `actions: write`). Verifica la corrida
-     contra la API (repositorio, nombre, path, evento `workflow_dispatch`, rama `main`, estado
-     `completed`), parsea la correlación PR/SHA/clave/chunk del `display_title` y la valida contra
+     contra la API (repositorio, `workflow_id`, `path`, evento `workflow_dispatch`, rama `main`,
+     estado `completed`), exige `display_title` parseado con correlación exacta PR/SHA/clave/chunk,
+     verifica consistencia exacta entre el evento `workflow_run` y la corrida leída, y valida contra
      la API: PR abierto y mismo HEAD, excepción en ese SHA y clave recalculada coincidente, chunk en
-     rango. Ante `failure`, `cancelled`, `timed_out` o `startup_failure` publica `failure` sobre el
+     rango. Nunca usa `run["name"]` como identidad. Ante `failure`, `cancelled`, `timed_out` o `startup_failure` publica `failure` sobre el
      SHA exacto si el PR sigue abierto y en el mismo HEAD; si el PR se cerró o el HEAD cambió no
      escribe sobre el SHA viejo; si existe otro watcher activo para la misma clave no contradice ni
      duplica; repetir el evento es idempotente (`only_if_changed`, sin duplicar ni contradecir) y
