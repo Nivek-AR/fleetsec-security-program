@@ -49,6 +49,7 @@ class FakeGitHubAPI:
         self.calls: list[tuple[str, str]] = []
         self.api_errors: list[str] = []
         self.watchdog_runs: list[dict] = []
+        self.run_response_overrides: dict[int, dict] = {}
         self.workflow_dispatches: list[dict] = []
         self.next_run_id = 9000
         self.dispatch_creates_run = True
@@ -80,12 +81,15 @@ class FakeGitHubAPI:
         event: str = "workflow_dispatch",
         head_branch: str = "main",
         path: str = ".github/workflows/break-glass-watchdog.yml",
+        workflow_id: int | None = None,
         created_at: str | None = None,
         updated_at: str | None = None,
     ) -> dict:
         if run_id is None:
             run_id = self.next_run_id
             self.next_run_id += 1
+        if workflow_id is None:
+            workflow_id = int(self.policy["break_glass"]["watchdog"]["workflow_id"])
         title = display_title if display_title is not None else (
             f"Break-glass watchdog pr={pr_number} sha={head_sha} key={watchdog_key} chunk={chunk}"
         )
@@ -98,6 +102,8 @@ class FakeGitHubAPI:
             "conclusion": conclusion,
             "display_title": title,
             "head_branch": head_branch,
+            "head_sha": head_sha,
+            "workflow_id": workflow_id,
             "created_at": created_at or common.iso_now(),
             "updated_at": updated_at or common.iso_now(),
             "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}",
@@ -243,6 +249,22 @@ class FakeGitHubAPI:
                     job_conclusion = "failure"
             elif tool in ("trivy-fs", "trivy-image"):
                 metadata = {"tool_exit_code": 0, "tool_status": "ok_no_blocking"}
+            elif tool == "image-pin":
+                for item in high_findings:
+                    finding = common.make_finding(
+                        scanner="image-pin",
+                        rule=item.get("rule", "unpinned-image-or-action"),
+                        severity="HIGH",
+                        path=item.get("path", "tmp-bg5/Dockerfile:1"),
+                        line=int(item.get("line", 1)),
+                        message=item.get("message", "unpinned image or action"),
+                    )
+                    if item.get("id"):
+                        finding["id"] = str(item["id"])
+                    findings.append(finding)
+                    blocking.append(finding["id"])
+                if high_findings:
+                    job_conclusion = "failure"
             elif tool == "sbom":
                 metadata = {
                     "components": 1,
@@ -334,6 +356,8 @@ class FakeGitHubAPI:
         if method == "GET":
             if p == f"/repos/{self.repo}/actions/runs/{p.rsplit('/', 1)[-1]}":
                 run_id = int(p.rsplit("/", 1)[-1])
+                if run_id in self.run_response_overrides:
+                    return copy.deepcopy(self.run_response_overrides[run_id])
                 if run_id in self.runs:
                     return copy.deepcopy(self.runs[run_id])
                 for run in self.watchdog_runs:
@@ -360,13 +384,7 @@ class FakeGitHubAPI:
                     runs.append(copy.deepcopy(run))
                 return {"workflow_runs": runs}
             if p.startswith(f"/repos/{self.repo}/actions/workflows/") and p.endswith("/runs"):
-                event = (q.get("event") or [None])[0]
-                runs = []
-                for run in self.watchdog_runs:
-                    if event and run.get("event") != event:
-                        continue
-                    runs.append(copy.deepcopy(run))
-                return {"workflow_runs": runs}
+                return {"workflow_runs": [copy.deepcopy(run) for run in self.watchdog_runs]}
             if p.startswith(f"/repos/{self.repo}/branches/"):
                 branch = unquote(p.rsplit("/", 1)[-1])
                 if branch not in self.branch_heads:

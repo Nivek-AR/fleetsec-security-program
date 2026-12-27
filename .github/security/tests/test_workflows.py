@@ -73,6 +73,13 @@ class SecurityPolicyWorkflowTests(unittest.TestCase):
         dispatch_job_text = str(self.jobs["dispatch-watchdog"])
         self.assertNotIn("needs.evaluate.result == 'success'", dispatch_job_text)
 
+    def test_concurrency_serializes_global_publisher_with_queue(self):
+        concurrency = self.workflow.get("concurrency")
+        self.assertIsInstance(concurrency, dict)
+        self.assertEqual(concurrency.get("group"), "security-policy-publisher")
+        self.assertEqual(concurrency.get("queue"), "max")
+        self.assertIs(concurrency.get("cancel-in-progress"), False)
+
 
 class BreakGlassWatchdogWorkflowTests(unittest.TestCase):
     def setUp(self):
@@ -101,7 +108,21 @@ class BreakGlassWatchdogWorkflowTests(unittest.TestCase):
         chain_step = next(step for step in chain_steps if "--mode dispatch" in step.get("run", ""))
         self.assertIn("WATCHDOG_CHUNK", chain_step["env"])
         self.assertIn("needs.watch.outputs.next_chunk", chain_step["env"]["WATCHDOG_CHUNK"])
+        self.assertEqual(chain_step["env"].get("WATCHDOG_RUN_ID"), "${{ github.run_id }}")
         self.assertIn("GITHUB_TOKEN", chain_step["env"])
+
+    def test_concurrency_groups_by_watchdog_key_and_chunk_without_cancel(self):
+        concurrency = self.workflow.get("concurrency")
+        self.assertIsInstance(concurrency, dict)
+        self.assertEqual(
+            concurrency.get("group"),
+            "break-glass-watchdog-${{ inputs.watchdog_key }}-${{ inputs.chunk }}",
+        )
+        self.assertIs(concurrency.get("cancel-in-progress"), False)
+        watch_step = next(
+            step for step in self.jobs["watch"]["steps"] if "--mode watch" in step.get("run", "")
+        )
+        self.assertEqual(watch_step["env"].get("WATCHDOG_RUN_ID"), "${{ github.run_id }}")
 
 
 class SupervisorWorkflowTests(unittest.TestCase):
@@ -124,6 +145,15 @@ class SupervisorWorkflowTests(unittest.TestCase):
         self.assertEqual(checkout["with"]["ref"], "main")
         run_step = next(step for step in job["steps"] if "--mode supervise" in step.get("run", ""))
         self.assertEqual(run_step["env"]["EVENT_NAME"], "${{ github.event_name }}")
+
+    def test_concurrency_pins_event_run_id_without_cancel(self):
+        concurrency = self.workflow.get("concurrency")
+        self.assertIsInstance(concurrency, dict)
+        self.assertEqual(
+            concurrency.get("group"),
+            "break-glass-watchdog-supervisor-${{ github.event.workflow_run.id }}",
+        )
+        self.assertIs(concurrency.get("cancel-in-progress"), False)
 
 
 if __name__ == "__main__":

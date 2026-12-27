@@ -612,6 +612,7 @@ def break_glass_watchdog_key(pr_number: int, head_sha: str, expires_at: str, exc
 
 
 ACTIVE_WATCHDOG_STATUSES = {"queued", "in_progress", "waiting", "pending", "requested", "action_required"}
+WATCHDOG_RUN_STATUSES = ACTIVE_WATCHDOG_STATUSES | {"completed"}
 WATCHDOG_TITLE_RE = re.compile(r"^Break-glass watchdog pr=([0-9]+) sha=([0-9a-f]{40}) key=([0-9a-f]{32}) chunk=([0-9]+)$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEY_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -683,17 +684,28 @@ def list_watchdog_runs(client: GitHubClient, policy: dict, *, raise_errors: bool
     return data["workflow_runs"]
 
 
-def _watchdog_run_valid(policy: dict, run: object) -> dict | None:
+def watchdog_workflow_path(policy: dict) -> str:
+    return f".github/workflows/{policy['break_glass']['watchdog']['workflow_file']}"
+
+
+def watchdog_run_identity(policy: dict, run: object, *, repo: str | None = None) -> dict | None:
+    """Return exact pr/sha/key/chunk correlation for a complete watchdog run identity."""
     if not isinstance(run, dict):
         return None
-    if str(run.get("status") or "") not in ACTIVE_WATCHDOG_STATUSES:
-        return None
     cfg = policy["break_glass"]["watchdog"]
-    if str(run.get("name") or "") != str(cfg["workflow_name"]):
+    expected_workflow_id = cfg.get("workflow_id")
+    if isinstance(expected_workflow_id, bool) or not isinstance(expected_workflow_id, int) or expected_workflow_id <= 0:
+        return None
+    workflow_id = run.get("workflow_id")
+    if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id != expected_workflow_id:
+        return None
+    if str(run.get("path") or "") != watchdog_workflow_path(policy):
         return None
     if str(run.get("event") or "") != "workflow_dispatch":
         return None
     if str(run.get("head_branch") or "") != str(policy.get("default_branch") or "main"):
+        return None
+    if repo is not None and str((run.get("repository") or {}).get("full_name") or "") != repo:
         return None
     parsed = parse_watchdog_run_title(run.get("display_title"))
     if parsed is None:
@@ -704,6 +716,45 @@ def _watchdog_run_valid(policy: dict, run: object) -> dict | None:
     return parsed
 
 
+def watchdog_run_visible(run: object) -> bool:
+    if not isinstance(run, dict):
+        return False
+    run_id = run.get("id")
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+        return False
+    status = run.get("status")
+    if not isinstance(status, str) or status not in WATCHDOG_RUN_STATUSES:
+        return False
+    conclusion = run.get("conclusion")
+    if conclusion is not None and not isinstance(conclusion, str):
+        return False
+    return True
+
+
+def watchdog_run_state(run: dict) -> tuple[str, str]:
+    return str(run.get("status") or ""), str(run.get("conclusion") or "")
+
+
+def watchdog_run_handled(run: dict) -> bool:
+    status, conclusion = watchdog_run_state(run)
+    return status in ACTIVE_WATCHDOG_STATUSES or (status == "completed" and conclusion == "success")
+
+
+def list_validated_watchdog_runs(client: GitHubClient, policy: dict) -> tuple[list[dict], str | None]:
+    """Return identity-checked watchdog runs; incomplete/inconsistent entries fail closed."""
+    try:
+        runs = list_watchdog_runs(client, policy, raise_errors=True)
+    except Exception as exc:  # noqa: BLE001
+        return [], f"runs_unreadable: {type(exc).__name__}"
+    entries: list[dict] = []
+    for run in runs:
+        identity = watchdog_run_identity(policy, run, repo=client.repo)
+        if identity is None or not watchdog_run_visible(run):
+            return [], "run_identity_incomplete"
+        entries.append({"run": run, "identity": identity})
+    return entries, None
+
+
 def find_active_watchdog_run(
     client: GitHubClient,
     policy: dict,
@@ -711,23 +762,58 @@ def find_active_watchdog_run(
     head_sha: str,
     watchdog_key: str,
     *,
+    chunk: int | None = None,
     raise_errors: bool = False,
 ) -> tuple[dict | None, str | None]:
-    try:
-        runs = list_watchdog_runs(client, policy, raise_errors=True)
-    except Exception as exc:  # noqa: BLE001
+    entries, error = list_validated_watchdog_runs(client, policy)
+    if error is not None:
         if raise_errors:
-            raise
-        return None, f"runs_unreadable: {type(exc).__name__}"
+            raise PipelineError(error)
+        return None, error
     matches: list[dict] = []
-    for run in runs:
-        parsed = _watchdog_run_valid(policy, run)
-        if parsed is None:
+    for entry in entries:
+        run = entry["run"]
+        parsed = entry["identity"]
+        if str(run.get("status") or "") not in ACTIVE_WATCHDOG_STATUSES:
             continue
         if (
             parsed["pr_number"] == int(pr_number)
             and parsed["head_sha"] == str(head_sha)
             and parsed["watchdog_key"] == str(watchdog_key)
+            and (chunk is None or parsed["chunk"] == int(chunk))
+        ):
+            matches.append(run)
+    if not matches:
+        return None, None
+    matches.sort(key=lambda r: int(r.get("id") or 0), reverse=True)
+    return matches[0], None
+
+
+def find_handled_watchdog_run(
+    client: GitHubClient,
+    policy: dict,
+    pr_number: int,
+    head_sha: str,
+    watchdog_key: str,
+    chunk: int,
+    *,
+    raise_errors: bool = False,
+) -> tuple[dict | None, str | None]:
+    entries, error = list_validated_watchdog_runs(client, policy)
+    if error is not None:
+        if raise_errors:
+            raise PipelineError(error)
+        return None, error
+    matches: list[dict] = []
+    for entry in entries:
+        run = entry["run"]
+        parsed = entry["identity"]
+        if (
+            parsed["pr_number"] == int(pr_number)
+            and parsed["head_sha"] == str(head_sha)
+            and parsed["watchdog_key"] == str(watchdog_key)
+            and parsed["chunk"] == int(chunk)
+            and watchdog_run_handled(run)
         ):
             matches.append(run)
     if not matches:
@@ -744,14 +830,17 @@ def dispatch_and_confirm_watchdog(
     sleep_fn=None,
     max_attempts: int | None = None,
     allow_existing: bool = True,
+    current_run_id: int | None = None,
+    require_current_identity: bool = False,
 ) -> dict:
     sleep_fn = sleep_fn or time.sleep
     cfg = policy["break_glass"]["watchdog"]
     workflow_file = str(cfg["workflow_file"])
-    workflow_name = str(cfg["workflow_name"])
     default_branch = str(policy.get("default_branch") or "main")
     confirm_attempts = int(max_attempts if max_attempts is not None else cfg.get("confirm_attempts", 10))
     confirm_delay = float(cfg.get("confirm_delay_seconds", 2))
+    verify_attempts = max(1, int(cfg.get("verify_attempts", 3)))
+    verify_delay = float(cfg.get("verify_delay_seconds", 2))
     try:
         desc = validate_watchdog_descriptor(policy, descriptor)
     except PipelineError as exc:
@@ -768,9 +857,36 @@ def dispatch_and_confirm_watchdog(
         "existing": False,
         "run_id": None,
     }
+    if require_current_identity:
+        if isinstance(current_run_id, bool) or not isinstance(current_run_id, int) or current_run_id <= 0:
+            result["error"] = "current_run_unverified"
+            return result
+        current_run: object = None
+        current_error: str | None = "current_run_unreadable"
+        for attempt in range(verify_attempts):
+            try:
+                current_run = client.request("GET", f"/repos/{client.repo}/actions/runs/{current_run_id}")
+                current_error = None
+                break
+            except Exception:  # noqa: BLE001
+                if attempt < verify_attempts - 1:
+                    sleep_fn(verify_delay)
+        if current_error is not None:
+            result["error"] = current_error
+            return result
+        current_identity = watchdog_run_identity(policy, current_run, repo=client.repo)
+        if not watchdog_run_visible(current_run) or current_identity is None:
+            result["error"] = "current_run_unverified"
+            return result
+        if (
+            current_identity["pr_number"] != desc["pr_number"]
+            or current_identity["head_sha"] != desc["head_sha"]
+            or current_identity["watchdog_key"] != desc["watchdog_key"]
+            or current_identity["chunk"] != desc["chunk"] - 1
+        ):
+            result["error"] = "current_run_unverified"
+            return result
     if allow_existing:
-        verify_attempts = max(1, int(cfg.get("verify_attempts", 3)))
-        verify_delay = float(cfg.get("verify_delay_seconds", 2))
         existing_run = None
         lookup_error = None
         for attempt in range(verify_attempts):
@@ -790,6 +906,33 @@ def dispatch_and_confirm_watchdog(
                 existing=True,
                 run_id=int(existing_run.get("id") or 0),
                 title=str(existing_run.get("display_title") or result["title"]),
+            )
+            return result
+    elif require_current_identity:
+        existing_next = None
+        lookup_error = None
+        for attempt in range(verify_attempts):
+            existing_next, lookup_error = find_handled_watchdog_run(
+                client,
+                policy,
+                desc["pr_number"],
+                desc["head_sha"],
+                desc["watchdog_key"],
+                desc["chunk"],
+            )
+            if lookup_error is None:
+                break
+            if attempt < verify_attempts - 1:
+                sleep_fn(verify_delay)
+        if lookup_error is not None:
+            result["error"] = f"next_chunk_lookup_failed: {sanitize_description(lookup_error)}"
+            return result
+        if existing_next is not None:
+            result.update(
+                confirmed=True,
+                existing=True,
+                run_id=int(existing_next.get("id") or 0),
+                title=str(existing_next.get("display_title") or result["title"]),
             )
             return result
     payload = {
@@ -814,38 +957,30 @@ def dispatch_and_confirm_watchdog(
         return result
     last_error = "watchdog_run_not_visible"
     for attempt in range(max(1, confirm_attempts)):
-        try:
-            runs = list_watchdog_runs(client, policy, raise_errors=True)
-        except Exception:  # noqa: BLE001
-            runs = []
-            last_error = "watchdog_runs_unreadable"
-        for run in runs:
-            if not isinstance(run, dict):
-                continue
-            if str(run.get("status") or "") not in ACTIVE_WATCHDOG_STATUSES:
-                continue
-            parsed = parse_watchdog_run_title(run.get("display_title"))
-            if parsed is None:
-                continue
-            if (
-                parsed["pr_number"] != desc["pr_number"]
-                or parsed["head_sha"] != desc["head_sha"]
-                or parsed["watchdog_key"] != desc["watchdog_key"]
-                or parsed["chunk"] != desc["chunk"]
-            ):
-                continue
-            if str(run.get("name") or "") != workflow_name:
-                continue
-            if str(run.get("event") or "") != "workflow_dispatch":
-                continue
-            if str(run.get("head_branch") or "") != default_branch:
-                continue
-            result.update(
-                confirmed=True,
-                existing=False,
-                run_id=int(run.get("id") or 0),
+        entries, lookup_error = list_validated_watchdog_runs(client, policy)
+        if lookup_error is not None:
+            last_error = (
+                "watchdog_runs_unverifiable"
+                if lookup_error == "run_identity_incomplete"
+                else "watchdog_runs_unreadable"
             )
-            return result
+        else:
+            for entry in entries:
+                run = entry["run"]
+                parsed = entry["identity"]
+                if (
+                    parsed["pr_number"] != desc["pr_number"]
+                    or parsed["head_sha"] != desc["head_sha"]
+                    or parsed["watchdog_key"] != desc["watchdog_key"]
+                    or parsed["chunk"] != desc["chunk"]
+                ):
+                    continue
+                result.update(
+                    confirmed=True,
+                    existing=False,
+                    run_id=int(run.get("id") or 0),
+                )
+                return result
         if attempt < max(1, confirm_attempts) - 1:
             sleep_fn(confirm_delay)
     result["error"] = last_error

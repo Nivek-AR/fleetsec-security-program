@@ -130,6 +130,7 @@ jobs:
           WATCHDOG_EXPIRES_AT: ${{ needs.watch.outputs.expires_at }}
           WATCHDOG_KEY: ${{ needs.watch.outputs.watchdog_key }}
           WATCHDOG_CHUNK: ${{ needs.watch.outputs.next_chunk }}
+          WATCHDOG_RUN_ID: ${{ github.run_id }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python .github/security/break_glass_watchdog.py --mode dispatch --security-dir .github/security
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 import sys
@@ -29,6 +30,37 @@ HIGH_FINDING = {
     "path": "GET /api/v1/vehicles",
     "message": "high finding",
 }
+REPO = "Nivek-AR/fleetsec-security-program"
+BG5_PR = 34
+BG5_SHA = "5588d21bc0c3c74065687d1b4da1b0a71b591331"
+BG5_RUN_HEAD_SHA = "daf827370ffa7d91317fdd7b4ea57c4c3e7066eb"
+BG5_RUN_ID = 52151666408
+BG5_KEY = "711061921d41022d7f95900ddd975adf"
+BG5_TITLE = f"Break-glass watchdog pr={BG5_PR} sha={BG5_SHA} key={BG5_KEY} chunk=1"
+BG5_FINDING_ID = "image-pin:unpinned-image-or-action:tmp-bg5/Dockerfile:1"
+BG5_FIXTURE_PATH = SECURITY_DIR / "fixtures" / "watchdog_run_52151666408.json"
+BG5_EXCEPTION = {
+    "schema": "fleetsec.break-glass.v1",
+    "pull_request": 34,
+    "created_at": "2026-12-27T18:15:30Z",
+    "expires_at": "2026-12-28T01:00:30Z",
+    "critical_issue": 35,
+    "authorized_findings": ["image-pin:unpinned-image-or-action:tmp-bg5/Dockerfile:1"],
+    "reason": "Phase B BG-5 real break-glass expiry and chained watchdog validation",
+    "risk_acceptance": "Temporary test PR only; never merged",
+}
+BG5_FINDING = {
+    "id": BG5_FINDING_ID,
+    "rule": "unpinned-image-or-action",
+    "path": "tmp-bg5/Dockerfile:1",
+    "line": 1,
+    "message": "unpinned image or action",
+}
+MISSING = object()
+
+
+def load_bg5_fixture() -> dict:
+    return json.loads(BG5_FIXTURE_PATH.read_text(encoding="utf-8"))
 
 
 class WatchdogTestCase(unittest.TestCase):
@@ -40,6 +72,90 @@ class WatchdogTestCase(unittest.TestCase):
 
     def iso(self, value):
         return value.isoformat().replace("+00:00", "Z")
+
+    def seed_bg5(self):
+        self.clock = FakeClock(common.parse_iso("2026-12-27T19:00:00Z"))
+        self.start_now = self.clock.now
+        self.api = FakeGitHubAPI(self.policy)
+        self.api.add_pr(BG5_PR, BG5_SHA)
+        self.api.register_scan_run(
+            52151591949,
+            BG5_SHA,
+            event="pull_request",
+            high_findings=[dict(BG5_FINDING)],
+        )
+        exception = copy.deepcopy(BG5_EXCEPTION)
+        self.api.files[(".security/break-glass.json", BG5_SHA)] = json.dumps(
+            exception, sort_keys=True
+        ).encode("utf-8")
+        body = (
+            f"<!-- fleetsec-security:critical:pr-{BG5_PR} -->\n"
+            f"<!-- fleetsec-security:findings:{json.dumps([BG5_FINDING_ID])} -->\n"
+            "Critical issue linked to break-glass\n"
+        )
+        self.api.add_issue(35, "Critical break-glass finding", body, ["security/critical"])
+        submitted_at = "2026-12-27T18:20:00Z"
+        for index, approver in enumerate(self.policy["break_glass"]["approvers"]):
+            self.api.pr_reviews[BG5_PR].append(
+                {
+                    "id": 9100 + index,
+                    "state": "APPROVED",
+                    "commit_id": BG5_SHA,
+                    "submitted_at": submitted_at,
+                    "user": {"login": approver["login"], "id": approver["id"]},
+                }
+            )
+        key = publish_policy.break_glass_watchdog_key(
+            BG5_PR, BG5_SHA, exception["expires_at"], exception
+        )
+        self.assertEqual(key, BG5_KEY)
+        inputs = {
+            "pr_number": BG5_PR,
+            "head_sha": BG5_SHA,
+            "expires_at": exception["expires_at"],
+            "watchdog_key": key,
+            "chunk": 1,
+        }
+        return exception, inputs
+
+    def fixture_variant(self, **changes) -> dict:
+        run = copy.deepcopy(load_bg5_fixture())
+        for key, value in changes.items():
+            if value is MISSING:
+                run.pop(key, None)
+            else:
+                run[key] = value
+        return run
+
+    def structural_invalid_variants(self) -> list[tuple[str, dict]]:
+        title = publish_policy.watchdog_run_title
+        return [
+            ("wrong_workflow_id", self.fixture_variant(workflow_id=470627721)),
+            ("wrong_path", self.fixture_variant(path=".github/workflows/other.yml")),
+            ("wrong_event", self.fixture_variant(event="push")),
+            ("wrong_head_branch", self.fixture_variant(head_branch="develop")),
+            ("wrong_repository", self.fixture_variant(repository={"full_name": "other/repo"})),
+            ("chunk_zero", self.fixture_variant(display_title=title(BG5_PR, BG5_SHA, BG5_KEY, 0))),
+            ("chunk_too_large", self.fixture_variant(display_title=title(BG5_PR, BG5_SHA, BG5_KEY, 6))),
+            ("missing_workflow_id", self.fixture_variant(workflow_id=MISSING)),
+            ("missing_path", self.fixture_variant(path=MISSING)),
+            ("missing_display_title", self.fixture_variant(display_title=MISSING)),
+            ("missing_status", self.fixture_variant(status=MISSING)),
+            ("missing_id", self.fixture_variant(id=MISSING)),
+            ("malformed_display_title", self.fixture_variant(display_title="Break-glass watchdog run 52151666408")),
+            ("name_only", self.fixture_variant(display_title=MISSING, name=BG5_TITLE)),
+            ("title_mismatch", self.fixture_variant(display_title="Break-glass Watchdog", name=BG5_TITLE)),
+            ("conclusion_non_string", self.fixture_variant(conclusion=1)),
+        ]
+
+    def correlation_mismatch_variants(self) -> list[tuple[str, dict]]:
+        title = publish_policy.watchdog_run_title
+        return [
+            ("wrong_display_sha", self.fixture_variant(display_title=title(BG5_PR, "0" * 40, BG5_KEY, 1))),
+            ("wrong_pr", self.fixture_variant(display_title=title(35, BG5_SHA, BG5_KEY, 1))),
+            ("wrong_key", self.fixture_variant(display_title=title(BG5_PR, BG5_SHA, "f" * 32, 1))),
+            ("wrong_chunk_two", self.fixture_variant(display_title=title(BG5_PR, BG5_SHA, BG5_KEY, 2))),
+        ]
 
     def seed(self, *, expires_in_seconds=6 * 3600, chunk=1, pr_number=17, sha=HEAD):
         self.api.add_pr(pr_number, sha)
@@ -140,12 +256,19 @@ class WatchdogTestCase(unittest.TestCase):
             sleep_fn=self.clock.sleep_fn,
         )
 
-    def run_supervise(self, run_id):
+    def run_supervise(self, run_id, event=None):
+        if event is None:
+            run = next(
+                item
+                for item in self.api.watchdog_runs
+                if int(item.get("id") or 0) == int(run_id)
+            )
+            event = {"workflow_run": copy.deepcopy(run)}
         return break_glass_watchdog.run_supervise(
             self.api,
             self.policy,
             event_name="workflow_run",
-            event={"workflow_run": {"id": run_id}},
+            event=event,
             now_fn=self.clock.now_fn,
             sleep_fn=self.clock.sleep_fn,
         )
@@ -422,6 +545,43 @@ class WatchdogWatchTests(WatchdogTestCase):
         self.assertEqual(self.api.statuses, [])
         self.assertEqual(self.api.workflow_dispatches, [])
 
+    def test_two_same_key_chunk_runs_second_does_not_chain_or_publish_success(self):
+        cases = (
+            ("active_first", "in_progress", None),
+            ("terminal_success_first", "completed", "success"),
+        )
+        for label, first_status, first_conclusion in cases:
+            with self.subTest(case=label):
+                self.api = FakeGitHubAPI(self.policy)
+                self.clock = FakeClock(self.start_now)
+                _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+                self.api.add_watchdog_run(
+                    inputs["pr_number"],
+                    inputs["head_sha"],
+                    inputs["watchdog_key"],
+                    inputs["chunk"],
+                    run_id=500,
+                    status=first_status,
+                    conclusion=first_conclusion,
+                )
+                self.api.add_watchdog_run(
+                    inputs["pr_number"],
+                    inputs["head_sha"],
+                    inputs["watchdog_key"],
+                    inputs["chunk"],
+                    run_id=900,
+                    status="in_progress",
+                    conclusion=None,
+                )
+                result = self.run_watch(inputs, current_run_id=900)
+                self.assertEqual(result["action"], "duplicate")
+                self.assertEqual(result["reason"], "duplicate")
+                self.assertEqual(result["sleep_seconds"], 0)
+                self.assertNotIn("next_chunk", result)
+                self.assertEqual(self.clock.sleeps, [])
+                self.assertEqual(self.api.statuses, [])
+                self.assertEqual(self.api.workflow_dispatches, [])
+
     def test_failed_lower_id_run_does_not_block_recovery_watcher(self):
         _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
         self.api.add_watchdog_run(
@@ -516,7 +676,17 @@ class WatchdogWatchTests(WatchdogTestCase):
 class WatchdogDispatchandFinalizeTests(WatchdogTestCase):
     def test_chain_dispatch_http_error_is_unconfirmed(self):
         _exception, inputs = self.seed(expires_in_seconds=6 * 3600, chunk=2)
+        current = self.api.add_watchdog_run(
+            inputs["pr_number"],
+            inputs["head_sha"],
+            inputs["watchdog_key"],
+            1,
+            run_id=8100,
+            status="in_progress",
+            conclusion=None,
+        )
         self.api.dispatch_fail_keys.add(inputs["watchdog_key"])
+        env = {**self.env_for(inputs), "WATCHDOG_RUN_ID": str(current["id"])}
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             rc = break_glass_watchdog.main(
@@ -524,7 +694,7 @@ class WatchdogDispatchandFinalizeTests(WatchdogTestCase):
                 client=self.api,
                 now_fn=self.clock.now_fn,
                 sleep_fn=lambda _s: None,
-                env=self.env_for(inputs),
+                env=env,
             )
         self.assertEqual(rc, 1)
         result = json.loads(stdout.getvalue())
@@ -536,7 +706,17 @@ class WatchdogDispatchandFinalizeTests(WatchdogTestCase):
 
     def test_chain_dispatch_204_without_visible_run_is_unconfirmed(self):
         _exception, inputs = self.seed(expires_in_seconds=6 * 3600, chunk=2)
+        current = self.api.add_watchdog_run(
+            inputs["pr_number"],
+            inputs["head_sha"],
+            inputs["watchdog_key"],
+            1,
+            run_id=8101,
+            status="in_progress",
+            conclusion=None,
+        )
         self.api.dispatch_creates_run = False
+        env = {**self.env_for(inputs), "WATCHDOG_RUN_ID": str(current["id"])}
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             rc = break_glass_watchdog.main(
@@ -544,7 +724,7 @@ class WatchdogDispatchandFinalizeTests(WatchdogTestCase):
                 client=self.api,
                 now_fn=self.clock.now_fn,
                 sleep_fn=lambda _s: None,
-                env=self.env_for(inputs),
+                env=env,
             )
         self.assertEqual(rc, 1)
         result = json.loads(stdout.getvalue())
@@ -552,8 +732,34 @@ class WatchdogDispatchandFinalizeTests(WatchdogTestCase):
         self.assertFalse(result["confirmed"])
         self.assertIn("watchdog_run_not_visible", result["error"])
         self.assertEqual(len(self.api.workflow_dispatches), 1)
-        self.assertEqual(self.api.watchdog_runs, [])
+        self.assertEqual(self.api.watchdog_runs, [current])
         self.assertEqual(self.api.statuses, [])
+
+    def test_dispatch_missing_or_invalid_watchdog_run_id_is_invalid_input(self):
+        _exception, inputs = self.seed(expires_in_seconds=6 * 3600, chunk=2)
+        base_env = self.env_for(inputs)
+        for override in (None, "0", "-1", "abc"):
+            with self.subTest(run_id=override):
+                env = dict(base_env)
+                if override is None:
+                    env.pop("WATCHDOG_RUN_ID", None)
+                else:
+                    env["WATCHDOG_RUN_ID"] = override
+                api = FakeGitHubAPI(self.policy)
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    rc = break_glass_watchdog.main(
+                        ["--mode", "dispatch", "--security-dir", str(SECURITY_DIR)],
+                        client=api,
+                        now_fn=self.clock.now_fn,
+                        sleep_fn=lambda _s: None,
+                        env=env,
+                    )
+                self.assertEqual(rc, 2)
+                payload = json.loads(stdout.getvalue())
+                self.assertEqual(payload["action"], "invalid_input")
+                self.assertEqual(payload["errors"], ["WATCHDOG_RUN_ID must be a positive integer"])
+                self.assertEqual(api.calls, [])
 
     def test_finalize_publishes_failure_for_watch_failure_cancel_and_timeout_and_is_idempotent(self):
         for watch_result in ("failure", "cancelled", "timed_out"):
@@ -848,15 +1054,19 @@ class WatchdogSupervisorTests(WatchdogTestCase):
             self.assertEqual(result["action"], "skipped")
             self.assertEqual(result["reason"], "correlation_mismatch")
             self.assertEqual(self.api.statuses, [])
-        with self.subTest("wrong_workflow_name"):
+        with self.subTest("wrong_workflow_id"):
             self.api = FakeGitHubAPI(self.policy)
             self.clock = FakeClock(self.start_now)
             _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
             run = self.api.add_watchdog_run(
                 17, HEAD, inputs["watchdog_key"], inputs["chunk"],
-                status="completed", conclusion="failure", name="Other Workflow",
+                status="completed", conclusion="failure", workflow_id=470627721,
             )
-            result = self.run_supervise(run["id"])
+            event_run = copy.deepcopy(run)
+            event_run["workflow_id"] = int(
+                self.policy["break_glass"]["watchdog"]["workflow_id"]
+            )
+            result = self.run_supervise(run["id"], event={"workflow_run": event_run})
             self.assertEqual(result["action"], "skipped")
             self.assertEqual(result["reason"], "unverified_run")
             self.assertEqual(self.api.statuses, [])
@@ -868,7 +1078,9 @@ class WatchdogSupervisorTests(WatchdogTestCase):
                 17, HEAD, inputs["watchdog_key"], inputs["chunk"],
                 status="completed", conclusion="failure", path=".github/workflows/other.yml",
             )
-            result = self.run_supervise(run["id"])
+            event_run = copy.deepcopy(run)
+            event_run["path"] = ".github/workflows/break-glass-watchdog.yml"
+            result = self.run_supervise(run["id"], event={"workflow_run": event_run})
             self.assertEqual(result["action"], "skipped")
             self.assertEqual(result["reason"], "unverified_run")
             self.assertEqual(self.api.statuses, [])
@@ -905,13 +1117,14 @@ class WatchdogSupervisorTests(WatchdogTestCase):
             self.api = FakeGitHubAPI(self.policy)
             self.clock = FakeClock(self.start_now)
             self.api.fail("GET", "/actions/runs/777")
-            result = self.run_supervise(777)
+            unreadable_event = {"workflow_run": {**load_bg5_fixture(), "id": 777}}
+            result = self.run_supervise(777, event=unreadable_event)
             self.assertEqual(result["action"], "error")
             self.assertEqual(result["reason"], "run_unreadable")
             self.assertEqual(self.api.statuses, [])
             with tempfile.TemporaryDirectory() as tmp:
                 event_path = Path(tmp) / "event.json"
-                event_path.write_text(json.dumps({"workflow_run": {"id": 777}}), encoding="utf-8")
+                event_path.write_text(json.dumps(unreadable_event), encoding="utf-8")
                 env = {"GITHUB_EVENT_PATH": str(event_path), "EVENT_NAME": "workflow_run"}
                 stdout = io.StringIO()
                 with contextlib.redirect_stdout(stdout):
@@ -941,7 +1154,9 @@ class WatchdogSupervisorTests(WatchdogTestCase):
             self.assertEqual(self.api.statuses, [])
             with tempfile.TemporaryDirectory() as tmp:
                 event_path = Path(tmp) / "event.json"
-                event_path.write_text(json.dumps({"workflow_run": {"id": 778}}), encoding="utf-8")
+                event_path.write_text(
+                    json.dumps({"workflow_run": copy.deepcopy(run)}), encoding="utf-8"
+                )
                 env = {"GITHUB_EVENT_PATH": str(event_path), "EVENT_NAME": "workflow_run"}
                 stdout = io.StringIO()
                 with contextlib.redirect_stdout(stdout):
@@ -988,6 +1203,493 @@ class WatchdogSupervisorTests(WatchdogTestCase):
             self.assertEqual(self.api.statuses[-1]["sha"], HEAD)
             self.assertEqual(self.api.statuses[-1]["state"], "failure")
             self.assertEqual(self.clock.sleeps, [2, 2])
+
+
+class FixtureAfterDispatchAPI(FakeGitHubAPI):
+    def __init__(self, policy, fixture):
+        super().__init__(policy)
+        self.fixture_after_dispatch = fixture
+        self.dispatch_creates_run = False
+
+    def request(self, method, path, payload=None, expected=(200,)):
+        result = super().request(method, path, payload, expected)
+        if method == "POST" and "/dispatches" in path:
+            self.watchdog_runs.append(copy.deepcopy(self.fixture_after_dispatch))
+        return result
+
+
+class RealWatchdogRunFixtureTests(WatchdogTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fixture = load_bg5_fixture()
+
+    def descriptor(self, chunk=1):
+        return {
+            "pr_number": BG5_PR,
+            "head_sha": BG5_SHA,
+            "expires_at": BG5_EXCEPTION["expires_at"],
+            "watchdog_key": BG5_KEY,
+            "chunk": chunk,
+        }
+
+    def test_real_fixture_identity_parses_correlation_and_never_uses_name(self):
+        self.assertEqual(self.fixture["name"], BG5_TITLE)
+        self.assertEqual(self.fixture["display_title"], BG5_TITLE)
+        self.assertTrue(publish_policy.watchdog_run_visible(self.fixture))
+        expected = {
+            "pr_number": BG5_PR,
+            "head_sha": BG5_SHA,
+            "watchdog_key": BG5_KEY,
+            "chunk": 1,
+        }
+        self.assertEqual(
+            publish_policy.watchdog_run_identity(self.policy, self.fixture, repo=REPO),
+            expected,
+        )
+        workflow_name = copy.deepcopy(self.fixture)
+        workflow_name["name"] = "Break-glass Watchdog"
+        self.assertEqual(
+            publish_policy.watchdog_run_identity(self.policy, workflow_name, repo=REPO),
+            expected,
+        )
+        name_only = copy.deepcopy(self.fixture)
+        name_only["name"] = BG5_TITLE
+        name_only.pop("display_title")
+        self.assertIsNone(publish_policy.watchdog_run_identity(self.policy, name_only, repo=REPO))
+        title_mismatch = copy.deepcopy(self.fixture)
+        title_mismatch["name"] = BG5_TITLE
+        title_mismatch["display_title"] = "Break-glass Watchdog"
+        self.assertIsNone(publish_policy.watchdog_run_identity(self.policy, title_mismatch, repo=REPO))
+
+    def test_real_fixture_publisher_confirmation_after_dispatch(self):
+        _exception, inputs = self.seed_bg5()
+        descriptor = self.descriptor(inputs["chunk"])
+        api = FixtureAfterDispatchAPI(self.policy, self.fixture)
+        sleeps = []
+        result = publish_policy.dispatch_and_confirm_watchdog(
+            api, self.policy, descriptor, sleep_fn=sleeps.append
+        )
+        self.assertTrue(result["confirmed"])
+        self.assertFalse(result["existing"])
+        self.assertEqual(result["run_id"], BG5_RUN_ID)
+        self.assertNotIn("error", result)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(len(api.workflow_dispatches), 1)
+        sent = api.workflow_dispatches[0]["inputs"]
+        self.assertEqual(sent["pr_number"], str(BG5_PR))
+        self.assertEqual(sent["head_sha"], BG5_SHA)
+        self.assertEqual(sent["expires_at"], BG5_EXCEPTION["expires_at"])
+        self.assertEqual(sent["watchdog_key"], BG5_KEY)
+        self.assertEqual(sent["chunk"], "1")
+
+    def test_real_fixture_publisher_reuses_existing_active_run_without_dispatch(self):
+        _exception, inputs = self.seed_bg5()
+        self.api.watchdog_runs.append(copy.deepcopy(self.fixture))
+        sleeps = []
+        result = publish_policy.dispatch_and_confirm_watchdog(
+            self.api, self.policy, self.descriptor(inputs["chunk"]), sleep_fn=sleeps.append
+        )
+        self.assertTrue(result["confirmed"])
+        self.assertTrue(result["existing"])
+        self.assertEqual(result["run_id"], BG5_RUN_ID)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(self.api.workflow_dispatches, [])
+        self.assertEqual(len(self.api.watchdog_runs), 1)
+
+    def test_real_fixture_is_not_duplicate_for_current_run_and_continues_chain(self):
+        _exception, inputs = self.seed_bg5()
+        self.api.watchdog_runs.append(copy.deepcopy(self.fixture))
+        self.assertEqual(
+            break_glass_watchdog._active_duplicate(
+                self.api, self.policy, inputs, BG5_RUN_ID, sleep_fn=self.clock.sleep_fn
+            ),
+            "none",
+        )
+        result = self.run_watch(inputs, current_run_id=BG5_RUN_ID)
+        self.assertEqual(result["action"], "chain")
+        self.assertEqual(result["next_chunk"], 2)
+        self.assertEqual(result["sleep_seconds"], 19800)
+        self.assertEqual(self.clock.sleeps, [19800])
+        self.assertEqual(self.api.statuses, [])
+        self.assertEqual(self.api.workflow_dispatches, [])
+
+    def test_real_fixture_absent_run_watch_continues_chain(self):
+        _exception, inputs = self.seed_bg5()
+        self.assertEqual(self.api.watchdog_runs, [])
+        result = self.run_watch(inputs, current_run_id=BG5_RUN_ID)
+        self.assertEqual(result["action"], "chain")
+        self.assertEqual(result["next_chunk"], 2)
+        self.assertEqual(result["sleep_seconds"], 19800)
+        self.assertEqual(self.clock.sleeps, [19800])
+        self.assertEqual(self.api.statuses, [])
+        self.assertEqual(self.api.workflow_dispatches, [])
+
+    def test_real_fixture_chain_dispatches_next_chunk_once_and_reuses_existing(self):
+        _exception, inputs = self.seed_bg5()
+        self.api.watchdog_runs.append(copy.deepcopy(self.fixture))
+        inputs_next = {**inputs, "chunk": 2}
+        env = {**self.env_for(inputs_next), "WATCHDOG_RUN_ID": str(BG5_RUN_ID)}
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = break_glass_watchdog.main(
+                ["--mode", "dispatch", "--security-dir", str(SECURITY_DIR)],
+                client=self.api,
+                now_fn=self.clock.now_fn,
+                sleep_fn=lambda _s: None,
+                env=env,
+            )
+        self.assertEqual(rc, 0)
+        first = json.loads(stdout.getvalue())
+        self.assertEqual(first["action"], "dispatched")
+        self.assertTrue(first["confirmed"])
+        self.assertFalse(first["existing"])
+        self.assertEqual(first["chunk"], 2)
+        self.assertEqual(len(self.api.workflow_dispatches), 1)
+        sent = self.api.workflow_dispatches[0]["inputs"]
+        self.assertEqual(sent["pr_number"], str(BG5_PR))
+        self.assertEqual(sent["head_sha"], BG5_SHA)
+        self.assertEqual(sent["watchdog_key"], BG5_KEY)
+        self.assertEqual(sent["chunk"], "2")
+        next_run_id = first["run_id"]
+        self.assertEqual(len(self.api.watchdog_runs), 2)
+        next_run = next(
+            run for run in self.api.watchdog_runs if int(run["id"]) == int(next_run_id)
+        )
+        self.assertEqual(
+            next_run["display_title"],
+            publish_policy.watchdog_run_title(BG5_PR, BG5_SHA, BG5_KEY, 2),
+        )
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = break_glass_watchdog.main(
+                ["--mode", "dispatch", "--security-dir", str(SECURITY_DIR)],
+                client=self.api,
+                now_fn=self.clock.now_fn,
+                sleep_fn=lambda _s: None,
+                env=env,
+            )
+        self.assertEqual(rc, 0)
+        second = json.loads(stdout.getvalue())
+        self.assertEqual(second["action"], "dispatched")
+        self.assertTrue(second["confirmed"])
+        self.assertTrue(second["existing"])
+        self.assertEqual(second["run_id"], next_run_id)
+        self.assertEqual(len(self.api.workflow_dispatches), 1)
+        posts = [
+            call for call in self.api.calls if call[0] == "POST" and call[1].endswith("/dispatches")
+        ]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(self.api.statuses, [])
+
+    def test_real_fixture_supervisor_accepts_custom_name_and_publishes_failure_for_cancelled_and_failure(self):
+        for conclusion in ("cancelled", "failure"):
+            with self.subTest(conclusion=conclusion):
+                _exception, _inputs = self.seed_bg5()
+                run = copy.deepcopy(self.fixture)
+                run["status"] = "completed"
+                run["conclusion"] = conclusion
+                self.assertEqual(run["name"], run["display_title"])
+                self.assertEqual(run["name"], BG5_TITLE)
+                self.api.watchdog_runs.append(run)
+                event = {"workflow_run": copy.deepcopy(run)}
+                result = break_glass_watchdog.run_supervise(
+                    self.api,
+                    self.policy,
+                    event_name="workflow_run",
+                    event=event,
+                    now_fn=self.clock.now_fn,
+                    sleep_fn=self.clock.sleep_fn,
+                )
+                self.assertEqual(result["action"], "published")
+                self.assertEqual(result["state"], "failure")
+                self.assertIn(conclusion, result["description"])
+                self.assertEqual(len(self.api.statuses), 1)
+                self.assertEqual(self.api.statuses[-1]["sha"], BG5_SHA)
+                self.assertEqual(self.api.statuses[-1]["state"], "failure")
+                second = break_glass_watchdog.run_supervise(
+                    self.api,
+                    self.policy,
+                    event_name="workflow_run",
+                    event=event,
+                    now_fn=self.clock.now_fn,
+                    sleep_fn=self.clock.sleep_fn,
+                )
+                self.assertEqual(second["action"], "skipped")
+                self.assertEqual(second["outcome"], "unchanged_skipped")
+                self.assertEqual(len(self.api.statuses), 1)
+
+    def test_real_fixture_structural_invalid_variants_fail_list_validation(self):
+        for name, variant in self.structural_invalid_variants():
+            with self.subTest(variant=name):
+                api = FakeGitHubAPI(self.policy)
+                api.watchdog_runs.append(copy.deepcopy(variant))
+                entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
+                self.assertEqual(entries, [])
+                self.assertEqual(error, "run_identity_incomplete")
+
+    def test_list_validated_watchdog_runs_reports_read_errors(self):
+        api = FakeGitHubAPI(self.policy)
+        api.fail("GET", "break-glass-watchdog.yml/runs")
+        entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
+        self.assertEqual(entries, [])
+        self.assertEqual(error, "runs_unreadable: PipelineError")
+
+    def test_real_fixture_structural_invalid_variants_fail_publisher_confirmation(self):
+        descriptor = self.descriptor()
+        for name, variant in self.structural_invalid_variants():
+            with self.subTest(variant=name):
+                api = FakeGitHubAPI(self.policy)
+                api.dispatch_creates_run = False
+                api.watchdog_runs.append(copy.deepcopy(variant))
+                sleeps = []
+                result = publish_policy.dispatch_and_confirm_watchdog(
+                    api,
+                    self.policy,
+                    descriptor,
+                    sleep_fn=sleeps.append,
+                    max_attempts=2,
+                    allow_existing=False,
+                )
+                self.assertFalse(result["confirmed"])
+                self.assertFalse(result["existing"])
+                self.assertEqual(result["run_id"], None)
+                self.assertEqual(result["error"], "watchdog_runs_unverifiable")
+                self.assertEqual(sleeps, [2.0])
+                self.assertEqual(len(api.workflow_dispatches), 1)
+
+    def test_real_fixture_correlation_mismatch_variants_do_not_confirm_publisher(self):
+        descriptor = self.descriptor()
+        for name, variant in self.correlation_mismatch_variants():
+            with self.subTest(variant=name):
+                api = FakeGitHubAPI(self.policy)
+                api.dispatch_creates_run = False
+                api.watchdog_runs.append(copy.deepcopy(variant))
+                sleeps = []
+                result = publish_policy.dispatch_and_confirm_watchdog(
+                    api,
+                    self.policy,
+                    descriptor,
+                    sleep_fn=sleeps.append,
+                    max_attempts=2,
+                    allow_existing=False,
+                )
+                self.assertFalse(result["confirmed"])
+                self.assertEqual(result["run_id"], None)
+                self.assertEqual(result["error"], "watchdog_run_not_visible")
+                self.assertEqual(sleeps, [2.0])
+                self.assertEqual(len(api.workflow_dispatches), 1)
+
+    def test_real_fixture_structural_invalid_variants_fail_publisher_active_lookup(self):
+        descriptor = self.descriptor()
+        for name, variant in self.structural_invalid_variants():
+            with self.subTest(variant=name):
+                api = FakeGitHubAPI(self.policy)
+                api.watchdog_runs.append(copy.deepcopy(variant))
+                sleeps = []
+                result = publish_policy.dispatch_and_confirm_watchdog(
+                    api,
+                    self.policy,
+                    descriptor,
+                    sleep_fn=sleeps.append,
+                    max_attempts=2,
+                )
+                self.assertFalse(result["confirmed"])
+                self.assertEqual(
+                    result["error"], "active_lookup_failed: run_identity_incomplete"
+                )
+                self.assertEqual(sleeps, [2.0, 2.0])
+                self.assertEqual(api.workflow_dispatches, [])
+
+    def test_real_fixture_publisher_confirmation_fails_closed_when_not_visible_or_unreadable(self):
+        descriptor = self.descriptor()
+        with self.subTest(case="empty"):
+            api = FakeGitHubAPI(self.policy)
+            api.dispatch_creates_run = False
+            sleeps = []
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                api,
+                self.policy,
+                descriptor,
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+                allow_existing=False,
+            )
+            self.assertFalse(result["confirmed"])
+            self.assertEqual(result["error"], "watchdog_run_not_visible")
+            self.assertEqual(sleeps, [2.0])
+            self.assertEqual(len(api.workflow_dispatches), 1)
+        with self.subTest(case="list_error"):
+            api = FakeGitHubAPI(self.policy)
+            api.fail("GET", "break-glass-watchdog.yml/runs")
+            sleeps = []
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                api,
+                self.policy,
+                descriptor,
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+                allow_existing=False,
+            )
+            self.assertFalse(result["confirmed"])
+            self.assertEqual(result["error"], "watchdog_runs_unreadable")
+            self.assertEqual(sleeps, [2.0])
+            self.assertEqual(len(api.workflow_dispatches), 1)
+
+    def test_real_fixture_structural_invalid_variants_fail_dedupe_closed(self):
+        inputs = {
+            "pr_number": BG5_PR,
+            "head_sha": BG5_SHA,
+            "expires_at": BG5_EXCEPTION["expires_at"],
+            "watchdog_key": BG5_KEY,
+            "chunk": 1,
+        }
+        for name, variant in self.structural_invalid_variants():
+            with self.subTest(variant=name):
+                api = FakeGitHubAPI(self.policy)
+                api.watchdog_runs.append(copy.deepcopy(variant))
+                sleeps = []
+                result = break_glass_watchdog.run_watch(
+                    api,
+                    self.policy,
+                    inputs,
+                    now_fn=self.clock.now_fn,
+                    sleep_fn=sleeps.append,
+                    current_run_id=999999,
+                )
+                self.assertEqual(result["action"], "publish_failure")
+                self.assertEqual(result["reason"], "duplicate_check_failed")
+                self.assertEqual(result["sleep_seconds"], 0)
+                self.assertNotIn("next_chunk", result)
+                self.assertEqual(sleeps, [2.0, 2.0])
+                self.assertEqual(api.statuses, [])
+                self.assertEqual(api.workflow_dispatches, [])
+
+    def test_real_fixture_correlation_mismatch_variants_do_not_block_watch_chain(self):
+        for name, variant in self.correlation_mismatch_variants():
+            with self.subTest(variant=name):
+                _exception, inputs = self.seed_bg5()
+                self.api.watchdog_runs.append(copy.deepcopy(variant))
+                entries, error = publish_policy.list_validated_watchdog_runs(
+                    self.api, self.policy
+                )
+                self.assertEqual(error, None)
+                self.assertEqual(len(entries), 1)
+                result = self.run_watch(inputs, current_run_id=999999)
+                self.assertEqual(result["action"], "chain")
+                self.assertEqual(result["next_chunk"], 2)
+                self.assertEqual(self.api.statuses, [])
+                self.assertEqual(self.api.workflow_dispatches, [])
+
+    def test_real_fixture_supervisor_rejects_invalid_event_variants(self):
+        for name, variant in self.structural_invalid_variants():
+            with self.subTest(variant=name):
+                api = FakeGitHubAPI(self.policy)
+                result = break_glass_watchdog.run_supervise(
+                    api,
+                    self.policy,
+                    event_name="workflow_run",
+                    event={"workflow_run": copy.deepcopy(variant)},
+                    now_fn=self.clock.now_fn,
+                    sleep_fn=lambda _s: None,
+                )
+                self.assertEqual(result["action"], "skipped")
+                self.assertEqual(result["reason"], "invalid_event")
+                self.assertEqual(api.statuses, [])
+                self.assertEqual(api.calls, [])
+
+    def test_real_fixture_supervisor_rejects_mutated_fetched_run_variants(self):
+        event = {"workflow_run": copy.deepcopy(self.fixture)}
+        variants = self.structural_invalid_variants() + self.correlation_mismatch_variants()
+        for name, variant in variants:
+            with self.subTest(variant=name):
+                api = FakeGitHubAPI(self.policy)
+                api.run_response_overrides[BG5_RUN_ID] = copy.deepcopy(variant)
+                result = break_glass_watchdog.run_supervise(
+                    api,
+                    self.policy,
+                    event_name="workflow_run",
+                    event=copy.deepcopy(event),
+                    now_fn=self.clock.now_fn,
+                    sleep_fn=lambda _s: None,
+                )
+                self.assertEqual(result["action"], "skipped")
+                self.assertEqual(result["reason"], "unverified_run")
+                self.assertEqual(api.statuses, [])
+
+    def test_real_fixture_supervisor_rejects_event_and_fetched_run_mismatch(self):
+        base = copy.deepcopy(self.fixture)
+        completed_event = copy.deepcopy(base)
+        completed_event["status"] = "completed"
+        completed_event["conclusion"] = "failure"
+        completed_fetched = copy.deepcopy(base)
+        completed_fetched["status"] = "completed"
+        completed_fetched["conclusion"] = "cancelled"
+        cases = [
+            ("head_sha", copy.deepcopy(base), {**copy.deepcopy(base), "head_sha": "1" * 40}),
+            (
+                "status",
+                copy.deepcopy(base),
+                {**copy.deepcopy(base), "status": "completed", "conclusion": "cancelled"},
+            ),
+            ("conclusion", completed_event, completed_fetched),
+        ]
+        for name, event_run, fetched_run in cases:
+            with self.subTest(case=name):
+                api = FakeGitHubAPI(self.policy)
+                api.run_response_overrides[BG5_RUN_ID] = copy.deepcopy(fetched_run)
+                result = break_glass_watchdog.run_supervise(
+                    api,
+                    self.policy,
+                    event_name="workflow_run",
+                    event={"workflow_run": event_run},
+                    now_fn=self.clock.now_fn,
+                    sleep_fn=lambda _s: None,
+                )
+                self.assertEqual(result["action"], "skipped")
+                self.assertEqual(result["reason"], "unverified_run")
+                self.assertEqual(api.statuses, [])
+
+    def test_real_fixture_chain_rejects_unverified_current_run_variants(self):
+        descriptor = self.descriptor(chunk=2)
+        variants = self.structural_invalid_variants() + self.correlation_mismatch_variants()
+        for name, variant in variants:
+            with self.subTest(variant=name):
+                api = FakeGitHubAPI(self.policy)
+                api.run_response_overrides[BG5_RUN_ID] = copy.deepcopy(variant)
+                sleeps = []
+                result = publish_policy.dispatch_and_confirm_watchdog(
+                    api,
+                    self.policy,
+                    descriptor,
+                    sleep_fn=sleeps.append,
+                    allow_existing=False,
+                    current_run_id=BG5_RUN_ID,
+                    require_current_identity=True,
+                )
+                self.assertFalse(result["confirmed"])
+                self.assertEqual(result["error"], "current_run_unverified")
+                self.assertEqual(sleeps, [])
+                self.assertEqual(api.workflow_dispatches, [])
+                self.assertFalse(any(method == "POST" for method, _ in api.calls))
+
+    def test_real_fixture_chain_reports_unreadable_current_run_without_dispatch(self):
+        api = FakeGitHubAPI(self.policy)
+        api.fail("GET", f"/actions/runs/{BG5_RUN_ID}")
+        sleeps = []
+        result = publish_policy.dispatch_and_confirm_watchdog(
+            api,
+            self.policy,
+            self.descriptor(chunk=2),
+            sleep_fn=sleeps.append,
+            allow_existing=False,
+            current_run_id=BG5_RUN_ID,
+            require_current_identity=True,
+        )
+        self.assertFalse(result["confirmed"])
+        self.assertEqual(result["error"], "current_run_unreadable")
+        self.assertEqual(sleeps, [2.0, 2.0])
+        self.assertEqual(api.workflow_dispatches, [])
+        self.assertFalse(any(method == "POST" for method, _ in api.calls))
 
 
 if __name__ == "__main__":
