@@ -1,0 +1,555 @@
+name: Security Scan
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUNBUFFERED: "1"
+  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  SCAN_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('security-scan-pr-{0}', github.event.pull_request.number) || format('security-scan-{0}-{1}', github.ref_name, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-test:
+    name: build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Restore NuGet cache
+        id: nuget-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+      - name: Restore pip cache
+        id: pip-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-pyyaml-6.0.3
+          restore-keys: |
+            pip-${{ runner.os }}-3.12-
+      - name: Install Python policy test dependency
+        run: python -m pip install --disable-pip-version-check -q PyYAML==6.0.3
+      - name: Save pip cache
+        if: success() && steps.pip-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-pyyaml-6.0.3
+      - name: Restore locked dependencies and build
+        run: |
+          set -euo pipefail
+          dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode
+          dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode
+          dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode
+          dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode
+          dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode
+          dotnet restore lab/FleetSec.EdgeProxy/FleetSec.EdgeProxy.csproj --locked-mode
+          dotnet restore lab/FleetSec.DynamoInit/FleetSec.DynamoInit.csproj --locked-mode
+          dotnet build src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --no-restore -v q --nologo
+          dotnet build src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --no-restore -v q --nologo
+          dotnet build tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --no-restore -v q --nologo
+      - name: Run .NET tests
+        run: dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --no-restore --no-build -v q --nologo
+      - name: Run security pipeline unit tests
+        run: python -m unittest discover -s .github/security/tests -p 'test_*.py' -v
+      - name: Save NuGet cache
+        if: success() && steps.nuget-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json', 'global.json') }}
+      - name: Record build/test report
+        run: python .github/security/make_simple_report.py --tool build-and-test --version "dotnet-10.0.401" --commit "$SCAN_COMMIT" --output-dir build-test-report --ok --detail "locked restore, build, dotnet test and policy unit tests passed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: build-test-report
+          path: build-test-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  semgrep:
+    name: semgrep
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Restore pip cache
+        id: pip-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-semgrep-1.190.0
+          restore-keys: |
+            pip-${{ runner.os }}-3.12-
+      - name: Install pinned Semgrep
+        run: python -m pip install --disable-pip-version-check -q semgrep==1.190.0
+      - name: Save pip cache
+        if: success() && steps.pip-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-semgrep-1.190.0
+      - name: Select trusted base configuration
+        run: python .github/security/trusted_config.py --dest .security-config
+      - name: Run Semgrep gate
+        run: python .github/security/run_semgrep.py --security-dir .security-config/.github/security --output-dir semgrep-report --commit "$SCAN_COMMIT" --semgrep-bin semgrep
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: semgrep-report
+          path: semgrep-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  trivy-fs:
+    name: trivy-fs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Restore Trivy tool cache
+        id: tool-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: trivy-0.77.0-${{ runner.os }}-x64
+      - name: Install pinned Trivy
+        run: |
+          set -euo pipefail
+          python .github/security/install_tool.py --tool trivy --version 0.77.0 --dest "$HOME/.cache/fleetsec-tools"
+          echo "$HOME/.cache/fleetsec-tools/bin" >> "$GITHUB_PATH"
+      - name: Save Trivy tool cache
+        if: success() && steps.tool-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: trivy-0.77.0-${{ runner.os }}-x64
+      - name: Select trusted base configuration
+        run: python .github/security/trusted_config.py --dest .security-config
+      - name: Run Trivy filesystem scan
+        continue-on-error: true
+        run: |
+          set +e
+          rm -f trivy-fs-raw.json trivy-fs.exit-code
+          trivy fs --format json --scanners vuln --skip-dirs local --skip-dirs .git --skip-dirs Prueba --output trivy-fs-raw.json .
+          code=$?
+          printf '%s\n' "$code" > trivy-fs.exit-code
+          exit 0
+      - name: Evaluate Trivy filesystem thresholds
+        run: python .github/security/parse_trivy_fs.py --input trivy-fs-raw.json --security-dir .security-config/.github/security --output-dir trivy-fs-report --commit "$SCAN_COMMIT" --tool-exit-code "$(cat trivy-fs.exit-code 2>/dev/null || echo 127)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: trivy-fs-report
+          path: trivy-fs-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  sbom:
+    name: sbom
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Restore Trivy tool cache
+        id: tool-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: trivy-0.77.0-${{ runner.os }}-x64
+      - name: Install pinned Trivy
+        run: |
+          set -euo pipefail
+          python .github/security/install_tool.py --tool trivy --version 0.77.0 --dest "$HOME/.cache/fleetsec-tools"
+          echo "$HOME/.cache/fleetsec-tools/bin" >> "$GITHUB_PATH"
+      - name: Save Trivy tool cache
+        if: success() && steps.tool-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: trivy-0.77.0-${{ runner.os }}-x64
+      - name: Generate CycloneDX SBOM
+        continue-on-error: true
+        run: |
+          set +e
+          rm -f sbom.cdx.json sbom.exit-code
+          trivy fs --format cyclonedx --scanners vuln --skip-dirs local --skip-dirs .git --skip-dirs Prueba --output sbom.cdx.json .
+          code=$?
+          printf '%s\n' "$code" > sbom.exit-code
+          exit 0
+      - name: Validate SBOM artifact
+        id: sbom_validation
+        run: python .github/security/validate_sbom.py --sbom sbom.cdx.json --output-dir sbom-report --commit "$SCAN_COMMIT" --tool-exit-code "$(cat sbom.exit-code 2>/dev/null || echo 127)" --repo-root .
+      - name: Stage SBOM artifact
+        if: always()
+        run: |
+          rm -rf sbom-artifact
+          mkdir -p sbom-artifact
+          code="$(cat sbom.exit-code 2>/dev/null || echo 127)"
+          if [ "$code" = "0" ] && [ "${{ steps.sbom_validation.outcome }}" = "success" ] && [ -f sbom.cdx.json ]; then cp sbom.cdx.json sbom-artifact/sbom.cdx.json; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sbom-report
+          path: sbom-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sbom
+          path: sbom-artifact/sbom.cdx.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  image-pin-check:
+    name: image-pin-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML for structured YAML parsing
+        run: python -m pip install --disable-pip-version-check -q PyYAML==6.0.3
+      - name: Select trusted base configuration
+        run: python .github/security/trusted_config.py --dest .security-config
+      - name: Check image and action pinning
+        run: python .github/security/check_image_pins.py --security-dir .security-config/.github/security --output-dir image-pin-report --commit "$SCAN_COMMIT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: image-pin-report
+          path: image-pin-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  trivy-image:
+    name: trivy-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Restore Trivy tool cache
+        id: tool-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: trivy-0.77.0-${{ runner.os }}-x64
+      - name: Install pinned Trivy
+        run: |
+          set -euo pipefail
+          python .github/security/install_tool.py --tool trivy --version 0.77.0 --dest "$HOME/.cache/fleetsec-tools"
+          echo "$HOME/.cache/fleetsec-tools/bin" >> "$GITHUB_PATH"
+      - name: Save Trivy tool cache
+        if: success() && steps.tool-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: trivy-0.77.0-${{ runner.os }}-x64
+      - name: Select trusted base configuration
+        run: python .github/security/trusted_config.py --dest .security-config
+      - name: Build Secure image
+        run: docker build -f docker/Dockerfile.secure -t "fleetsec-scan-secure:${SCAN_COMMIT}" .
+      - name: Scan Secure image with Trivy
+        continue-on-error: true
+        run: |
+          set +e
+          rm -f trivy-image-raw.json trivy-image.exit-code
+          trivy image --format json --scanners vuln --output trivy-image-raw.json "fleetsec-scan-secure:${SCAN_COMMIT}"
+          code=$?
+          printf '%s\n' "$code" > trivy-image.exit-code
+          exit 0
+      - name: Evaluate Trivy image severities
+        run: python .github/security/parse_trivy_image.py --input trivy-image-raw.json --security-dir .security-config/.github/security --output-dir trivy-image-report --commit "$SCAN_COMMIT" --tool-exit-code "$(cat trivy-image.exit-code 2>/dev/null || echo 127)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: trivy-image-report
+          path: trivy-image-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  checkov:
+    name: checkov
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Restore pip cache
+        id: pip-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-checkov-3.4.17
+          restore-keys: |
+            pip-${{ runner.os }}-3.12-
+      - name: Install pinned Checkov
+        run: python -m pip install --disable-pip-version-check -q checkov==3.4.17
+      - name: Save pip cache
+        if: success() && steps.pip-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-checkov-3.4.17
+      - name: Select trusted base configuration
+        run: python .github/security/trusted_config.py --dest .security-config
+      - name: Run Checkov fixtures and real Terraform when present
+        run: python .github/security/run_checkov.py --security-dir .security-config/.github/security --output-dir checkov-report --commit "$SCAN_COMMIT" --checkov-bin checkov
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: checkov-report
+          path: checkov-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Restore Gitleaks tool cache
+        id: tool-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: gitleaks-8.30.1-${{ runner.os }}-x64
+      - name: Install pinned Gitleaks
+        run: |
+          set -euo pipefail
+          python .github/security/install_tool.py --tool gitleaks --version 8.30.1 --dest "$HOME/.cache/fleetsec-tools"
+          echo "$HOME/.cache/fleetsec-tools/bin" >> "$GITHUB_PATH"
+      - name: Save Gitleaks tool cache
+        if: success() && steps.tool-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: gitleaks-8.30.1-${{ runner.os }}-x64
+      - name: Select trusted base configuration
+        run: python .github/security/trusted_config.py --dest .security-config
+      - name: Run Gitleaks gate
+        run: python .github/security/run_gitleaks.py --mode gate --security-dir .security-config/.github/security --output-dir gitleaks-report --commit "$SCAN_COMMIT" --gitleaks-bin gitleaks
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: gitleaks-report
+          path: gitleaks-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  expected-detection:
+    name: expected-detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Restore pip cache
+        id: pip-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-semgrep-1.190.0
+          restore-keys: |
+            pip-${{ runner.os }}-3.12-
+      - name: Install pinned Semgrep
+        run: python -m pip install --disable-pip-version-check -q semgrep==1.190.0
+      - name: Restore Gitleaks tool cache
+        id: tool-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: gitleaks-8.30.1-${{ runner.os }}-x64
+      - name: Install pinned Gitleaks
+        run: |
+          set -euo pipefail
+          python .github/security/install_tool.py --tool gitleaks --version 8.30.1 --dest "$HOME/.cache/fleetsec-tools"
+          echo "$HOME/.cache/fleetsec-tools/bin" >> "$GITHUB_PATH"
+      - name: Save Gitleaks tool cache
+        if: success() && steps.tool-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/fleetsec-tools
+          key: gitleaks-8.30.1-${{ runner.os }}-x64
+      - name: Save pip cache
+        if: success() && steps.pip-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-semgrep-1.190.0
+      - name: Select trusted base configuration
+        run: python .github/security/trusted_config.py --dest .security-config
+      - name: Verify expected SAST and secret detections
+        run: python .github/security/expected_detection.py --security-dir .security-config/.github/security --output-dir expected-detection-report --commit "$SCAN_COMMIT" --semgrep-bin semgrep --gitleaks-bin gitleaks
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: expected-detection-report
+          path: expected-detection-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  dast-zap:
+    name: dast-zap
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Restore pip cache
+        id: pip-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-dast-pyyaml-6.0.3
+          restore-keys: |
+            pip-${{ runner.os }}-3.12-
+      - name: Install PyYAML for DAST orchestration
+        run: python -m pip install --disable-pip-version-check -q PyYAML==6.0.3
+      - name: Save pip cache
+        if: success() && steps.pip-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-dast-pyyaml-6.0.3
+      - name: Select trusted base configuration
+        run: python .github/security/trusted_config.py --dest .security-config
+      - name: Run ephemeral authenticated ZAP staging scan
+        run: python .github/security/dast_stage.py --security-dir .security-config/.github/security --config-root .security-config --output-dir zap-report --commit "$SCAN_COMMIT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: zap-report
+          path: zap-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: zap-coverage
+          path: zap-report/coverage.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  policy-evaluator:
+    name: policy-evaluator
+    needs:
+      - build-and-test
+      - semgrep
+      - trivy-fs
+      - sbom
+      - image-pin-check
+      - trivy-image
+      - checkov
+      - gitleaks
+      - expected-detection
+      - dast-zap
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Select trusted base configuration
+        run: python .github/security/trusted_config.py --dest .security-config
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          pattern: '*-report'
+          path: reports
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: sbom
+          path: reports/sbom
+      - name: Evaluate scanner artifacts internally
+        run: python .github/security/policy_evaluator.py --security-dir .security-config/.github/security --artifacts-dir reports --output-dir policy-evaluator-report --commit "$SCAN_COMMIT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: policy-evaluator-report
+          path: policy-evaluator-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14

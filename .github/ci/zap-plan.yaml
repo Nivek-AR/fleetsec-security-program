@@ -1,0 +1,87 @@
+env:
+  contexts:
+    - name: fleetsec
+      urls:
+        - "${ZAP_TARGET}"
+      includePaths:
+        - "${ZAP_TARGET}/.*"
+  parameters:
+    failOnError: false
+    failOnWarning: false
+    continueOnFailure: true
+    progressToStdout: true
+
+jobs:
+  - type: passiveScan-config
+    parameters:
+      maxAlertsPerRule: 10
+      scanOnlyInScope: true
+
+  - type: openapi
+    parameters:
+      apiFile: /zap/openapi/fleetsec-openapi-v1.yaml
+      targetUrl: "${ZAP_TARGET}"
+      context: fleetsec
+
+  - type: spider
+    parameters:
+      context: fleetsec
+      url: "${ZAP_TARGET}"
+      maxDepth: 5
+      maxDuration: 1
+      acceptCookies: true
+
+  - type: requestor
+    requests:
+      - name: auth-me
+        url: "${ZAP_TARGET}/api/v1/auth/me"
+        method: GET
+      - name: vehicles
+        url: "${ZAP_TARGET}/api/v1/vehicles?plate=FLT001"
+        method: GET
+      - name: driver-one
+        url: "${ZAP_TARGET}/api/v1/drivers/1"
+        method: GET
+      - name: report-download
+        url: "${ZAP_TARGET}/api/v1/reports/download?file=fleet-summary-2026-12.csv"
+        method: GET
+      - name: diagnostics-fetch
+        url: "${ZAP_TARGET}/api/v1/diagnostics/fetch?url=http%3A%2F%2Fsecure%3A8080%2Fapi%2Fv1%2Fhealth"
+        method: GET
+      - name: telemetry-import
+        url: "${ZAP_TARGET}/api/v1/telemetry/import"
+        method: POST
+        headers:
+          - "Content-Type: application/xml"
+        data: "<telemetry><plate>FLT001</plate><speed>88</speed><odometer>120350</odometer></telemetry>"
+      - name: users-create
+        url: "${ZAP_TARGET}/api/v1/users"
+        method: POST
+        headers:
+          - "Content-Type: application/json"
+        data: '{"username":"${ZAP_TEST_USERNAME}","password":"${ZAP_TEST_PASSWORD}","display_name":"ZAP probe (ficticio)"}'
+      - name: admin-users
+        url: "${ZAP_TARGET}/api/v1/admin/users"
+        method: GET
+      - name: fleet-payments
+        url: "${ZAP_TARGET}/api/v1/fleet/payments"
+        method: GET
+
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 1
+
+  - type: activeScan
+    parameters:
+      context: fleetsec
+      policy: "API Minimal"
+      maxScanDurationInMins: 2
+      maxRuleDurationInMins: 1
+      threadPerHost: 2
+      delayInMs: 0
+
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: zap-report.json

@@ -11,7 +11,7 @@ RUN dotnet restore lab/FleetSec.DynamoInit/FleetSec.DynamoInit.csproj --locked-m
 COPY lab/FleetSec.DynamoInit/ lab/FleetSec.DynamoInit/
 RUN dotnet publish lab/FleetSec.DynamoInit/FleetSec.DynamoInit.csproj -c Release -o /app --no-restore
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:222759b391a1aaf241166672c8f99b2d4ada452e7b5319f3c6e8f265a37b5ad4 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:482bca7e7729e4a3231f67968b91a9ae167943e8d9f1c9b3e8f4ec0216c3afeb AS runtime
 WORKDIR /app
 COPY --from=build /app ./
 USER $APP_UID

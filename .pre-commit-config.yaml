@@ -1,0 +1,12 @@
+# FleetSec pre-commit configuration (repository-local hook only).
+# First barrier for secrets: uses the repository's exact .gitleaks.toml (single V-10 exception).
+# Install with: pre-commit install (or pre-commit install --hook-type pre-commit)
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks-staged
+        name: Gitleaks staged changes (repo .gitleaks.toml)
+        entry: gitleaks git --pre-commit --staged --config .gitleaks.toml --redact --no-banner --log-level error
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]

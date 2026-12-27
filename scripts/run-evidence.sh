@@ -155,7 +155,7 @@ run_step "exposure-check" 0 python poc/tests/exposure_check.py --json-output "$R
 run_step "gitleaks-without-config" 1 local/tools/gitleaks.exe dir src --no-banner --redact --verbose --log-level error
 run_step "gitleaks-with-config" 0 local/tools/gitleaks.exe dir src --config .gitleaks.toml --no-banner --redact --log-level error
 mkdir -p local/tmp/gitleaks-probe
-printf 'string api_key = "9f2c7a41d8e64b0fa3c5d1e7b8a2c4d6";\n' > local/tmp/gitleaks-probe/probe.cs
+printf 'string api_key = "9f2c7a41d8e64b0fa3c5d1e7b8a2c4d6";\n' > local/tmp/gitleaks-probe/probe.cs  # gitleaks:allow synthetic negative probe; see .github/security/suppressions.json
 run_step "gitleaks-other-secret" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-probe --config .gitleaks.toml --no-banner --redact --verbose --log-level error
 python poc/tests/make_gitleaks_path_probe.py >/dev/null
 run_step "gitleaks-same-value-other-path" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-same-value --config .gitleaks.toml --no-banner --redact --verbose --log-level error

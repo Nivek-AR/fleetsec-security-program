@@ -1,0 +1,255 @@
+{
+  "schema": "fleetsec.security-policy.v1",
+  "default_branch": "main",
+  "trusted_workflow": {
+    "name": "Security Scan",
+    "path": ".github/workflows/security-scan.yml",
+    "allowed_events": [
+      "pull_request",
+      "push",
+      "schedule",
+      "workflow_dispatch"
+    ],
+    "publisher_workflow": ".github/workflows/security-policy.yml"
+  },
+  "status_context": "security-policy",
+  "required_jobs": [
+    {
+      "name": "build-and-test",
+      "artifact": "build-test-report",
+      "allow_break_glass": false,
+      "tool": "build-and-test"
+    },
+    {
+      "name": "semgrep",
+      "artifact": "semgrep-report",
+      "allow_break_glass": true,
+      "tool": "semgrep"
+    },
+    {
+      "name": "trivy-fs",
+      "artifact": "trivy-fs-report",
+      "allow_break_glass": true,
+      "tool": "trivy-fs"
+    },
+    {
+      "name": "sbom",
+      "artifact": "sbom-report",
+      "allow_break_glass": false,
+      "tool": "sbom"
+    },
+    {
+      "name": "image-pin-check",
+      "artifact": "image-pin-report",
+      "allow_break_glass": true,
+      "tool": "image-pin"
+    },
+    {
+      "name": "trivy-image",
+      "artifact": "trivy-image-report",
+      "allow_break_glass": true,
+      "tool": "trivy-image"
+    },
+    {
+      "name": "checkov",
+      "artifact": "checkov-report",
+      "allow_break_glass": true,
+      "tool": "checkov"
+    },
+    {
+      "name": "gitleaks",
+      "artifact": "gitleaks-report",
+      "allow_break_glass": true,
+      "tool": "gitleaks"
+    },
+    {
+      "name": "expected-detection",
+      "artifact": "expected-detection-report",
+      "allow_break_glass": false,
+      "tool": "expected-detection"
+    },
+    {
+      "name": "dast-zap",
+      "artifact": "zap-report",
+      "allow_break_glass": true,
+      "tool": "zap"
+    },
+    {
+      "name": "policy-evaluator",
+      "artifact": "policy-evaluator-report",
+      "allow_break_glass": false,
+      "tool": "policy-evaluator"
+    }
+  ],
+  "extra_artifacts": [
+    "sbom"
+  ],
+  "report": {
+    "schema": "fleetsec.scan-report.v1",
+    "max_bytes": 5242880,
+    "max_findings": 2000
+  },
+  "semgrep": {
+    "rules_dir": ".github/security/semgrep-rules",
+    "suppressions": ".github/security/suppressions.json",
+    "blocking_severities": [
+      "ERROR",
+      "CRITICAL",
+      "HIGH"
+    ],
+    "rules": [
+      "fleetsec-csharp-hardcoded-credential",
+      "fleetsec-csharp-jwt-alg-none",
+      "fleetsec-csharp-sql-concat",
+      "fleetsec-csharp-xml-external-entities"
+    ],
+    "expected_vulnerable": {
+      "fleetsec-csharp-hardcoded-credential": "src/FleetSec.Api.Vulnerable/FleetPay.cs",
+      "fleetsec-csharp-jwt-alg-none": "src/FleetSec.Api.Vulnerable/Jwt.cs",
+      "fleetsec-csharp-sql-concat": "src/FleetSec.Api.Vulnerable/Program.cs",
+      "fleetsec-csharp-xml-external-entities": "src/FleetSec.Api.Vulnerable/Program.cs"
+    },
+    "secure_prefix": "src/FleetSec.Api.Secure/",
+    "security_config_paths": [
+      ".github/security/",
+      ".gitleaks.toml",
+      ".github/workflows/"
+    ]
+  },
+  "trivy_fs": {
+    "direct_threshold": 8.0,
+    "indirect_threshold": 9.0,
+    "unknown_relationship_blocks": true,
+    "missing_cvss_v3_blocks": true,
+    "min_direct_packages": 1,
+    "min_indirect_packages": 1
+  },
+  "trivy_image": {
+    "blocked_severities": [
+      "CRITICAL"
+    ]
+  },
+  "checkov": {
+    "checks": [
+      "CKV_AWS_24",
+      "CKV_AWS_25"
+    ],
+    "fixtures_dir": ".github/security/fixtures/terraform",
+    "unsafe_fixtures": [
+      "unsafe-22.tf",
+      "unsafe-3389.tf",
+      "unsafe-22-ipv6.tf",
+      "unsafe-3389-ipv6.tf"
+    ],
+    "safe_fixtures": [
+      "safe.tf"
+    ],
+    "allow_deferred_real_terraform": true
+  },
+  "image_pin": {
+    "excluded_fixture_prefixes": [
+      ".github/security/fixtures/",
+      ".github/security/tests/fixtures/"
+    ]
+  },
+  "gitleaks": {
+    "config": ".gitleaks.toml",
+    "expected_v10_file": "src/FleetSec.Api.Vulnerable/FleetPay.cs"
+  },
+  "dast": {
+    "min_coverage": 0.8,
+    "max_scan_minutes": 4,
+    "blocking_severities": [
+      "HIGH",
+      "CRITICAL"
+    ],
+    "issue_severity": "MEDIUM",
+    "severity_map": {
+      "3": "HIGH",
+      "2": "MEDIUM",
+      "1": "LOW",
+      "0": "INFORMATIONAL"
+    },
+    "excluded_operations": [
+      {
+        "method": "POST",
+        "path": "/api/v1/auth/login",
+        "reason": "Authentication bootstrap; no session exists before login.",
+        "reference": "D2 / policy exclusion"
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/health",
+        "reason": "Liveness health probe, anonymous by design.",
+        "reference": "D2 / policy exclusion"
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/health/live",
+        "reason": "Liveness health probe, anonymous by design.",
+        "reference": "D2 / policy exclusion"
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/health/ready",
+        "reason": "Readiness health probe, anonymous by design.",
+        "reference": "D2 / policy exclusion"
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/openapi.yaml",
+        "reason": "Versioned documentation endpoint, anonymous by design.",
+        "reference": "D2 / policy exclusion"
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/auth/redirect",
+        "reason": "Open redirect compatibility endpoint declared security: [] in OpenAPI; covered by V-13 tests, not a protected operation.",
+        "reference": "D2 / OpenAPI security: []"
+      }
+    ],
+    "expected_4xx_operations": [
+      {
+        "method": "GET",
+        "path": "/api/v1/diagnostics/fetch",
+        "statuses": [
+          400
+        ],
+        "reason": "Staging targets a non-public host so the protected diagnostics endpoint is expected to reject it with 400 after authentication (SSRF allowlist).",
+        "reference": "ADR-0011 / protected operation coverage"
+      }
+    ]
+  },
+  "break_glass": {
+    "file": ".security/break-glass.json",
+    "schema": "fleetsec.break-glass.v1",
+    "max_lifetime_hours": 24,
+    "recheck_cron": "*/15 * * * *",
+    "detection_window_minutes": 15,
+    "max_json_bytes": 65536,
+    "codeowners_file": ".github/CODEOWNERS",
+    "approvers": [
+      {
+        "login": "jeralingfree-alt",
+        "id": 373279215
+      },
+      {
+        "login": "jeralingpro-alt",
+        "id": 373278785
+      }
+    ],
+    "allow_forks": false
+  },
+  "ruleset": {
+    "required_contexts": [
+      "security-policy",
+      "build-and-test"
+    ],
+    "security_context": "security-policy",
+    "expected_integration_id": 15368,
+    "required_approving_review_count": 1
+  },
+  "timing": {
+    "max_pipeline_minutes": 15
+  }
+}

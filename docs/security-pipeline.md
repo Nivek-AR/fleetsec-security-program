@@ -1,0 +1,194 @@
+# Pipeline DevSecOps — Bloque 3
+
+Documentación operativa del pipeline del entregable 01. Reglas de diseño en ADR-0010 a ADR-0015.
+
+## Estructura
+
+| Workflow | Trigger | Permisos | Qué hace |
+|---|---|---|---|
+| `.github/workflows/security-scan.yml` | `pull_request` a main, `push` a main, `schedule` semanal (lunes 03:00 UTC), `workflow_dispatch` | `contents: read` | Jobs visibles por separado: `build-and-test`, `semgrep`, `trivy-fs`, `sbom`, `image-pin-check`, `trivy-image`, `checkov`, `gitleaks`, `expected-detection`, `dast-zap` y el evaluador interno no requerido `policy-evaluator`. |
+| `.github/workflows/security-policy.yml` | `workflow_run` de Security Scan, `pull_request_review` (submitted/edited/dismissed), `schedule` cada 15 min, `workflow_dispatch` | `statuses: write`, `actions: read`, `checks: read`, `pull-requests: read`, `issues: read`, `contents: read` | Publica el estado de commit `security-policy` desde `main` después de revalidar jobs, reportes, excepciones, aprobaciones, Issue CRITICAL y vencimiento. |
+| `.github/workflows/security-medium-issues.yml` | `workflow_run` de Security Scan | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza Issues `security/medium` con id estable por hallazgo ZAP MEDIUM. |
+| `.github/workflows/security-critical-issues.yml` | `workflow_run` de Security Scan | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza el Issue CRITICAL automático con los hallazgos bloqueantes exactos. |
+
+Concurrencia: los escaneos de un mismo PR se agrupan por número de PR y cancelan corridas viejas; los
+push/esquemas usan grupos únicos y nunca se cancelan. Los publicadores tienen un grupo global serial
+(`cancel-in-progress: false`) para impedir duplicados y escrituras cruzadas.
+
+## Jobs del escaneo y artefactos
+
+| Job | Herramienta / versión | Reporte | Control |
+|---|---|---|---|
+| `build-and-test` | .NET 10.0.401, Python 3.12 | `build-test-report` | Restore locked-mode de los 7 proyectos, build Secure/Vulnerable/tests, `dotnet test`, unitarias del pipeline. Nunca se salta. |
+| `semgrep` | Semgrep 1.190.0 | `semgrep-report` | 4 reglas C# propias; gate 0 HIGH/CRITICAL; diferencial con `--baseline-commit` en PR salvo cambios de configuración de seguridad; supresiones exactas por regla+ruta con razón/fecha/responsable/referencia. |
+| `trivy-fs` | Trivy 0.77.0 | `trivy-fs-report` | CVSS v3 mayor entre fuentes con Roundup exacto de CVSS 3.1 por aritmética entera; directa >= 8.0 bloquea, indirecta >= 9.0 bloquea, relación desconocida, vector malformado o sin CVSS v3 bloquea; confirma `Relationship` direct/indirect de NuGet; registra el código de salida original y un fallo de herramienta bloquea siempre. |
+| `sbom` | Trivy 0.77.0 CycloneDX | `sbom-report` + `sbom` | Publica `sbom.cdx.json` con componentes y relaciones sin filtrar; exige código de salida 0, inventario equivalente a los `packages.lock.json` y grafo de dependencias íntegro/reachable; un fallo o archivo parcial nunca se acepta. |
+| `image-pin-check` | script Python | `image-pin-report` | Inventario de archivos versionados de Git: Dockerfiles/Containerfiles y YAML recursivos leídos con parser estructurado; resuelve FROM multilínea, `--platform`, etapas internas y `ARG`; rechaza `:latest`, imágenes externas sin `@sha256:` o sin resolver y acciones sin SHA de 40 hex; excluye solo fixtures declarados. |
+| `trivy-image` | Trivy 0.77.0 | `trivy-image-report` | Construye la imagen Secure del commit y bloquea CRITICAL; registra el código de salida original y un fallo de herramienta bloquea siempre. |
+| `checkov` | Checkov 3.4.17 | `checkov-report` | Fixtures SG 22/3389 IPv4 e IPv6 (`CKV_AWS_24`/`CKV_AWS_25`) bloquean y SG restringido pasa; Terraform real DEFERRED hasta bloque 4 (si aparece `.tf` real se escanea). |
+| `gitleaks` | Gitleaks 8.30.1 | `gitleaks-report` | Gate con `.gitleaks.toml` (única excepción exacta V-10); reporte saneado sin secreto. |
+| `expected-detection` | Semgrep 1.190.0 + Gitleaks 8.30.1 | `expected-detection-report` | Exige las 4 reglas en Vulnerable y 0 en Secure, y Gitleaks sin excepción V-10 detectando la credencial. |
+| `dast-zap` | ZAP 2.17.1 (digest fijo) | `zap-report` (+ `zap-coverage`) | Staging efímero Secure + DynamoDB Local + inicializador, JWT verificado en `/auth/me`, Bearer por entorno del proceso ZAP, OpenAPI import + spider + requestor autenticado + activeScan, cobertura ≥ 80% de protegidas contando solo 2xx o 4xx esperadas autorizadas/justificadas por operación en la política (nunca 401/404/5xx); reporta aparte las solicitudes autenticadas no contadas. |
+| `policy-evaluator` | script Python | `policy-evaluator-report` | Evaluador interno no requerido; calcula resultado desde artefactos. |
+
+### Mapeo de severidades ZAP
+
+| `riskcode` ZAP | Clasificación | Efecto |
+|---|---|---|
+| 3 | HIGH | Bloquea `security-policy` (como HIGH/CRITICAL). |
+| 2 | MEDIUM | Crea o actualiza un Issue `security/medium` con id estable; no bloquea por sí solo. |
+| 1 | LOW | Informativo en el reporte saneado. |
+| 0 | INFORMATIONAL | Informativo en el reporte saneado. |
+
+Los reportes publicados eliminan evidencia, ataques, cabeceras y cuerpos; no contienen usuarios,
+JWT, Bearer ni cabeceras Authorization.
+
+## `security-policy` y ruleset
+
+- Único requisito de seguridad del ruleset: contexto de commit `security-policy`, publicado solo por
+  `security-policy.yml` desde `main`. Ningún check run usa ese nombre.
+- El publicador descarga y valida los reportes reales de todos los jobs esperados, recalcula blocking
+  con la política de `main`, exige `report.complete == true`, `commit == head SHA`, ausencia de
+  errores y consistencia con la conclusión de cada job. Un job `failure` no explicado por hallazgos,
+  `cancelled`, `timed_out`, `skipped` o un artefacto ausente bloquea.
+- `build-and-test` en rojo nunca se salta con break-glass; `expected-detection` y `sbom` tampoco.
+- Un PR de fork sin `workflow_run.pull_requests` se resuelve por repositorio/rama de origen, SHA,
+  repositorio destino y base `main`, exigiendo un único PR abierto; cero o varias coincidencias
+  fallan cerrado. El SHA del run se compara con el HEAD actual antes de procesar y antes de publicar;
+  si el PR avanzó, el resultado viejo no publica sobre el HEAD nuevo.
+- Las reviews `COMMENTED` no cambian el estado de la última revisión (solo `APPROVED`,
+  `CHANGES_REQUESTED` y `DISMISSED`); los publicadores de Issues MEDIUM/CRITICAL reabren y comentan
+  un Issue cerrado cuando el hallazgo sigue activo en el resultado vigente, actualizan su evidencia
+  y serializan búsqueda, creación, actualización y reapertura; un informe viejo no reabre un hallazgo
+  inactivo.
+- El ruleset preparado está en `.github/security/ruleset-main.json` (NO aplicado antes del merge):
+  PR obligatorio, **1 aprobación de CODEOWNERS** para un PR normal, descarte de aprobaciones viejas,
+  aprobación posterior al último push, checks requeridos `security-policy` y `build-and-test`
+  aceptados desde GitHub Actions (`integration_id: 15368`, a confirmar contra el creador real del
+  estado antes de aplicar), sin force push, sin borrado y sin bypass administrativo.
+- Aplicación autorizada después del merge (Kevin): verificar creador del estado con
+  `gh api repos/NIVEK-AR/fleetsec-security-program/commits/<sha>/statuses` y luego
+  `gh api --method POST repos/NIVEK-AR/fleetsec-security-program/rulesets -H "Accept: application/vnd.github+json" --input .github/security/ruleset-main.json`.
+
+## Break-glass
+
+Archivo en el PR: `.security/break-glass.json` (esquema `fleetsec.break-glass.v1`, ejemplo en
+ADR-0012). El publicador exige:
+
+- Conjunto exacto de `authorized_findings` igual a los hallazgos bloqueantes actuales (ni falta ni
+  sobra uno).
+- `created_at`/`expires_at` en UTC, `expires_at > now`, vida máxima 24 horas.
+- Issue abierto con label `security/critical`, marcador de PR exacto y mismo conjunto de hallazgos.
+- Dos aprobaciones vigentes de `jeralingfree-alt` (id 373279215) y `jeralingpro-alt` (id 373278785):
+  IDs verificados por API, cuentas distintas con permiso de escritura, no autoras del PR, dueñas
+  CODEOWNERS de todos los archivos afectados, última review `APPROVED` con `commit_id` igual al
+  `pull_request.head.sha` actual. Una review posterior que pide cambios o descarta invalida; una
+  review `COMMENTED` no cambia el estado. Estas 2 aprobaciones se validan solo en el break-glass a
+  través de `security-policy`; el ruleset normal exige 1 aprobación de CODEOWNERS.
+- Los forks no pueden usar break-glass; un PR de fork que falla un escáner no es integrable.
+
+Reevaluación programada: `*/15 * * * *` desde `main`. Plazo máximo de excepción: **24 horas**. Ventana
+de detección del vencimiento: **hasta 15 minutos** más el retraso normal del planificador de GitHub;
+es una limitación conocida en repos personales sin merge queue.
+
+Cuentas: `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona; demuestran
+el mecanismo técnico y no constituyen segregación real de funciones. Un PR de fork nunca usa
+break-glass.
+
+## Secretos y pre-commit
+
+- Primera barrera: hook local en `.pre-commit-config.yaml` que ejecuta
+  `gitleaks git --pre-commit --staged --config .gitleaks.toml --redact`; no se configura nada global
+  fuera del repo. Instalación: `pre-commit install`.
+- Segunda barrera: job `gitleaks` del pipeline con la misma configuración y la única excepción exacta
+  de V-10 anclada a valor y ruta (`src/FleetSec.Api.Vulnerable/FleetPay.cs`).
+- Supresiones adicionales documentadas en `.github/security/suppressions.json`: solo los tres
+  fixtures sintéticos preexistentes que disparan reglas genéricas (probe de `scripts/run-evidence.sh`,
+  JWT `alg:none` de prueba en `poc/tests/secure_startup.py` y nombres de parámetros RSA en
+  `lab/FleetSec.Secrets/Program.cs`) llevan `gitleaks:allow` inline en la línea exacta; no se añadió
+  ninguna allowlist general a `.gitleaks.toml`.
+- `expected-detection` ejecuta Gitleaks con una configuración derivada sin allowlist y confirma la
+  detección de la credencial sin imprimir su valor.
+- Push protection del repositorio permanece activa; las pruebas negativas generan secretos dentro del
+  runner y no se suben a ramas.
+
+## Cachés y duración
+
+Cachés `actions/cache/restore`/`save` fijadas por SHA: NuGet por lockfiles/global.json; pip por
+versión de herramienta y Python; binarios Trivy/Gitleaks por versión y OS. La base de vulnerabilidades
+de Trivy no se cachea. Los PR de fork no guardan cachés. La duración se mide con
+`.github/security/measure_duration.py --pr <N> --label sin_cache|con_cache`; objetivo ≤ 15 minutos de
+punta a punta incluyendo la publicación de `security-policy`.
+
+## Bootstrap y verificaciones posteriores al merge
+
+`main` no tenía `.github/` al iniciar el bloque 3. Antes del merge se ejecutan y verifican los scans,
+pruebas unitarias/integración, fixtures y negativos independientes del PR. Quedan para después del
+merge, en paso aparte: aplicar el ruleset, verificar que `security-policy` se publique desde main y
+qué aplicación lo crea, Issues MEDIUM/CRITICAL reales, break-glass con las dos cuentas aprobadoras y
+vencimiento por el ruleset real.
+
+## Checkov DEFERRED
+
+La cobertura del Terraform real del bloque 4 está marcada `DEFERRED` en `checkov-report`. Los
+fixtures de control se ejecutan en cada corrida. Cuando exista cualquier `.tf` fuera de los fixtures,
+el job lo escanea y un fallo o error de parseo bloquea; nunca cuenta como éxito por ausencia.
+
+## Estado post-merge pendiente
+
+Ver el reporte del bloque 3 y `docs/traceability-matrix.md` sección Bloque 3 para la lista exacta de
+verificaciones que requieren el workflow en `main` y las aprobaciones de Kevin con
+`jeralingfree-alt` / `jeralingpro-alt`.
+## Resultados de verificación pre-merge (PR #3, 2026-12-27)
+
+Todos los casos siguientes se ejecutaron sobre commits de la rama del PR #3 o de PR temporales
+cerrados sin merge. Los PR temporales #4 y #5 quedaron `CLOSED` sin merge.
+
+| Caso | Commit | Herramienta / versión | Resultado esperado | Resultado real | Enlace |
+|---|---|---|---|---|---|
+| Pipeline positivo completo | `49c4374` | Semgrep 1.190.0, Trivy 0.77.0, Checkov 3.4.17, Gitleaks 8.30.1, ZAP 2.17.1, .NET 10.0.401 | Todos los jobs en success; SBOM presente; ZAP >=80%; `policy-evaluator` passed | 11/11 jobs success; SBOM 65 componentes/66 relaciones; ZAP 9/9 (ratio 1.0); trivy-fs direct=9/indirect=52; Checkov DEFERRED; evaluator passed=true | [run 52049044031](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031) |
+| `build-and-test` requerido | `49c4374` | .NET 10.0.401 + Python 3.12 | 0 fallos, restore locked, build y pruebas | success (199 pruebas .NET + 31 unitarias del pipeline) | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935446275) |
+| Semgrep positivo + supresiones exactas | `49c4374` | Semgrep 1.190.0 | 0 HIGH/CRITICAL, 4 supresiones específicas en Vulnerable | success, 4 supresiones exactas, 0 blocking | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935446152) |
+| Detection esperada (4 reglas Vulnerable/no Secure + Gitleaks sin V-10) | `49c4374` | Semgrep 1.190.0 + Gitleaks 8.30.1 | 6/6 casos OK | success, 6/6 casos | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935446200) |
+| Trivy filesystem real NuGet | `49c4374` | Trivy 0.77.0 | `Relationship` direct/indirect presente, 0 blocking | success, direct_packages=9 indirect_packages=52 | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935446213) |
+| SBOM CycloneDX | `49c4374` | Trivy 0.77.0 | CycloneDX con inventario y relaciones | success, 65 componentes, 66 relaciones | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935446163) |
+| Image pin control | `49c4374` | script 1.0.0 | 0 `:latest`/sin digest/acciones sin SHA | success, 83 referencias OK | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935446101) |
+| Trivy image Secure | `49c4374` | Trivy 0.77.0 | 0 CRITICAL | success, 0 blocking (40 hallazgos no críticos) | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935446144) |
+| Checkov fixtures | `49c4374` | Checkov 3.4.17 | 5/5 fixtures correctos; real Terraform DEFERRED | success, `real_terraform=DEFERRED` | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935445850) |
+| Gitleaks gate | `49c4374` | Gitleaks 8.30.1 | 0 hallazgos con excepción exacta V-10 | success, 0 blocking | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935446099) |
+| ZAP DAST real autenticado | `49c4374` | ZAP 2.17.1 (digest fijo) | staging efímero, JWT verificado, cobertura >=80%, 0 High/Critical | success, coverage 9/9=1.0, 2 hallazgos INFORMATIONAL, reportes saneados | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031/job/160935446117) |
+| Negativo Semgrep: SQL concatenado, credencial, alg:none y XXE en Secure | `d2f9c01` (PR #4 cerrado) | Semgrep 1.190.0 | 4 hallazgos HIGH bloquean | failure, 4 blocking (`hardcoded-credential`, `jwt-alg-none`, `sql-concat`, `xml-external-entities`); expected-detection falla por 4 matches en Secure | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049300058/job/160936280153) |
+| Negativo Trivy image CRITICAL | `d2f9c01` (PR #4 cerrado) | Trivy 0.77.0 | CRITICAL bloquea | failure, 2 CRITICAL (`CVE-2026-70188`, `CVE-2026-88092`) en runtime 10.0.12 pinneado | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049300058/job/160936280263) |
+| Negativo imagen `:latest`/sin fijar | `d2f9c01` (PR #4 cerrado) | image-pin 1.0.0 | bloquea `:latest` sin digest | failure, `image-pin:unpinned-image-or-action:docker/Dockerfile.vulnerable:13` | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049300058/job/160936279851) |
+| Negativo Checkov SG abiertos 22/3389 | `d2f9c01` (PR #4 cerrado) | Checkov 3.4.17 | SG 0.0.0.0/0 y ::/0 en 22/3389 bloquean | failure, `CKV_AWS_24` y `CKV_AWS_25` sobre `terraform/unsafe-negative.tf` | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049300058/job/160936280099) |
+| Negativo Gitleaks con AWS/JWT/contraseña DB falsos generados en runner | `e29c840` (PR #5 cerrado) | Gitleaks 8.30.1 | exit 1, 3 bloqueos, sin secreto en reporte | exit 1, 3 blocking (aws-access-token, jwt, generic-api-key), `no_secret_in_report` | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936291951) |
+| Negativo ZAP High/Medium simulado | `e29c840` (PR #5 cerrado) | parser ZAP 2.17.1 | High bloquea; Medium es candidato a Issue | High bloquea `zap:40018:GET:/api/v1/vehicles`; Medium `zap:10038:GET:/api/v1/drivers/1` queda como candidato | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936292013) |
+| Fixtures Trivy deterministas | `e29c840` (PR #5 cerrado) | parser Trivy 0.77.0 | 7.9 directa pasa; 8.0 bloquea; 8.9 indirecta pasa; 9.0 bloquea; relación desconocida y sin CVSS v3 bloquean | 6/6 casos con resultado esperado | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936291615) |
+| Negativo detección esperada perdida (regla rota) | `e29c840` (PR #5 cerrado) | Semgrep 1.190.0 | `expected-detection` falla | failure: `expected Semgrep rule did not detect src/FleetSec.Api.Vulnerable/FleetPay.cs: fleetsec-csharp-hardcoded-credential` | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221/job/160936292087) |
+| Negativo escáner saltado / informe ausente | `e29c840` (PR #5 cerrado) | workflow + evaluator | gitleaks skipped no produce reporte y el evaluador lo marca missing (bloqueo real de status pendiente post-merge) | job gitleaks skipped; `policy-evaluator` reporta `pipeline:missing-report:gitleaks` e `invalid-report:expected-detection`; prueba sin informes marca 10 missing | [run](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221) / [job missing](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936291900) |
+
+### Duración medida
+
+Medición punta a punta desde `createdAt` del run de PR #3 hasta el último job completado del workflow
+(`updatedAt`); la publicación del estado `security-policy` no existe en `main` antes del merge y se
+medirá en el paso posterior al merge.
+
+| Condición | Commit | Run | Inicio UTC | Fin UTC | Duración |
+|---|---|---|---|---|---|
+| Sin caché (0 cachés en el repo antes del run, restores `Cache not found`) | `15e467f` | [52049834901](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049834901) | 03:20:10Z | 03:21:49Z | 99 s (1m 39s) |
+| Con caché (restores `Cache restored successfully`) | `49c4374` | [52049044031](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031) | 03:12:38Z | 03:14:32Z | 114 s (1m 54s) |
+
+Ambos runs terminaron con los 11 jobs en success y quedan muy por debajo del objetivo de 15 minutos.
+
+### Verificaciones pendientes después del merge (bootstrap)
+
+No se declaran PASS porque requieren workflows en `main`, ruleset activo o las cuentas de Kevin:
+
+1. Publicación real del estado `security-policy` desde `main` y verificación por API de qué aplicación lo crea; fijar `integration_id` en el ruleset.
+2. Aplicación y prueba real del ruleset de `main` (PR obligatorio, 1 aprobación CODEOWNERS, dismiss stale, last push approval, sin force push/borrado/bypass).
+3. Verificación real de que un escáner `skipped`/informe ausente deja `security-policy` en failure y bloquea el merge.
+4. Verificación real de que un PR que modifica evaluador/parser/política queda bloqueado sin aprobación CODEOWNERS.
+5. Issue MEDIUM real (creación/actualización idempotente en corridas consecutivas) e Issue CRITICAL automático.
+6. Break-glass real con aprobaciones de Kevin usando `jeralingfree-alt` y `jeralingpro-alt`: sin excepción bloquea; 1 aprobación bloquea; 2 válidas pasan; aprobación anterior a push nuevo no cuenta; hallazgo no listado bloquea; excepción vencida bloquea por el ruleset real; build en rojo nunca se salta; fork no puede usar break-glass.
+7. Reevaluación programada del vencimiento actualizando el mismo estado sobre el SHA (ventana <=15 min + retraso del scheduler).
+8. Medición con publicación de estado incluida (pre-merge se mide hasta el fin del workflow; la publicación `security-policy` no está en `main` todavía).
