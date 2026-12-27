@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import email.utils
 import json
 import os
 import re
@@ -370,14 +371,59 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _is_rate_limit_response(status: int, headers: dict[str, str]) -> bool:
+    if status == 429:
+        return True
+    if status == 403:
+        if headers.get("retry-after"):
+            return True
+        if headers.get("x-ratelimit-remaining") == "0":
+            return True
+    return False
+
+
+def _rate_limit_wait_seconds(headers: dict[str, str]) -> float | None:
+    retry_after = headers.get("retry-after")
+    if retry_after:
+        try:
+            return max(0.0, float(retry_after))
+        except (TypeError, ValueError):
+            try:
+                moment = email.utils.parsedate_to_datetime(retry_after)
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=timezone.utc)
+                return max(0.0, moment.timestamp() - time.time())
+            except (TypeError, ValueError, OverflowError):
+                return None
+    reset = headers.get("x-ratelimit-reset")
+    if reset:
+        try:
+            return max(0.0, float(reset) - time.time())
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 class GitHubClient:
-    def __init__(self, token: str | None = None, repo: str | None = None):
+    def __init__(
+        self,
+        token: str | None = None,
+        repo: str | None = None,
+        max_rate_limit_wait_seconds: float | None = None,
+    ):
         self.token = token if token is not None else os.environ.get("GITHUB_TOKEN", "")
         self.repo = repo or os.environ.get("GITHUB_REPOSITORY", "")
         if not self.repo or "/" not in self.repo:
             raise PipelineError("GITHUB_REPOSITORY is missing or invalid")
         self.owner, self.name = self.repo.split("/", 1)
         self.api_base = "https://api.github.com"
+        if max_rate_limit_wait_seconds is None:
+            raw_wait = os.environ.get("GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS", "60")
+            try:
+                max_rate_limit_wait_seconds = max(0.0, float(raw_wait))
+            except (TypeError, ValueError):
+                max_rate_limit_wait_seconds = 60.0
+        self.max_rate_limit_wait_seconds = max(0.0, float(max_rate_limit_wait_seconds))
 
     def _request_raw(
         self,
@@ -399,6 +445,7 @@ class GitHubClient:
             request_headers["Authorization"] = f"Bearer {self.token}"
         request_headers.update(headers or {})
         last_error: Exception | None = None
+        rate_limit_retried = False
         for attempt in range(retries):
             req = urllib.request.Request(url, data=body, headers=request_headers, method=method)
             try:
@@ -407,13 +454,31 @@ class GitHubClient:
                     resp_headers = {k.lower(): v for k, v in response.headers.items()}
                     return response.status, resp_headers, data
             except urllib.error.HTTPError as exc:
-                data = exc.read()
-                if exc.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
-                    wait = min(30, float(exc.headers.get("Retry-After", 2 ** attempt)))
+                response_headers = {k.lower(): v for k, v in exc.headers.items()}
+                if _is_rate_limit_response(exc.code, response_headers):
+                    if rate_limit_retried:
+                        raise PipelineError(
+                            f"GitHub API rate limit persisted (HTTP {exc.code})"
+                        ) from exc
+                    wait = _rate_limit_wait_seconds(response_headers)
+                    if wait is None:
+                        raise PipelineError(
+                            f"GitHub API rate limited (HTTP {exc.code}) without usable reset header"
+                        ) from exc
+                    if wait > self.max_rate_limit_wait_seconds:
+                        raise PipelineError(
+                            f"GitHub API rate limited (HTTP {exc.code}); wait {wait:.1f}s exceeds budget {self.max_rate_limit_wait_seconds:.1f}s"
+                        ) from exc
+                    rate_limit_retried = True
                     time.sleep(wait)
                     last_error = exc
                     continue
-                return exc.code, {k.lower(): v for k, v in exc.headers.items()}, data
+                data = exc.read()
+                if exc.code in (500, 502, 503, 504) and attempt < retries - 1:
+                    time.sleep(2 ** attempt)
+                    last_error = exc
+                    continue
+                return exc.code, response_headers, data
             except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
                 last_error = exc
                 if attempt < retries - 1:

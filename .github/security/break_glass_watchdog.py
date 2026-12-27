@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -283,6 +284,20 @@ def _evaluate_with_retries(client: GitHubClient, policy: dict, pr: dict, now_fn,
     }
 
 
+def _sleep_until_expiry_margin(expires, margin_seconds, attempts, now_fn, sleep_fn):
+    slept = 0
+    for _ in range(max(1, attempts)):
+        needed = (expires - now_fn()).total_seconds() + float(margin_seconds)
+        if needed <= 0:
+            return slept
+        step = int(math.ceil(needed))
+        if step > 0:
+            sleep_fn(step)
+            slept += step
+    needed = (expires - now_fn()).total_seconds() + float(margin_seconds)
+    return slept if needed <= 0 else None
+
+
 def run_watch(
     client: GitHubClient,
     policy: dict,
@@ -310,29 +325,54 @@ def run_watch(
     if evaluation["state"] != "success" or not isinstance(evaluation.get("meta"), dict):
         return _base_result(inputs, "publish_failure", "verification_failed")
 
+    cfg = _watchdog_config(policy)
     expires = parse_iso(inputs["expires_at"])
+    max_sleep_seconds = int(cfg["max_chunk_minutes"]) * 60
+    expiry_margin = max(0, int(cfg.get("expiry_verify_margin_seconds", 30)))
+    verify_attempts = _int_attempts(policy, "verify_attempts", 3)
     remaining = (expires - now_fn()).total_seconds()
-    max_sleep_seconds = int(_watchdog_config(policy)["max_chunk_minutes"]) * 60
-    sleep_seconds = int(min(max(0.0, remaining), float(max_sleep_seconds)))
-    if sleep_seconds > 0:
-        sleep_fn(sleep_seconds)
+    covers_expiry = remaining <= float(max_sleep_seconds)
+    slept_total = 0
+    if covers_expiry:
+        slept = _sleep_until_expiry_margin(
+            expires, expiry_margin, verify_attempts, now_fn, sleep_fn
+        )
+        if slept is None:
+            return _base_result(inputs, "publish_failure", "verification_failed")
+        slept_total = slept
+    else:
+        if max_sleep_seconds > 0:
+            sleep_fn(max_sleep_seconds)
+            slept_total = max_sleep_seconds
+        tail_remaining = (expires - now_fn()).total_seconds()
+        if tail_remaining <= float(expiry_margin):
+            covers_expiry = True
+            if tail_remaining > 0:
+                extra = _sleep_until_expiry_margin(
+                    expires, expiry_margin, verify_attempts, now_fn, sleep_fn
+                )
+                if extra is None:
+                    return _base_result(inputs, "publish_failure", "verification_failed", slept_total)
+                slept_total += extra
 
     pr, _exception, status = _reload_basic(client, policy, inputs, sleep_fn)
     if status in SAFE_STOP_REASONS:
-        return _base_result(inputs, "stop", status, sleep_seconds)
+        return _base_result(inputs, "stop", status, slept_total)
     if status == "verification_failed" or pr is None:
-        return _base_result(inputs, "publish_failure", "verification_failed", sleep_seconds)
+        return _base_result(inputs, "publish_failure", "verification_failed", slept_total)
 
     evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
     if evaluation["state"] == "failure":
-        return _base_result(inputs, "publish_failure", evaluation["description"] or "policy_failure", sleep_seconds)
+        return _base_result(inputs, "publish_failure", evaluation["description"] or "policy_failure", slept_total)
     if evaluation["state"] != "success" or not isinstance(evaluation.get("meta"), dict):
-        return _base_result(inputs, "publish_failure", "verification_failed", sleep_seconds)
+        return _base_result(inputs, "publish_failure", "verification_failed", slept_total)
+    if covers_expiry:
+        return _base_result(inputs, "publish_failure", "expiry_unverified", slept_total)
 
-    max_chunks = int(_watchdog_config(policy)["max_chunks"])
+    max_chunks = int(cfg["max_chunks"])
     if int(inputs["chunk"]) < max_chunks:
-        return _base_result(inputs, "chain", "still_valid", sleep_seconds, next_chunk=int(inputs["chunk"]) + 1)
-    return _base_result(inputs, "publish_failure", "chain_limit", sleep_seconds)
+        return _base_result(inputs, "chain", "still_valid", slept_total, next_chunk=int(inputs["chunk"]) + 1)
+    return _base_result(inputs, "publish_failure", "chain_limit", slept_total)
 
 
 def _publish_failure_description(reason: str | None) -> str:

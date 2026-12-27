@@ -54,6 +54,9 @@ class FakeGitHubAPI:
         self.watchdog_runs_response: object = _UNSET
         self.watchdog_page_failures: dict[int, Exception | str] = {}
         self.watchdog_page_responses: dict[int, object] = {}
+        self.watchdog_query_failures: dict[str, Exception | str] = {}
+        self.watchdog_query_responses: dict[str, object] = {}
+        self.watchdog_total_count_override: int | None = None
         self.watchdog_page_size: int | None = None
         self.workflow_lookup_id = WATCHDOG_WORKFLOW_ID
         self.workflow_lookup_path: str | None = None
@@ -336,6 +339,84 @@ class FakeGitHubAPI:
     def fail(self, method: str, path_contains: str) -> None:
         self.fail_routes.append((method, path_contains))
 
+    @staticmethod
+    def _parse_iso_or_none(value: object):
+        try:
+            return common.parse_iso(str(value))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _matches_created_filter(self, run: dict, expression: str) -> bool:
+        created = self._parse_iso_or_none(run.get("created_at"))
+        if created is None:
+            # Damaged records must still be surfaced so validation fails closed.
+            return True
+        text = str(expression)
+        try:
+            if text.startswith(">="):
+                return created >= common.parse_iso(text[2:])
+            if text.startswith("<="):
+                return created <= common.parse_iso(text[2:])
+            if text.startswith(">"):
+                return created > common.parse_iso(text[1:])
+            if text.startswith("<"):
+                return created < common.parse_iso(text[1:])
+            if ".." in text:
+                start, end = text.split("..", 1)
+                return common.parse_iso(start) <= created <= common.parse_iso(end)
+            return created == common.parse_iso(text)
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _workflow_runs_page(self, path: str, raw_query: str, q: dict) -> dict:
+        page = int((q.get("page") or ["1"])[0])
+        per_page = int((q.get("per_page") or ["100"])[0])
+        if self.watchdog_page_size is not None:
+            per_page = int(self.watchdog_page_size)
+        for key, failure in self.watchdog_query_failures.items():
+            if key in path or key in raw_query or key in unquote(raw_query):
+                if isinstance(failure, BaseException):
+                    raise failure
+                raise common.PipelineError(str(failure))
+        if page in self.watchdog_page_failures:
+            failure = self.watchdog_page_failures[page]
+            if isinstance(failure, BaseException):
+                raise failure
+            raise common.PipelineError(str(failure))
+        if page in self.watchdog_page_responses:
+            response = self.watchdog_page_responses[page]
+            return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
+        if self.watchdog_runs_response is not _UNSET and page == 1:
+            response = self.watchdog_runs_response
+            return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
+        for key, response in self.watchdog_query_responses.items():
+            if key in path or key in raw_query or key in unquote(raw_query):
+                return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
+        event = (q.get("event") or [None])[0]
+        status = (q.get("status") or [None])[0]
+        created_filter = (q.get("created") or [None])[0]
+        filtered: list = []
+        for run in self.watchdog_runs:
+            if not isinstance(run, dict):
+                filtered.append(run)
+                continue
+            if event and run.get("event") and str(run.get("event")) != event:
+                continue
+            if status and run.get("status") and str(run.get("status")) != status:
+                continue
+            if created_filter and not self._matches_created_filter(run, created_filter):
+                continue
+            filtered.append(run)
+        total_count = len(filtered)
+        if self.watchdog_total_count_override is not None:
+            total_count = int(self.watchdog_total_count_override)
+        start = max(0, (page - 1) * per_page)
+        batch = filtered[start : start + per_page]
+        return {
+            "total_count": total_count,
+            "workflow_runs": [copy.deepcopy(run) for run in batch],
+        }
+
     def _maybe_fail(self, method: str, path: str) -> None:
         parsed_path = urlparse(path).path
         for fail_method, fail_path in self.fail_routes:
@@ -411,24 +492,7 @@ class FakeGitHubAPI:
                     "state": "active",
                 }
             if p.startswith(workflow_prefix) and p.endswith("/runs"):
-                page = int((q.get("page") or ["1"])[0])
-                per_page = int((q.get("per_page") or ["100"])[0])
-                if self.watchdog_page_size is not None:
-                    per_page = int(self.watchdog_page_size)
-                if page in self.watchdog_page_failures:
-                    failure = self.watchdog_page_failures[page]
-                    if isinstance(failure, BaseException):
-                        raise failure
-                    raise common.PipelineError(str(failure))
-                if page in self.watchdog_page_responses:
-                    response = self.watchdog_page_responses[page]
-                    return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
-                if self.watchdog_runs_response is not _UNSET:
-                    response = self.watchdog_runs_response
-                    return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
-                start = max(0, (page - 1) * per_page)
-                batch = self.watchdog_runs[start : start + per_page]
-                return {"workflow_runs": [copy.deepcopy(run) for run in batch]}
+                return self._workflow_runs_page(path, parsed.query, q)
             if p.startswith(f"/repos/{self.repo}/branches/"):
                 branch = unquote(p.rsplit("/", 1)[-1])
                 if branch not in self.branch_heads:

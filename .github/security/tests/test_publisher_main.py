@@ -710,7 +710,7 @@ class PublishPolicyMainTests(PublisherMainCase):
                 self.api = FakeGitHubAPI(self.policy)
                 self.add_valid_break_glass()
                 if case == "malformed_page2":
-                    for index in range(100):
+                    for index in range(150):
                         self.api.add_watchdog_run(
                             17,
                             HEAD,

@@ -6,12 +6,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import sys
 import time
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -612,7 +613,7 @@ def break_glass_watchdog_key(pr_number: int, head_sha: str, expires_at: str, exc
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
-ACTIVE_WATCHDOG_STATUSES = {"queued", "in_progress", "waiting", "pending", "requested", "action_required"}
+ACTIVE_WATCHDOG_STATUSES = {"queued", "in_progress", "waiting", "pending", "requested"}
 WATCHDOG_RUN_STATUSES = ACTIVE_WATCHDOG_STATUSES | {"completed"}
 WATCHDOG_RUN_CONCLUSIONS = {
     "success",
@@ -704,35 +705,80 @@ def _watchdog_run_outside_inventory_window(policy: dict, run: object, window_sta
     return created < window_start
 
 
+def _fetch_watchdog_inventory_query(
+    client: GitHubClient,
+    policy: dict,
+    filters: list[tuple[str, str]],
+    *,
+    per_page: int = 100,
+) -> list[dict]:
+    cfg = policy["break_glass"]["watchdog"]
+    workflow_file = str(cfg["workflow_file"])
+    max_results = max(1, int(cfg.get("inventory_max_results", 1000)))
+    max_pages_cap = max(1, int(cfg.get("inventory_max_pages", 10)))
+    max_pages = min(max_pages_cap, max(1, math.ceil(max_results / per_page)))
+    collected: list[object] = []
+    total = 0
+    page = 1
+    while page <= max_pages:
+        query = urllib.parse.urlencode(filters + [("per_page", str(per_page)), ("page", str(page))])
+        try:
+            data = client.request(
+                "GET",
+                f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?{query}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise PipelineError(
+                f"watchdog runs page {page} unreadable: {type(exc).__name__}"
+            ) from exc
+        if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
+            raise PipelineError(f"invalid watchdog runs response on page {page}")
+        total_value = data.get("total_count")
+        if isinstance(total_value, bool) or not isinstance(total_value, int) or total_value < 0:
+            raise PipelineError(f"invalid watchdog runs response on page {page}")
+        total = total_value
+        if total > max_results:
+            raise PipelineError(
+                f"watchdog runs inventory truncated: total_count {total} exceeds {max_results}"
+            )
+        batch = data["workflow_runs"]
+        collected.extend(batch)
+        if len(collected) >= total:
+            break
+        if not batch or len(batch) < per_page:
+            raise PipelineError(
+                f"watchdog runs inventory count mismatch on page {page}: expected {total}, got {len(collected)}"
+            )
+        page += 1
+    else:
+        raise PipelineError(f"watchdog runs inventory page limit exceeded ({max_pages} pages)")
+    if len(collected) != total:
+        raise PipelineError(
+            f"watchdog runs inventory count mismatch on page {page}: expected {total}, got {len(collected)}"
+        )
+    return collected
+
+
 def list_watchdog_runs(
     client: GitHubClient,
     policy: dict,
     *,
-    raise_errors: bool = False,
+    raise_errors: bool = True,
     now: datetime | None = None,
 ) -> list[dict]:
-    """Return a complete deduplicated watchdog inventory; partial reads fail closed."""
-    workflow_file = str(policy["break_glass"]["watchdog"]["workflow_file"])
-    max_pages = max(1, int(policy["break_glass"]["watchdog"].get("inventory_max_pages", 50)))
-    per_page = 100
+    """Return the complete deduplicated watchdog inventory; every failure raises explicitly."""
+    del raise_errors  # kept for call compatibility; failures are always explicit
     window_start = watchdog_inventory_window_start(policy, now)
+    created_iso = window_start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    queries: list[list[tuple[str, str]]] = [
+        [("event", "workflow_dispatch"), ("created", f">={created_iso}")],
+    ]
+    for status in sorted(ACTIVE_WATCHDOG_STATUSES):
+        queries.append([("event", "workflow_dispatch"), ("status", status)])
     seen_ids: set[int] = set()
     collected: list[dict] = []
-    for page in range(1, max_pages + 1):
-        try:
-            data = client.request(
-                "GET",
-                f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?event=workflow_dispatch&per_page={per_page}&page={page}",
-            )
-        except Exception as exc:  # noqa: BLE001
-            if raise_errors:
-                raise PipelineError(f"watchdog runs page {page} unreadable: {type(exc).__name__}") from exc
-            return []
-        if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
-            if raise_errors:
-                raise PipelineError(f"invalid watchdog runs response on page {page}")
-            return []
-        batch = data["workflow_runs"]
+    for filters in queries:
+        batch = _fetch_watchdog_inventory_query(client, policy, filters)
         for run in batch:
             run_id = run.get("id") if isinstance(run, dict) else None
             if isinstance(run_id, int) and not isinstance(run_id, bool) and run_id > 0:
@@ -740,17 +786,89 @@ def list_watchdog_runs(
                     continue
                 seen_ids.add(run_id)
             collected.append(run)
-        if len(batch) < per_page:
-            break
-    else:
-        if raise_errors:
-            raise PipelineError(
-                f"watchdog runs inventory page limit exceeded ({max_pages} pages)"
-            )
-        return []
     return [
         run for run in collected if not _watchdog_run_outside_inventory_window(policy, run, window_start)
     ]
+
+
+def watchdog_api_budget(policy: dict) -> dict:
+    """Worst-case GitHub API calls per operation and chain from the real configuration."""
+    cfg = policy["break_glass"]["watchdog"]
+    bg = policy["break_glass"]
+    max_results = max(1, int(cfg.get("inventory_max_results", 1000)))
+    max_pages_cap = max(1, int(cfg.get("inventory_max_pages", 10)))
+    pages_per_query = min(max_pages_cap, max(1, math.ceil(max_results / 100)))
+    inventory_queries = 1 + len(ACTIVE_WATCHDOG_STATUSES)
+    inventory_calls = inventory_queries * pages_per_query
+    resolve_calls = 1
+    verify_attempts = max(1, int(cfg.get("verify_attempts", 3)))
+    confirm_attempts = max(1, int(cfg.get("confirm_attempts", 10)))
+    per_poll = inventory_calls
+    per_dispatch = max(
+        resolve_calls + inventory_calls + inventory_calls + 1 + confirm_attempts * inventory_calls,
+        resolve_calls + verify_attempts * inventory_calls,
+        resolve_calls + inventory_calls + inventory_calls,
+    )
+    chain_dispatch = max(
+        resolve_calls
+        + 1
+        + inventory_calls
+        + inventory_calls
+        + 1
+        + confirm_attempts * inventory_calls,
+        resolve_calls + 1 + verify_attempts * inventory_calls,
+    )
+    reload_calls = verify_attempts * 2  # GET PR + GET break-glass file per attempt
+    jobs_pages = 10
+    artifacts_pages = 10
+    downloads = len(policy.get("required_jobs", [])) + len(policy.get("extra_artifacts", []))
+    approvers = len(bg.get("approvers", []))
+    validate_calls = 1 + 20 + 20 + approvers * 2  # Issue + files + reviews + users/permissions
+    eval_attempt = (
+        1  # find latest Security Scan run
+        + 1  # verify trusted run
+        + jobs_pages
+        + artifacts_pages
+        + downloads
+        + 1  # break-glass file read
+        + validate_calls
+    )
+    eval_calls = verify_attempts * eval_attempt
+    duplicate_success = resolve_calls + inventory_calls
+    duplicate_retry = verify_attempts * (resolve_calls + inventory_calls)
+    per_chunk = max(
+        duplicate_success + reload_calls + eval_calls + reload_calls + eval_calls,
+        duplicate_retry,
+    )
+    publish_status_calls = 1 + 20 + 1  # PR re-read + statuses pages + POST status
+    publish_run = reload_calls + eval_calls + publish_status_calls
+    chunks = max(1, int(cfg.get("max_chunks", 1)))
+    chain_hours = chunks * int(cfg.get("max_chunk_minutes", 0)) / 60.0
+    full_chain = (
+        per_dispatch
+        + chunks * per_chunk
+        + (chunks - 1) * chain_dispatch
+        + 2 * publish_run
+    )
+    hourly_limit = max(1, int(cfg.get("api_hourly_limit", 1000)))
+    reserve = max(0, int(cfg.get("api_reserve_requests", 200)))
+    max_single = max(per_poll, per_dispatch, per_chunk)
+    return {
+        "inventory_queries": inventory_queries,
+        "pages_per_query": pages_per_query,
+        "inventory_calls": inventory_calls,
+        "per_poll": per_poll,
+        "per_dispatch": per_dispatch,
+        "chain_dispatch": chain_dispatch,
+        "per_chunk": per_chunk,
+        "publish_run": publish_run,
+        "full_chain_calls": full_chain,
+        "chain_hours": chain_hours,
+        "hourly_limit": hourly_limit,
+        "reserve_requests": reserve,
+        "margin_single_operation": hourly_limit - max_single,
+        "available_for_other_workflows": hourly_limit - reserve - max_single,
+    }
 
 
 def watchdog_workflow_path(policy: dict) -> str:
