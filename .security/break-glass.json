@@ -1,0 +1,12 @@
+{
+  "schema": "fleetsec.break-glass.v1",
+  "pull_request": 34,
+  "created_at": "2026-12-27T18:15:30Z",
+  "expires_at": "2026-12-28T01:00:30Z",
+  "critical_issue": 35,
+  "authorized_findings": [
+    "image-pin:unpinned-image-or-action:tmp-bg5/Dockerfile:1"
+  ],
+  "reason": "Phase B BG-5 real break-glass expiry and chained watchdog validation",
+  "risk_acceptance": "Temporary test PR only; never merged"
+}
