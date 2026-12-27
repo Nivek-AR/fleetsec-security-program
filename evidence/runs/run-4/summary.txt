@@ -1,0 +1,6 @@
+# run: run-4
+# command: EVIDENCE_RUN_LABEL=run-4 bash scripts/run-evidence.sh
+# date_utc: 2026-12-27T00:14:49Z
+# commit: 62fc34f
+# scenario_f: PASS replica1=401,401 replica2=429 retry_after=10 degraded=[0, 0] store_errors=[0, 0]
+# exit_code: 0

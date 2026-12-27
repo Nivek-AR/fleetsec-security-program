@@ -1,6 +1,6 @@
 # command: python poc/tests/secure_startup.py --json-output local/results/startup.json
-# date_utc: 2026-12-26T23:05:59Z
-# commit: 1ccf754
+# date_utc: 2026-12-27T00:03:46Z
+# commit: 62fc34f
 # exit_code: 0
 
 Caso                                                          Resultado Detalle

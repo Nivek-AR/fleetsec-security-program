@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_rate_limit.py --json-output local/results/regression-rate-limit.json
-# date_utc: 2026-12-26T23:06:30Z
-# commit: 1ccf754
+# date_utc: 2026-12-27T00:04:17Z
+# commit: 62fc34f
 # exit_code: 0
 
 Caso                                                                  Resultado Detalle
@@ -29,7 +29,7 @@ another account is still served by the second replica while one is blockedPASS  
 legitimate login works while DynamoDB is unreachable (controlled local degradation)PASS      HTTP 200 role=supervisor
 many IPs against one account receive 429 during degradation (per-account local layer)PASS      statuses=[401, 401, 429]
 another account still logs in during degradation                      PASS      HTTP 200
-degradation emits one structured event on transition, never recovered PASS      degraded=1 recovered=0 reason=timeout
+degradation emits one structured event on transition, never recovered PASS      degraded=1 recovered=0 reason=unavailable
 degradation logs contain no usernames, passwords, tokens or PII       PASS      no PII markers in logs
 brute force from one IP receives 429 during degradation (per-IP local layer)PASS      statuses=[401, 401, 429]
 two replicas keep their own local limits during degradation (no shared guarantee)PASS      replicas=[[401, 401, 429], [401, 401, 429]]
@@ -44,7 +44,7 @@ after recovery shared DynamoDB state is used again across replicas    PASS      
 no duplicate degradation or recovery events after more requests       PASS      degraded=1 recovered=1
 degradation and recovery logs contain no usernames, passwords, tokens or PIIPASS      no PII markers in recovery logs
 configuration/permission error is visible as 500 internal_error, not a degradationPASS      HTTP 500 body={'error': 'internal_error'}
-permanent store error logs fail_closed and never degraded/recovered   PASS      store_error=2 degraded=0
+permanent store error logs fail_closed and never degraded/recovered   PASS      store_error=1 degraded=0
 saturated local memory rejects new keys with 429 (no 500, not open) and keeps existing key workingPASS      first=429 second=429 existing=200 new_ip=429
 memory saturation is observable once per episode without PII          PASS      saturated_events=1
 
