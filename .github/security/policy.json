@@ -146,6 +146,12 @@
     ],
     "allow_deferred_real_terraform": true
   },
+  "image_pin": {
+    "excluded_fixture_prefixes": [
+      ".github/security/fixtures/",
+      ".github/security/tests/fixtures/"
+    ]
+  },
   "gitleaks": {
     "config": ".gitleaks.toml",
     "expected_v10_file": "src/FleetSec.Api.Vulnerable/FleetPay.cs"

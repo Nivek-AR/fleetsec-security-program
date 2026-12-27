@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -232,11 +234,45 @@ class PipelineTests(unittest.TestCase):
             _, _, unclassified = dast_stage.load_operations(path, self.policy)
             self.assertTrue(any("/api/v1/new-unclassified" in item for item in unclassified))
 
-    def test_image_pin_rules(self) -> None:
-        self.assertIsNone(check_image_pins.check_image_ref("repo/image@sha256:" + "a" * 64))
-        self.assertIsNotNone(check_image_pins.check_image_ref("repo/image:latest"))
-        self.assertIsNotNone(check_image_pins.check_image_ref("repo/image:1.2.3"))
-        self.assertIsNotNone(check_image_pins.check_image_ref("repo/image@sha256:1234"))
+    def test_image_pin_recursive_dockerfile_outside_docker_blocks_latest(self) -> None:
+        tmp, repo = self._git_repo({"services/api/Dockerfile": "FROM alpine:latest\n"})
+        try:
+            report = check_image_pins.evaluate(repo, SECURITY_DIR, "a" * 40)
+            self.assertTrue(report["blocking"])
+            self.assertTrue(any(f["path"].startswith("services/api/Dockerfile:") for f in report["findings"]))
+        finally:
+            tmp.cleanup()
+
+    def test_image_pin_internal_stage_and_multiline_from_not_flagged(self) -> None:
+        digest = "sha256:" + "a" * 64
+        dockerfile = (
+            "ARG BASE=mcr.microsoft.com/dotnet/sdk:10.0@" + digest + "\n"
+            "FROM --platform=$BUILDPLATFORM \\\n"
+            "  ${BASE} AS build\n"
+            "FROM build AS runtime\n"
+        )
+        tmp, repo = self._git_repo({"tools/Dockerfile.custom": dockerfile})
+        try:
+            report = check_image_pins.evaluate(repo, SECURITY_DIR, "a" * 40)
+            self.assertEqual(report["blocking"], [])
+            self.assertTrue(report["complete"])
+        finally:
+            tmp.cleanup()
+
+    def test_image_pin_unresolved_arg_and_yaml_image_block(self) -> None:
+        tmp, repo = self._git_repo(
+            {
+                "build/Containerfile": "ARG BASE\nFROM ${BASE} AS build\n",
+                "deploy/compose.override.yaml": "services:\n  cache:\n    image: redis:latest\n",
+            }
+        )
+        try:
+            report = check_image_pins.evaluate(repo, SECURITY_DIR, "a" * 40)
+            paths = [f["path"] for f in report["findings"]]
+            self.assertTrue(any(p.startswith("build/Containerfile:") for p in paths))
+            self.assertTrue(any(p.startswith("deploy/compose.override.yaml:") for p in paths))
+        finally:
+            tmp.cleanup()
 
     def test_gitleaks_test_config_removes_only_allowlist(self) -> None:
         import tempfile
