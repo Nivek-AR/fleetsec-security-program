@@ -87,25 +87,53 @@ permisos de escritura.
    `pull_request.head.sha` actual. Una review posterior que pide cambios o descarta invalida; una
    review `COMMENTED` no cambia el estado de la última revisión. Los forks no pueden usar
    break-glass y un PR de fork que falla un escáner no es integrable.
-6. **Reevaluación de vencimiento y reconciliación:** la cola de merge no está disponible en repos de
-   cuenta personal. El vencimiento de break-glass ya no depende solo de `schedule`: al publicarse un
-   break-glass válido, `security-policy.yml` emite los descriptores de dispatch y un job separado
-   `dispatch-watchdog` con **solo** `actions: write` lanza por `workflow_dispatch` el workflow
-   dedicado `break-glass-watchdog.yml` (`Break-glass Watchdog`). El watchdog usa únicamente código y
-   política de `main`; todos los inputs del dispatch (PR, SHA, vencimiento, clave y chunk) son no
-   confiables y se revalidan contra GitHub. La clave idempotente combina PR, SHA de HEAD, vencimiento
-   y huella de la excepción (SHA-256 del JSON canónico), de modo que no se duplican watchers activos.
-   Cada chunk espera como máximo 330 minutos y, al despertar, vuelve a leer desde GitHub el PR, HEAD,
-   archivo de excepción, Issue CRITICAL, hallazgos, reviews y decisión publicada: si sigue vigente y
-   no venció, encadena otro `workflow_dispatch` con la misma clave y el siguiente chunk (cadena
-   acotada por `max_chunks` de la política, 5 para 24 h / 330 min); si venció o es inválido, un job de
-   publicación con `statuses: write` publica el estado `failure`; si el PR se cerró, HEAD cambió, la
-   excepción cambió o la clave no coincide, detiene la cadena sin publicar. El job de encadenamiento
-   tiene solo `actions: write`. El cron `*/15 * * * *` de `security-policy.yml` permanece solo como
-   respaldo best-effort (GitHub puede retrasar u omitir corridas programadas) y no se usa como
-   mecanismo principal; queda como riesgo residual que GitHub nunca ejecute el watcher o que un runner
-   muera. MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas completadas no
-   procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados obsoletos.
+6. **Vencimiento de break-glass: vigilante, cierre y supervisor.** La cola de merge no está
+   disponible en repos de cuenta personal y `schedule` de GitHub no es confiable (puede retrasar u
+   omitir corridas). Ningún camino de error puede dejar `security-policy` en `success` si no está
+   demostrado que el break-glass sigue vigilado, y nunca se escribe sobre el SHA viejo si el PR se
+   cerró o el HEAD cambió.
+   - **Publicador en tres etapas con mínimos privilegios:** `security-policy.yml` separa `evaluate`
+     (solo lectura: `contents`, `actions`, `checks`, `pull-requests`, `issues`), `dispatch-watchdog`
+     (`contents: read` para ejecutar código de `main` y `actions: write`; sin `statuses: write`) y
+     `publish-status` (`statuses: write` y lecturas; sin `actions: write`). El plan incluye por cada
+     PR la decisión y, si corresponde break-glass, el descriptor idempotente. El job de despacho
+     despacha y **confirma que la corrida del vigilante existe** consultando la API (no alcanza un
+     HTTP 204); un error en un descriptor se aísla y no impide procesar los demás PR. La publicación
+     re-verifica la corrida activa justo antes de escribir el verde y solo entonces publica
+     `success`; si la confirmación falta o la corrida ya no está activa publica
+     `blocked: break-glass watchdog not confirmed` sobre el SHA exacto. Un error en un PR no impide
+     armar el vigilante de otro ni publicar su estado.
+   - **Watchdog:** `break-glass-watchdog.yml` usa `workflow_dispatch` y jobs con permisos separados:
+     `watch` (solo lectura) espera en chunks de hasta 330 min (máximo 5) y relee PR, HEAD, excepción,
+     Issue, hallazgos, reviews y decisión; `publish-status` (`statuses: write`) publica el fallo;
+     `chain` (`contents: read` + `actions: write`) despacha el siguiente chunk y **confirma que la
+     corrida existe**; `finalize` (`if: always()`, `statuses: write`, sin `actions: write`) cierra
+     cualquier camino de error (watch fallido/timeout/cancelado, fallo de `chain`, fallo de
+     publicación) publicando `failure` sobre el HEAD abierto que coincide. Llegar a `chain_limit`
+     publica `failure`; los errores de lectura de excepción/Issue/reviews/política se reintentan de
+     forma acotada y, si persisten, fallan cerrado publicando `failure`; un error al consultar
+     corridas para deduplicar nunca se interpreta como "no hay duplicado" (falla cerrado). Con el
+     mismo SHA la excepción no puede cambiar, por lo que un desvío de clave/vencimiento o una
+     lectura persistente fallida es error de verificación, no un stop silencioso. Solo PR cerrado,
+     HEAD movido o repositorio distinto detienen sin escribir, y nunca se escribe sobre el SHA viejo.
+     La clave idempotente combina PR, SHA de HEAD, vencimiento y huella SHA-256 del JSON canónico de
+     la excepción; el `run-name` publica `pr`, `sha`, `key` y `chunk` para correlación.
+   - **Supervisor independiente:** `break-glass-watchdog-supervisor.yml` se dispara con
+     `workflow_run` `completed` sobre `Break-glass Watchdog`, corre código y política solo de `main`
+     y tiene permisos de lectura más `statuses: write` (sin `actions: write`). Verifica la corrida
+     contra la API (repositorio, nombre, path, evento `workflow_dispatch`, rama `main`, estado
+     `completed`), parsea la correlación PR/SHA/clave/chunk del `display_title` y la valida contra
+     la API: PR abierto y mismo HEAD, excepción en ese SHA y clave recalculada coincidente, chunk en
+     rango. Ante `failure`, `cancelled`, `timed_out` o `startup_failure` publica `failure` sobre el
+     SHA exacto si el PR sigue abierto y en el mismo HEAD; si el PR se cerró o el HEAD cambió no
+     escribe sobre el SHA viejo; si existe otro watcher activo para la misma clave no contradice ni
+     duplica; repetir el evento es idempotente (`only_if_changed`, sin duplicar ni contradecir) y
+     una conclusión `success` no escribe. La prueba real del supervisor con `workflow_run` queda
+     pendiente hasta el merge. El cron `*/15 * * * *` permanece solo como respaldo best-effort. El
+     riesgo residual es únicamente de plataforma: que GitHub no ejecute el supervisor o rechace la
+     escritura del estado. MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas
+     completadas no procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados
+     obsoletos.
 7. **Honestidad de cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma
    persona. El mecanismo técnico se demuestra completo, pero no constituye segregación real de
    funciones; en producción aprobarían dos roles distintos.
