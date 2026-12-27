@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import email.utils
 import json
 import os
 import re
@@ -19,6 +20,8 @@ REPORT_SCHEMA = "fleetsec.scan-report.v1"
 SUPPRESSIONS_SCHEMA = "fleetsec.suppressions.v1"
 MAX_REPORT_BYTES = 5 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
+DEFAULT_REQUEST_RETRIES = 3  # total attempts inside _request_raw (initial + 2 retries)
+ARTIFACT_DOWNLOAD_HTTP_REQUESTS = 2  # API request + redirected storage download
 
 SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._:/@\[\]{}+\-]")
 JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
@@ -31,6 +34,18 @@ CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 class PipelineError(RuntimeError):
     pass
+
+
+class RateLimitError(PipelineError):
+    """GitHub API rate limit (403/429) that cannot be waited out within budget."""
+
+
+class TransportError(PipelineError):
+    """GitHub API transport failure after the allowed HTTP attempts."""
+
+
+class GitHubApiError(PipelineError):
+    """GitHub API returned an unexpected status, invalid JSON or malformed payload."""
 
 
 def utcnow() -> datetime:
@@ -370,14 +385,59 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _is_rate_limit_response(status: int, headers: dict[str, str]) -> bool:
+    if status == 429:
+        return True
+    if status == 403:
+        if headers.get("retry-after"):
+            return True
+        if headers.get("x-ratelimit-remaining") == "0":
+            return True
+    return False
+
+
+def _rate_limit_wait_seconds(headers: dict[str, str]) -> float | None:
+    retry_after = headers.get("retry-after")
+    if retry_after:
+        try:
+            return max(0.0, float(retry_after))
+        except (TypeError, ValueError):
+            try:
+                moment = email.utils.parsedate_to_datetime(retry_after)
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=timezone.utc)
+                return max(0.0, moment.timestamp() - time.time())
+            except (TypeError, ValueError, OverflowError):
+                return None
+    reset = headers.get("x-ratelimit-reset")
+    if reset:
+        try:
+            return max(0.0, float(reset) - time.time())
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 class GitHubClient:
-    def __init__(self, token: str | None = None, repo: str | None = None):
+    def __init__(
+        self,
+        token: str | None = None,
+        repo: str | None = None,
+        max_rate_limit_wait_seconds: float | None = None,
+    ):
         self.token = token if token is not None else os.environ.get("GITHUB_TOKEN", "")
         self.repo = repo or os.environ.get("GITHUB_REPOSITORY", "")
         if not self.repo or "/" not in self.repo:
             raise PipelineError("GITHUB_REPOSITORY is missing or invalid")
         self.owner, self.name = self.repo.split("/", 1)
         self.api_base = "https://api.github.com"
+        if max_rate_limit_wait_seconds is None:
+            raw_wait = os.environ.get("GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS", "60")
+            try:
+                max_rate_limit_wait_seconds = max(0.0, float(raw_wait))
+            except (TypeError, ValueError):
+                max_rate_limit_wait_seconds = 60.0
+        self.max_rate_limit_wait_seconds = max(0.0, float(max_rate_limit_wait_seconds))
 
     def _request_raw(
         self,
@@ -386,7 +446,7 @@ class GitHubClient:
         body: bytes | None = None,
         headers: dict[str, str] | None = None,
         timeout: int = 30,
-        retries: int = 3,
+        retries: int = DEFAULT_REQUEST_RETRIES,
     ) -> tuple[int, dict[str, str], bytes]:
         if not url.startswith("https://"):
             raise PipelineError("refusing non-HTTPS GitHub API URL")
@@ -399,6 +459,7 @@ class GitHubClient:
             request_headers["Authorization"] = f"Bearer {self.token}"
         request_headers.update(headers or {})
         last_error: Exception | None = None
+        rate_limit_retried = False
         for attempt in range(retries):
             req = urllib.request.Request(url, data=body, headers=request_headers, method=method)
             try:
@@ -407,19 +468,37 @@ class GitHubClient:
                     resp_headers = {k.lower(): v for k, v in response.headers.items()}
                     return response.status, resp_headers, data
             except urllib.error.HTTPError as exc:
-                data = exc.read()
-                if exc.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
-                    wait = min(30, float(exc.headers.get("Retry-After", 2 ** attempt)))
+                response_headers = {k.lower(): v for k, v in exc.headers.items()}
+                if _is_rate_limit_response(exc.code, response_headers):
+                    if rate_limit_retried:
+                        raise RateLimitError(
+                            f"GitHub API rate limit persisted (HTTP {exc.code})"
+                        ) from exc
+                    wait = _rate_limit_wait_seconds(response_headers)
+                    if wait is None:
+                        raise RateLimitError(
+                            f"GitHub API rate limited (HTTP {exc.code}) without usable reset header"
+                        ) from exc
+                    if wait > self.max_rate_limit_wait_seconds:
+                        raise RateLimitError(
+                            f"GitHub API rate limited (HTTP {exc.code}); wait {wait:.1f}s exceeds budget {self.max_rate_limit_wait_seconds:.1f}s"
+                        ) from exc
+                    rate_limit_retried = True
                     time.sleep(wait)
                     last_error = exc
                     continue
-                return exc.code, {k.lower(): v for k, v in exc.headers.items()}, data
+                data = exc.read()
+                if exc.code in (500, 502, 503, 504) and attempt < retries - 1:
+                    time.sleep(2 ** attempt)
+                    last_error = exc
+                    continue
+                return exc.code, response_headers, data
             except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
                 last_error = exc
                 if attempt < retries - 1:
                     time.sleep(2 ** attempt)
                     continue
-        raise PipelineError(f"GitHub API request failed: {type(last_error).__name__}")
+        raise TransportError(f"GitHub API request failed: {type(last_error).__name__}")
 
     def request(self, method: str, path: str, payload: Any | None = None, expected: tuple[int, ...] = (200,)) -> Any:
         url = self.api_base + path
@@ -430,13 +509,13 @@ class GitHubClient:
             headers["Content-Type"] = "application/json"
         status, _, data = self._request_raw(method, url, body=body, headers=headers)
         if status not in expected:
-            raise PipelineError(f"GitHub API {method} {path} returned HTTP {status}")
+            raise GitHubApiError(f"GitHub API {method} {path} returned HTTP {status}")
         if not data:
             return None
         try:
             return json.loads(data.decode("utf-8"))
         except Exception as exc:  # noqa: BLE001
-            raise PipelineError(f"GitHub API returned invalid JSON: {type(exc).__name__}") from exc
+            raise GitHubApiError(f"GitHub API returned invalid JSON: {type(exc).__name__}") from exc
 
     def paginate(self, path: str, max_pages: int = 20) -> list[Any]:
         results: list[Any] = []
@@ -444,11 +523,23 @@ class GitHubClient:
         for page in range(1, max_pages + 1):
             batch = self.request("GET", f"{path}{separator}per_page=100&page={page}")
             if not isinstance(batch, list):
-                raise PipelineError("GitHub paginated response is not a list")
+                raise GitHubApiError("GitHub paginated response is not a list")
             results.extend(batch)
             if len(batch) < 100:
                 break
         return results
+
+    def paginate_strict(self, path: str, max_pages: int) -> list[Any]:
+        results: list[Any] = []
+        separator = "&" if "?" in path else "?"
+        for page in range(1, max_pages + 1):
+            batch = self.request("GET", f"{path}{separator}per_page=100&page={page}")
+            if not isinstance(batch, list):
+                raise GitHubApiError("GitHub paginated response is not a list")
+            results.extend(batch)
+            if len(batch) < 100:
+                return results
+        raise GitHubApiError(f"GitHub paginated response exceeded {max_pages} pages")
 
     def get_file_bytes(self, path: str, ref: str, max_bytes: int = 1024 * 1024) -> bytes | None:
         quoted_path = urllib.parse.quote(path, safe="/")
@@ -458,7 +549,7 @@ class GitHubClient:
         if status == 404:
             return None
         if status != 200:
-            raise PipelineError(f"GitHub API get file returned HTTP {status}")
+            raise GitHubApiError(f"GitHub API get file returned HTTP {status}")
         item = json.loads(data.decode("utf-8"))
         if not isinstance(item, dict) or item.get("encoding") != "base64":
             raise PipelineError("unexpected GitHub contents response")

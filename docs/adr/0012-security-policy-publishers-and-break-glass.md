@@ -92,17 +92,86 @@ permisos de escritura.
    omitir corridas). Ningún camino de error puede dejar `security-policy` en `success` si no está
    demostrado que el break-glass sigue vigilado, y nunca se escribe sobre el SHA viejo si el PR se
    cerró o el HEAD cambió.
+   - **Identidad de corrida del vigilante:** con `run-name`, la API devuelve en `run["name"]` el
+     título de la corrida, no el nombre del workflow. La identidad de una corrida del vigilante se
+     valida por `workflow_id`, `path` (`.github/workflows/break-glass-watchdog.yml`),
+     `event == workflow_dispatch`, `head_branch == main`, repositorio y `display_title` parseado con
+     correlación exacta `pr`/`sha`/`key`/`chunk`; nunca por `name`. El `workflow_id` se resuelve por
+     la API a partir del `path` (`GET /repos/{repo}/actions/workflows/<file>`), verificando `id`
+     positivo y `path` coincidente; si no se puede resolver se falla cerrado, y así una recreación
+     del workflow no exige editar `policy.json` ni queda bloqueada por un ID fijo. Una respuesta de
+     la API dañada o incompleta falla cerrado y no confirma ni se toma como ausencia de duplicado;
+     una corrida completa que no es nuestro vigilante (otra rama, otro workflow, título que no
+     corresponde) se ignora. Es registro dañado (y falla cerrado) faltar `id`, `status`,
+     `workflow_id`, `path`, `event`, `display_title`, `created_at` válido, `repository` o
+     `head_branch`; un `completed` con `conclusion` nula o fuera de los valores reales de la API; una
+     corrida no completada con `conclusion` no nula; o `status`/`conclusion` fuera de los valores
+     reales de la API (`action_required` es solo `conclusion` con `status=completed`, nunca
+     `status`). El inventario de corridas usa dos consultas acotadas: (a) ventana de 53.5 h
+     (`max_lifetime_hours` 24 + `max_chunks`×`max_chunk_minutes`/60 27.5 + `inventory_margin_hours` 2)
+     filtrada por `created`, y (b) una consulta por cada status activo real
+     (`queued`, `in_progress`, `waiting`, `pending`, `requested`) para encontrar corridas activas más
+     antiguas que la ventana. Cada consulta pagina `per_page=100` con tope realista
+     `inventory_max_results=200` / `inventory_max_pages=2` y hasta `inventory_query_attempts=2`
+     intentos completos: cada intento exige el mismo `total_count` en todas sus páginas, IDs únicos
+     iguales a ese total, sin respuestas parciales y dentro del tope; si el conjunto cambia durante
+     la paginación (total distinto, ID duplicado, corrida omitida) se descarta todo lo leído y se
+     reinicia la consulta desde la página 1, nunca mezclando intentos; si persiste falla cerrado con
+     error explícito. Solo las inconsistencias reales de paginación reintentan la consulta completa:
+     los errores de transporte (`TransportError`), de API (`GitHubApiError`, incluida una respuesta
+     malformada) y de rate limit (`RateLimitError`) conservan su clasificación en todas las capas y
+     no provocan otra lectura del inventario. Dedupe global por `id` entre consultas; una lectura parcial nunca
+     se trata como inventario completo ni como ausencia de vigilante (contrato de
+     `list_watchdog_runs`: siempre error explícito, nunca `[]` silencioso). Las completadas fuera de
+     ventana se ignoran y las activas se conservan. El
+     tramo que cubre el vencimiento espera en bucle hasta `expires_at` + `expiry_verify_margin_seconds`
+     (30 s, dentro del timeout de 355 min del job), hace la verificación final después del margen y
+     publica `failure` en esa misma corrida sin encadenar; ningún tramo publica éxito terminal con el
+     vencimiento sin verificar. Ante 403/429 por rate limit se hace como máximo un reintento
+     respetando `Retry-After` o `X-RateLimit-Reset` solo si cabe en el presupuesto de espera
+     (`GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS`, 60 s por defecto, menor que el job mínimo de 4 min); si
+     no cabe o el límite persiste, falla cerrado sin confirmación positiva. El presupuesto se modela
+     en solicitudes HTTP efectivas (no llamadas lógicas): `_request_raw` usa `retries=3` como
+     intentos totales (inicial + 2 reintentos; el reintento de rate limit consume uno), las descargas
+     de artefacto suman 2 solicitudes HTTP (API + redirección) y cada reintento de capa superior se
+     suma sin doble conteo. El sondeo de confirmación post-POST usa solo la consulta `created` de la
+     ventana (una corrida nueva siempre está allí); el snapshot previo y el dedupe usan también las
+     consultas por status. Topes de evaluación: jobs y artefactos del scan 1 página, validación
+     (archivos/reviews del PR) 2 páginas, `confirm_attempts=5`; si se superan falla cerrado. Con la
+     configuración real: sondeo 12, despacho 219, chain 222, tramo 519, máximo individual 519, picos
+     en ventana móvil de 60 min `peak_chain_tail=741` (revalidación final + chain + inicio del tramo
+     siguiente) y `peak_initial=791` (plan + despacho inicial + publicación + inicio del primer
+     tramo), ambos <= 800 (`1000 - 200` reservados); cadena completa 4.278 sobre 27.5 h. Fórmulas y
+     supuestos en `docs/security-pipeline.md` con test derivado de la configuración real. Riesgo
+     residual de plataforma: latencia de la cola entre tramos y transición de estado de una corrida
+     activa más antigua que la ventana entre consultas por status (p. ej. `queued` al ejecutarse la
+     consulta `in_progress`, luego `in_progress` al ejecutarse la consulta `queued`: queda activa pero
+     omitida; los
+     consumidores solo derivan en vigilante duplicado, verificación fallida o `failure`, nunca en
+     `success` sin vigilante confirmado ni escritura sobre SHA viejo). Identidad y estado
+     se evalúan por separado: la confirmación exige identidad + corrida visible; el sondeo posterior al
+     POST captura los IDs existentes para la correlación antes de despachar y confirma solo una
+     corrida nueva, con identidad exacta y estado activo o `completed`/`success`; si no aparece
+     dentro del límite falla para que `finalize` publique `failure` (igual en el despacho inicial del
+     publicador). El dedupe exige identidad + estado activo (o terminal `completed`/`success` cuando
+     corresponde); el supervisor exige identidad + corrida completada + correlación exacta con el
+     evento `workflow_run`; el `chain` verifica la identidad del tramo actual y crea una sola corrida
+     del siguiente. La exclusión entre corridas de la misma clave y tramo depende exclusivamente de
+     los grupos de concurrencia de GitHub: publicador global `security-policy-publisher` con
+     `queue: max` y `cancel-in-progress: false`, y vigilante
+     `break-glass-watchdog-<key>-<chunk>` con `cancel-in-progress: false`; no hay bloqueo propio.
    - **Publicador en tres etapas con mínimos privilegios:** `security-policy.yml` separa `evaluate`
      (solo lectura: `contents`, `actions`, `checks`, `pull-requests`, `issues`), `dispatch-watchdog`
      (`contents: read` para ejecutar código de `main` y `actions: write`; sin `statuses: write`) y
      `publish-status` (`statuses: write` y lecturas; sin `actions: write`). El plan incluye por cada
      PR la decisión y, si corresponde break-glass, el descriptor idempotente. El job de despacho
-     despacha y **confirma que la corrida del vigilante existe** consultando la API (no alcanza un
-     HTTP 204); un error en un descriptor se aísla y no impide procesar los demás PR. La publicación
-     re-verifica la corrida activa justo antes de escribir el verde y solo entonces publica
-     `success`; si la confirmación falta o la corrida ya no está activa publica
-     `blocked: break-glass watchdog not confirmed` sobre el SHA exacto. Un error en un PR no impide
-     armar el vigilante de otro ni publicar su estado.
+     despacha y **confirma una corrida nueva del vigilante** (ID ausente en la captura previa al
+     POST) por identidad exacta y estado activo o `completed`/`success` consultando la API (no
+     alcanza un HTTP 204 ni una corrida previa fallida/cancelada); un error en un descriptor se aísla y no impide
+     procesar los demás PR. La publicación re-verifica la corrida activa por identidad justo antes
+     de escribir el verde y solo entonces publica `success`; si la confirmación falta o la corrida
+     ya no está activa publica `blocked: break-glass watchdog not confirmed` sobre el SHA exacto. Un
+     error en un PR no impide armar el vigilante de otro ni publicar su estado.
    - **Aislamiento y visibilidad de errores:** el plan por PR no hace fallar el job `evaluate`
      por errores de un PR: el modo `plan` devuelve 0, emite anotaciones/summary con los errores y
      publica el plan; un PR identificable con error recibe una decisión `failure` sobre su SHA
@@ -134,10 +203,11 @@ permisos de escritura.
    - **Supervisor independiente:** `break-glass-watchdog-supervisor.yml` se dispara con
      `workflow_run` `completed` sobre `Break-glass Watchdog`, corre código y política solo de `main`
      y tiene permisos de lectura más `statuses: write` (sin `actions: write`). Verifica la corrida
-     contra la API (repositorio, nombre, path, evento `workflow_dispatch`, rama `main`, estado
-     `completed`), parsea la correlación PR/SHA/clave/chunk del `display_title` y la valida contra
+     contra la API (repositorio, `workflow_id`, `path`, evento `workflow_dispatch`, rama `main`,
+     estado `completed`), exige `display_title` parseado con correlación exacta PR/SHA/clave/chunk,
+     verifica consistencia exacta entre el evento `workflow_run` y la corrida leída, y valida contra
      la API: PR abierto y mismo HEAD, excepción en ese SHA y clave recalculada coincidente, chunk en
-     rango. Ante `failure`, `cancelled`, `timed_out` o `startup_failure` publica `failure` sobre el
+     rango. Nunca usa `run["name"]` como identidad. Ante `failure`, `cancelled`, `timed_out` o `startup_failure` publica `failure` sobre el
      SHA exacto si el PR sigue abierto y en el mismo HEAD; si el PR se cerró o el HEAD cambió no
      escribe sobre el SHA viejo; si existe otro watcher activo para la misma clave no contradice ni
      duplica; repetir el evento es idempotente (`only_if_changed`, sin duplicar ni contradecir) y
@@ -145,9 +215,14 @@ permisos de escritura.
      pendiente hasta el merge. Prueba post-merge de BG-5: verificar que el supervisor
    (`workflow_run` `completed`) se dispara tanto con un vigilante lanzado por el pipeline mediante
    `GITHUB_TOKEN` + `workflow_dispatch` como con un tramo encadenado por el propio watchdog,
-   considerando el límite de encadenamiento de `workflow_run` de GitHub. El cron `*/15 * * * *` permanece solo como respaldo best-effort. El
-     riesgo residual es únicamente de plataforma: que GitHub no ejecute el supervisor o rechace la
-     escritura del estado. MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas
+   considerando el límite de encadenamiento de `workflow_run` de GitHub, y verificar en real que dos
+   corridas con la misma clave y tramo quedan excluidas por el grupo de concurrencia de GitHub (una
+   corre y la otra espera o se cancela, sin cadena ni éxito duplicados; no hay bloqueo propio). El
+   cron `*/15 * * * *` permanece solo como respaldo best-effort. El
+     riesgo residual de plataforma incluye que GitHub no ejecute el supervisor o rechace la
+     escritura del estado, y la latencia de la cola entre tramos encadenados (el tramo siguiente
+     puede demorar en arrancar después de que el anterior encadena; por eso el tramo que cubre el
+     vencimiento verificando el vencimiento publica failure en la misma corrida sin encadenar). MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas
      completadas no procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados
      obsoletos.
 7. **Honestidad de cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma

@@ -6,16 +6,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import sys
 import time
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import (  # noqa: E402
+    ARTIFACT_DOWNLOAD_HTTP_REQUESTS,
+    DEFAULT_REQUEST_RETRIES,
+    GitHubApiError,
     GitHubClient,
     PipelineError,
     atomic_write_json,
@@ -65,9 +70,9 @@ def verify_run(client: GitHubClient, policy: dict, run_id: int) -> dict:
     return run
 
 
-def list_run_jobs(client: GitHubClient, run_id: int) -> list[dict]:
+def list_run_jobs(client: GitHubClient, run_id: int, *, max_pages: int = 10) -> list[dict]:
     jobs: list[dict] = []
-    for page in range(1, 11):
+    for page in range(1, max(1, int(max_pages)) + 1):
         data = client.request(
             "GET",
             f"/repos/{client.repo}/actions/runs/{run_id}/jobs?per_page=100&page={page}",
@@ -77,13 +82,13 @@ def list_run_jobs(client: GitHubClient, run_id: int) -> list[dict]:
             raise PipelineError("invalid jobs response")
         jobs.extend(batch)
         if len(batch) < 100:
-            break
-    return jobs
+            return jobs
+    raise PipelineError(f"jobs pagination limit exceeded ({max_pages} pages)")
 
 
-def list_run_artifacts(client: GitHubClient, run_id: int) -> list[dict]:
+def list_run_artifacts(client: GitHubClient, run_id: int, *, max_pages: int = 10) -> list[dict]:
     artifacts: list[dict] = []
-    for page in range(1, 11):
+    for page in range(1, max(1, int(max_pages)) + 1):
         data = client.request(
             "GET",
             f"/repos/{client.repo}/actions/runs/{run_id}/artifacts?per_page=100&page={page}",
@@ -93,8 +98,8 @@ def list_run_artifacts(client: GitHubClient, run_id: int) -> list[dict]:
             raise PipelineError("invalid artifacts response")
         artifacts.extend(batch)
         if len(batch) < 100:
-            break
-    return artifacts
+            return artifacts
+    raise PipelineError(f"artifacts pagination limit exceeded ({max_pages} pages)")
 
 
 def evaluate_source_run(
@@ -104,8 +109,13 @@ def evaluate_source_run(
     target_commit: str,
 ) -> dict:
     run = verify_run(client, policy, run_id)
-    jobs = list_run_jobs(client, run_id)
-    artifacts = list_run_artifacts(client, run_id)
+    api_limits = policy.get("api_limits") if isinstance(policy.get("api_limits"), dict) else {}
+    jobs = list_run_jobs(
+        client, run_id, max_pages=int(api_limits.get("scan_jobs_max_pages", 2))
+    )
+    artifacts = list_run_artifacts(
+        client, run_id, max_pages=int(api_limits.get("scan_artifacts_max_pages", 2))
+    )
     artifacts_by_name: dict[str, list[dict]] = {}
     for artifact in artifacts:
         if not isinstance(artifact, dict):
@@ -487,11 +497,28 @@ def validate_exception(
     if len(approvers) != 2 or {a.get("login") for a in approvers} >= {None}:
         errors.append("break-glass approver policy malformed")
     try:
-        files = client.paginate(f"/repos/{client.repo}/pulls/{pr['number']}/files")
+        api_limits = policy.get("api_limits") if isinstance(policy.get("api_limits"), dict) else {}
+        validation_max_pages = max(1, int(api_limits.get("validation_max_pages", 2)))
+        strict_paginate = getattr(client, "paginate_strict", None)
+        if callable(strict_paginate):
+            files = strict_paginate(
+                f"/repos/{client.repo}/pulls/{pr['number']}/files", validation_max_pages
+            )
+            reviews = strict_paginate(
+                f"/repos/{client.repo}/pulls/{pr['number']}/reviews", validation_max_pages
+            )
+        else:
+            files = client.paginate(
+                f"/repos/{client.repo}/pulls/{pr['number']}/files",
+                max_pages=validation_max_pages,
+            )
+            reviews = client.paginate(
+                f"/repos/{client.repo}/pulls/{pr['number']}/reviews",
+                max_pages=validation_max_pages,
+            )
         changed_paths = [str(item.get("filename") or "") for item in files if isinstance(item, dict)]
         if not changed_paths:
             errors.append("break-glass cannot verify CODEOWNERS over zero changed files")
-        reviews = client.paginate(f"/repos/{client.repo}/pulls/{pr['number']}/reviews")
         latest_by_user: dict[int, dict] = {}
         state_changing = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
         for review in reviews:
@@ -611,7 +638,19 @@ def break_glass_watchdog_key(pr_number: int, head_sha: str, expires_at: str, exc
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
-ACTIVE_WATCHDOG_STATUSES = {"queued", "in_progress", "waiting", "pending", "requested", "action_required"}
+ACTIVE_WATCHDOG_STATUSES = {"queued", "in_progress", "waiting", "pending", "requested"}
+WATCHDOG_RUN_STATUSES = ACTIVE_WATCHDOG_STATUSES | {"completed"}
+WATCHDOG_RUN_CONCLUSIONS = {
+    "success",
+    "failure",
+    "neutral",
+    "cancelled",
+    "skipped",
+    "timed_out",
+    "action_required",
+    "stale",
+    "startup_failure",
+}
 WATCHDOG_TITLE_RE = re.compile(r"^Break-glass watchdog pr=([0-9]+) sha=([0-9a-f]{40}) key=([0-9a-f]{32}) chunk=([0-9]+)$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEY_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -665,35 +704,362 @@ def validate_watchdog_descriptor(policy: dict, descriptor: object) -> dict:
     }
 
 
-def list_watchdog_runs(client: GitHubClient, policy: dict, *, raise_errors: bool = False) -> list[dict]:
-    workflow_file = str(policy["break_glass"]["watchdog"]["workflow_file"])
+def watchdog_inventory_window_hours(policy: dict) -> float:
+    """Relevant watchdog period: exception lifetime + max chain lifetime + documented margin."""
+    cfg = policy["break_glass"]["watchdog"]
+    max_lifetime_hours = float(policy["break_glass"].get("max_lifetime_hours", 24))
+    max_active_hours = int(cfg.get("max_chunks", 1)) * int(cfg.get("max_chunk_minutes", 0)) / 60.0
+    margin_hours = float(cfg.get("inventory_margin_hours", 2))
+    return max_lifetime_hours + max_active_hours + margin_hours
+
+
+def watchdog_inventory_window_start(policy: dict, now: datetime | None = None) -> datetime:
+    base = now or utcnow()
+    return base - timedelta(hours=watchdog_inventory_window_hours(policy))
+
+
+def _watchdog_run_outside_inventory_window(policy: dict, run: object, window_start: datetime) -> bool:
+    if not watchdog_run_record_complete(run):
+        return False
+    if str((run or {}).get("status") or "") in ACTIVE_WATCHDOG_STATUSES:
+        return False
     try:
+        created = parse_iso(str((run or {}).get("created_at") or ""))
+    except PipelineError:
+        return False
+    return created < window_start
+
+
+class InventoryQueryInconsistent(PipelineError):
+    """Retryable per-query inconsistency; the whole query restarts from page 1."""
+
+
+def _fetch_watchdog_inventory_query_once(
+    client: GitHubClient,
+    policy: dict,
+    filters: list[tuple[str, str]],
+    *,
+    per_page: int = 100,
+) -> list[dict]:
+    cfg = policy["break_glass"]["watchdog"]
+    workflow_file = str(cfg["workflow_file"])
+    max_results = max(1, int(cfg.get("inventory_max_results", 200)))
+    max_pages_cap = max(1, int(cfg.get("inventory_max_pages", 2)))
+    max_pages = min(max_pages_cap, max(1, math.ceil(max_results / per_page)))
+    collected: list[object] = []
+    seen_ids: set[int] = set()
+    expected_total: int | None = None
+    for page in range(1, max_pages + 1):
+        query = urllib.parse.urlencode(filters + [("per_page", str(per_page)), ("page", str(page))])
         data = client.request(
             "GET",
-            f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?event=workflow_dispatch&per_page=100",
+            f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?{query}",
         )
-    except Exception:
-        if raise_errors:
-            raise
-        return []
-    if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
-        if raise_errors:
-            raise PipelineError("invalid watchdog runs response")
-        return []
-    return data["workflow_runs"]
+        if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
+            raise GitHubApiError(f"invalid watchdog runs response on page {page}")
+        total_value = data.get("total_count")
+        if isinstance(total_value, bool) or not isinstance(total_value, int) or total_value < 0:
+            raise GitHubApiError(f"invalid watchdog runs response on page {page}")
+        if total_value > max_results:
+            raise PipelineError(
+                f"watchdog runs inventory truncated: total_count {total_value} exceeds {max_results}"
+            )
+        if expected_total is None:
+            expected_total = total_value
+        elif total_value != expected_total:
+            raise InventoryQueryInconsistent(
+                f"watchdog runs inventory total_count changed on page {page}: expected {expected_total}, got {total_value}"
+            )
+        batch = data["workflow_runs"]
+        for run in batch:
+            run_id = run.get("id") if isinstance(run, dict) else None
+            if isinstance(run_id, int) and not isinstance(run_id, bool) and run_id > 0:
+                if run_id in seen_ids:
+                    raise InventoryQueryInconsistent(
+                        f"watchdog runs inventory duplicate run id {run_id} on page {page}"
+                    )
+                seen_ids.add(run_id)
+            collected.append(run)
+        if len(collected) > expected_total:
+            raise InventoryQueryInconsistent(
+                f"watchdog runs inventory count mismatch on page {page}: expected {expected_total}, got {len(collected)}"
+            )
+        if len(collected) == expected_total:
+            return collected
+        if not batch or len(batch) < per_page:
+            raise InventoryQueryInconsistent(
+                f"watchdog runs inventory count mismatch on page {page}: expected {expected_total}, got {len(collected)}"
+            )
+    raise PipelineError(f"watchdog runs inventory page limit exceeded ({max_pages} pages)")
 
 
-def _watchdog_run_valid(policy: dict, run: object) -> dict | None:
+def _fetch_watchdog_inventory_query(
+    client: GitHubClient,
+    policy: dict,
+    filters: list[tuple[str, str]],
+    *,
+    per_page: int = 100,
+) -> list[dict]:
+    cfg = policy["break_glass"]["watchdog"]
+    attempts = max(1, int(cfg.get("inventory_query_attempts", 2)))
+    last_error = "watchdog runs inventory inconsistent"
+    for _ in range(attempts):
+        try:
+            return _fetch_watchdog_inventory_query_once(client, policy, filters, per_page=per_page)
+        except InventoryQueryInconsistent as exc:
+            last_error = str(exc)
+    raise PipelineError(last_error)
+
+
+def _inventory_queries(
+    policy: dict,
+    window_start: datetime,
+    *,
+    include_status_queries: bool,
+) -> list[list[tuple[str, str]]]:
+    created_iso = window_start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    queries: list[list[tuple[str, str]]] = [
+        [("event", "workflow_dispatch"), ("created", f">={created_iso}")],
+    ]
+    if include_status_queries:
+        for status in sorted(ACTIVE_WATCHDOG_STATUSES):
+            queries.append([("event", "workflow_dispatch"), ("status", status)])
+    return queries
+
+
+def list_watchdog_runs(
+    client: GitHubClient,
+    policy: dict,
+    *,
+    raise_errors: bool = True,
+    now: datetime | None = None,
+    include_status_queries: bool = True,
+) -> list[dict]:
+    """Return the complete deduplicated watchdog inventory; every failure raises explicitly."""
+    del raise_errors  # kept for call compatibility; failures are always explicit
+    window_start = watchdog_inventory_window_start(policy, now)
+    queries = _inventory_queries(
+        policy, window_start, include_status_queries=include_status_queries
+    )
+    seen_ids: set[int] = set()
+    collected: list[dict] = []
+    for filters in queries:
+        batch = _fetch_watchdog_inventory_query(client, policy, filters)
+        for run in batch:
+            run_id = run.get("id") if isinstance(run, dict) else None
+            if isinstance(run_id, int) and not isinstance(run_id, bool) and run_id > 0:
+                if run_id in seen_ids:
+                    continue
+                seen_ids.add(run_id)
+            collected.append(run)
+    return [
+        run for run in collected if not _watchdog_run_outside_inventory_window(policy, run, window_start)
+    ]
+
+
+def watchdog_api_budget(policy: dict) -> dict:
+    """Worst-case HTTP requests per operation and moving 60-minute peaks from real configuration."""
+    cfg = policy["break_glass"]["watchdog"]
+    bg = policy["break_glass"]
+    api_limits = policy.get("api_limits") if isinstance(policy.get("api_limits"), dict) else {}
+    transport = DEFAULT_REQUEST_RETRIES
+    artifact_http = ARTIFACT_DOWNLOAD_HTTP_REQUESTS
+    max_results = max(1, int(cfg.get("inventory_max_results", 200)))
+    max_pages_cap = max(1, int(cfg.get("inventory_max_pages", 2)))
+    pages_per_query = min(max_pages_cap, max(1, math.ceil(max_results / 100)))
+    query_attempts = max(1, int(cfg.get("inventory_query_attempts", 2)))
+    inventory_queries_all = 1 + len(ACTIVE_WATCHDOG_STATUSES)
+    inventory_all_http = inventory_queries_all * pages_per_query * transport * query_attempts
+    inventory_window_http = 1 * pages_per_query * transport * query_attempts
+    resolve_http = 1 * transport
+    verify_attempts = max(1, int(cfg.get("verify_attempts", 3)))
+    confirm_attempts = max(1, int(cfg.get("confirm_attempts", 5)))
+    per_poll = inventory_window_http
+    snapshot_http = inventory_all_http
+    per_dispatch = max(
+        resolve_http + inventory_all_http + snapshot_http + transport + confirm_attempts * per_poll,
+        resolve_http + verify_attempts * inventory_all_http,
+        resolve_http + inventory_all_http + snapshot_http,
+    )
+    chain_dispatch = max(
+        resolve_http
+        + transport
+        + inventory_all_http
+        + snapshot_http
+        + transport
+        + confirm_attempts * per_poll,
+        resolve_http + transport + verify_attempts * inventory_all_http,
+    )
+    reload_http = verify_attempts * 2 * transport
+    jobs_pages = max(1, int(api_limits.get("scan_jobs_max_pages", 1)))
+    artifacts_pages = max(1, int(api_limits.get("scan_artifacts_max_pages", 1)))
+    validation_pages = max(1, int(api_limits.get("validation_max_pages", 2)))
+    downloads = len(policy.get("required_jobs", [])) + len(policy.get("extra_artifacts", []))
+    approvers = len(bg.get("approvers", []))
+    eval_logical = (
+        1  # find latest Security Scan run
+        + 1  # verify trusted run
+        + jobs_pages
+        + artifacts_pages
+        + 1  # break-glass file read
+        + 1  # Issue
+        + validation_pages  # PR files
+        + validation_pages  # PR reviews
+        + approvers * 2  # users + collaborator permissions
+    )
+    eval_attempt_http = eval_logical * transport + downloads * artifact_http
+    eval_http = verify_attempts * eval_attempt_http
+    duplicate_success = resolve_http + inventory_all_http
+    duplicate_error = verify_attempts * (resolve_http + inventory_all_http)
+    chunk_watch_http = max(
+        duplicate_success + reload_http + eval_http + reload_http + eval_http,
+        duplicate_error,
+    )
+    publish_status_http = (1 + 20 + 1) * transport
+    publish_run_http = reload_http + eval_http + publish_status_http
+    plan_http = eval_attempt_http + transport  # eval + get_pr
+    workflow_plan_http = plan_http + (1 + 20) * transport  # + verify_run + PR pagination worst
+    chunks = max(1, int(cfg.get("max_chunks", 1)))
+    chain_hours = chunks * int(cfg.get("max_chunk_minutes", 0)) / 60.0
+    full_chain_http = (
+        per_dispatch
+        + chunks * chunk_watch_http
+        + (chunks - 1) * chain_dispatch
+        + 2 * publish_run_http
+    )
+    final_revalidation_http = reload_http + eval_http
+    next_chunk_start_http = duplicate_success + reload_http + eval_http
+    peak_chain_tail = final_revalidation_http + chain_dispatch + next_chunk_start_http
+    publish_revalidation_http = resolve_http + inventory_all_http
+    publisher_run_http = workflow_plan_http + per_dispatch + publish_revalidation_http + publish_status_http
+    peak_initial = publisher_run_http + next_chunk_start_http
+    max_single = max(
+        per_poll,
+        per_dispatch,
+        chain_dispatch,
+        chunk_watch_http,
+        publish_run_http,
+        workflow_plan_http,
+    )
+    hourly_limit = max(1, int(cfg.get("api_hourly_limit", 1000)))
+    reserve = max(0, int(cfg.get("api_reserve_requests", 200)))
+    return {
+        "transport_attempts": transport,
+        "artifact_http_requests": artifact_http,
+        "inventory_queries_all": inventory_queries_all,
+        "pages_per_query": pages_per_query,
+        "query_attempts": query_attempts,
+        "inventory_all_http": inventory_all_http,
+        "inventory_window_http": inventory_window_http,
+        "per_poll": per_poll,
+        "per_dispatch": per_dispatch,
+        "chain_dispatch": chain_dispatch,
+        "per_chunk": chunk_watch_http,
+        "publish_run": publish_run_http,
+        "workflow_plan": workflow_plan_http,
+        "final_revalidation": final_revalidation_http,
+        "next_chunk_start": next_chunk_start_http,
+        "peak_chain_tail": peak_chain_tail,
+        "peak_initial": peak_initial,
+        "max_single": max_single,
+        "full_chain_calls": full_chain_http,
+        "chain_hours": chain_hours,
+        "hourly_limit": hourly_limit,
+        "reserve_requests": reserve,
+        "margin_single_operation": hourly_limit - max_single,
+        "available_for_other_workflows": hourly_limit - max_single - reserve,
+    }
+
+
+def watchdog_workflow_path(policy: dict) -> str:
+    return f".github/workflows/{policy['break_glass']['watchdog']['workflow_file']}"
+
+
+def resolve_watchdog_workflow_id(client: GitHubClient, policy: dict) -> tuple[int | None, str | None]:
+    """Resolve the watchdog workflow id from the trusted path; unresolvable fails closed."""
+    workflow_file = str(policy["break_glass"]["watchdog"]["workflow_file"])
+    try:
+        data = client.request("GET", f"/repos/{client.repo}/actions/workflows/{workflow_file}")
+    except Exception as exc:  # noqa: BLE001
+        return None, f"workflow_unresolvable: {type(exc).__name__}"
+    if not isinstance(data, dict):
+        return None, "workflow_unresolvable: invalid_response"
+    workflow_id = data.get("id")
+    if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id <= 0:
+        return None, "workflow_unresolvable: invalid_id"
+    if str(data.get("path") or "") != watchdog_workflow_path(policy):
+        return None, "workflow_unresolvable: path_mismatch"
+    return workflow_id, None
+
+
+def watchdog_run_record_complete(run: object) -> bool:
+    """True only for a structurally complete, internally consistent API run record."""
+    if not isinstance(run, dict):
+        return False
+    run_id = run.get("id")
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+        return False
+    status = run.get("status")
+    if not isinstance(status, str) or status not in WATCHDOG_RUN_STATUSES:
+        return False
+    conclusion = run.get("conclusion")
+    if status == "completed":
+        if not isinstance(conclusion, str) or conclusion not in WATCHDOG_RUN_CONCLUSIONS:
+            return False
+    elif conclusion is not None:
+        return False
+    workflow_id = run.get("workflow_id")
+    if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id <= 0:
+        return False
+    for field in ("path", "event", "display_title"):
+        if not isinstance(run.get(field), str) or not run.get(field):
+            return False
+    head_branch = run.get("head_branch")
+    if not isinstance(head_branch, str) or not head_branch:
+        return False
+    created_at = run.get("created_at")
+    if not isinstance(created_at, str) or not created_at:
+        return False
+    try:
+        parse_iso(created_at)
+    except PipelineError:
+        return False
+    repository = run.get("repository")
+    if not isinstance(repository, dict):
+        return False
+    full_name = repository.get("full_name")
+    if not isinstance(full_name, str) or not full_name:
+        return False
+    return True
+
+
+def watchdog_run_identity(
+    policy: dict,
+    run: object,
+    *,
+    workflow_id: int,
+    repo: str | None = None,
+) -> dict | None:
+    """Return exact pr/sha/key/chunk correlation for a watchdog run identity."""
     if not isinstance(run, dict):
         return None
-    if str(run.get("status") or "") not in ACTIVE_WATCHDOG_STATUSES:
+    if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id <= 0:
         return None
     cfg = policy["break_glass"]["watchdog"]
-    if str(run.get("name") or "") != str(cfg["workflow_name"]):
+    run_workflow_id = run.get("workflow_id")
+    if (
+        isinstance(run_workflow_id, bool)
+        or not isinstance(run_workflow_id, int)
+        or run_workflow_id != workflow_id
+    ):
+        return None
+    if str(run.get("path") or "") != watchdog_workflow_path(policy):
         return None
     if str(run.get("event") or "") != "workflow_dispatch":
         return None
     if str(run.get("head_branch") or "") != str(policy.get("default_branch") or "main"):
+        return None
+    if repo is not None and str((run.get("repository") or {}).get("full_name") or "") != repo:
         return None
     parsed = parse_watchdog_run_title(run.get("display_title"))
     if parsed is None:
@@ -704,6 +1070,65 @@ def _watchdog_run_valid(policy: dict, run: object) -> dict | None:
     return parsed
 
 
+def watchdog_run_visible(run: object) -> bool:
+    if not isinstance(run, dict):
+        return False
+    run_id = run.get("id")
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+        return False
+    status = run.get("status")
+    if not isinstance(status, str) or status not in WATCHDOG_RUN_STATUSES:
+        return False
+    conclusion = run.get("conclusion")
+    if conclusion is not None and not isinstance(conclusion, str):
+        return False
+    return True
+
+
+def watchdog_run_state(run: dict) -> tuple[str, str]:
+    return str(run.get("status") or ""), str(run.get("conclusion") or "")
+
+
+def watchdog_run_handled(run: dict) -> bool:
+    status, conclusion = watchdog_run_state(run)
+    return status in ACTIVE_WATCHDOG_STATUSES or (status == "completed" and conclusion == "success")
+
+
+def list_validated_watchdog_runs(
+    client: GitHubClient,
+    policy: dict,
+    *,
+    workflow_id: int | None = None,
+    include_status_queries: bool = True,
+) -> tuple[list[dict], str | None]:
+    """Return our watchdog runs; damaged API entries fail closed, complete foreign runs are ignored."""
+    if workflow_id is None:
+        workflow_id, resolve_error = resolve_watchdog_workflow_id(client, policy)
+        if resolve_error is not None:
+            return [], resolve_error
+    try:
+        runs = list_watchdog_runs(
+            client,
+            policy,
+            raise_errors=True,
+            include_status_queries=include_status_queries,
+        )
+    except Exception as exc:  # noqa: BLE001
+        detail = str(exc).strip()
+        if isinstance(exc, PipelineError) and detail:
+            return [], f"runs_unreadable: {sanitize_description(detail)}"
+        return [], f"runs_unreadable: {type(exc).__name__}"
+    entries: list[dict] = []
+    for run in runs:
+        if not watchdog_run_record_complete(run):
+            return [], "run_identity_incomplete"
+        identity = watchdog_run_identity(policy, run, workflow_id=workflow_id, repo=client.repo)
+        if identity is None:
+            continue
+        entries.append({"run": run, "identity": identity})
+    return entries, None
+
+
 def find_active_watchdog_run(
     client: GitHubClient,
     policy: dict,
@@ -711,23 +1136,60 @@ def find_active_watchdog_run(
     head_sha: str,
     watchdog_key: str,
     *,
+    chunk: int | None = None,
+    workflow_id: int | None = None,
     raise_errors: bool = False,
 ) -> tuple[dict | None, str | None]:
-    try:
-        runs = list_watchdog_runs(client, policy, raise_errors=True)
-    except Exception as exc:  # noqa: BLE001
+    entries, error = list_validated_watchdog_runs(client, policy, workflow_id=workflow_id)
+    if error is not None:
         if raise_errors:
-            raise
-        return None, f"runs_unreadable: {type(exc).__name__}"
+            raise PipelineError(error)
+        return None, error
     matches: list[dict] = []
-    for run in runs:
-        parsed = _watchdog_run_valid(policy, run)
-        if parsed is None:
+    for entry in entries:
+        run = entry["run"]
+        parsed = entry["identity"]
+        if str(run.get("status") or "") not in ACTIVE_WATCHDOG_STATUSES:
             continue
         if (
             parsed["pr_number"] == int(pr_number)
             and parsed["head_sha"] == str(head_sha)
             and parsed["watchdog_key"] == str(watchdog_key)
+            and (chunk is None or parsed["chunk"] == int(chunk))
+        ):
+            matches.append(run)
+    if not matches:
+        return None, None
+    matches.sort(key=lambda r: int(r.get("id") or 0), reverse=True)
+    return matches[0], None
+
+
+def find_handled_watchdog_run(
+    client: GitHubClient,
+    policy: dict,
+    pr_number: int,
+    head_sha: str,
+    watchdog_key: str,
+    chunk: int,
+    *,
+    workflow_id: int | None = None,
+    raise_errors: bool = False,
+) -> tuple[dict | None, str | None]:
+    entries, error = list_validated_watchdog_runs(client, policy, workflow_id=workflow_id)
+    if error is not None:
+        if raise_errors:
+            raise PipelineError(error)
+        return None, error
+    matches: list[dict] = []
+    for entry in entries:
+        run = entry["run"]
+        parsed = entry["identity"]
+        if (
+            parsed["pr_number"] == int(pr_number)
+            and parsed["head_sha"] == str(head_sha)
+            and parsed["watchdog_key"] == str(watchdog_key)
+            and parsed["chunk"] == int(chunk)
+            and watchdog_run_handled(run)
         ):
             matches.append(run)
     if not matches:
@@ -744,14 +1206,17 @@ def dispatch_and_confirm_watchdog(
     sleep_fn=None,
     max_attempts: int | None = None,
     allow_existing: bool = True,
+    current_run_id: int | None = None,
+    require_current_identity: bool = False,
 ) -> dict:
     sleep_fn = sleep_fn or time.sleep
     cfg = policy["break_glass"]["watchdog"]
     workflow_file = str(cfg["workflow_file"])
-    workflow_name = str(cfg["workflow_name"])
     default_branch = str(policy.get("default_branch") or "main")
     confirm_attempts = int(max_attempts if max_attempts is not None else cfg.get("confirm_attempts", 10))
     confirm_delay = float(cfg.get("confirm_delay_seconds", 2))
+    verify_attempts = max(1, int(cfg.get("verify_attempts", 3)))
+    verify_delay = float(cfg.get("verify_delay_seconds", 2))
     try:
         desc = validate_watchdog_descriptor(policy, descriptor)
     except PipelineError as exc:
@@ -768,14 +1233,52 @@ def dispatch_and_confirm_watchdog(
         "existing": False,
         "run_id": None,
     }
+    workflow_id, workflow_error = resolve_watchdog_workflow_id(client, policy)
+    if workflow_error is not None:
+        result["error"] = workflow_error
+        return result
+    if require_current_identity:
+        if isinstance(current_run_id, bool) or not isinstance(current_run_id, int) or current_run_id <= 0:
+            result["error"] = "current_run_unverified"
+            return result
+        current_run: object = None
+        current_error: str | None = "current_run_unreadable"
+        for attempt in range(verify_attempts):
+            try:
+                current_run = client.request("GET", f"/repos/{client.repo}/actions/runs/{current_run_id}")
+                current_error = None
+                break
+            except Exception:  # noqa: BLE001
+                if attempt < verify_attempts - 1:
+                    sleep_fn(verify_delay)
+        if current_error is not None:
+            result["error"] = current_error
+            return result
+        current_identity = watchdog_run_identity(
+            policy, current_run, workflow_id=workflow_id, repo=client.repo
+        )
+        if not watchdog_run_visible(current_run) or current_identity is None:
+            result["error"] = "current_run_unverified"
+            return result
+        if (
+            current_identity["pr_number"] != desc["pr_number"]
+            or current_identity["head_sha"] != desc["head_sha"]
+            or current_identity["watchdog_key"] != desc["watchdog_key"]
+            or current_identity["chunk"] != desc["chunk"] - 1
+        ):
+            result["error"] = "current_run_unverified"
+            return result
     if allow_existing:
-        verify_attempts = max(1, int(cfg.get("verify_attempts", 3)))
-        verify_delay = float(cfg.get("verify_delay_seconds", 2))
         existing_run = None
         lookup_error = None
         for attempt in range(verify_attempts):
             existing_run, lookup_error = find_active_watchdog_run(
-                client, policy, desc["pr_number"], desc["head_sha"], desc["watchdog_key"]
+                client,
+                policy,
+                desc["pr_number"],
+                desc["head_sha"],
+                desc["watchdog_key"],
+                workflow_id=workflow_id,
             )
             if lookup_error is None:
                 break
@@ -792,6 +1295,50 @@ def dispatch_and_confirm_watchdog(
                 title=str(existing_run.get("display_title") or result["title"]),
             )
             return result
+    elif require_current_identity:
+        existing_next = None
+        lookup_error = None
+        for attempt in range(verify_attempts):
+            existing_next, lookup_error = find_handled_watchdog_run(
+                client,
+                policy,
+                desc["pr_number"],
+                desc["head_sha"],
+                desc["watchdog_key"],
+                desc["chunk"],
+                workflow_id=workflow_id,
+            )
+            if lookup_error is None:
+                break
+            if attempt < verify_attempts - 1:
+                sleep_fn(verify_delay)
+        if lookup_error is not None:
+            result["error"] = f"next_chunk_lookup_failed: {sanitize_description(lookup_error)}"
+            return result
+        if existing_next is not None:
+            result.update(
+                confirmed=True,
+                existing=True,
+                run_id=int(existing_next.get("id") or 0),
+                title=str(existing_next.get("display_title") or result["title"]),
+            )
+            return result
+    entries, snapshot_error = list_validated_watchdog_runs(
+        client, policy, workflow_id=workflow_id
+    )
+    if snapshot_error is not None:
+        result["error"] = f"existing_snapshot_failed: {sanitize_description(snapshot_error)}"
+        return result
+    existing_ids = {
+        int(entry["run"]["id"])
+        for entry in entries
+        if (
+            entry["identity"]["pr_number"] == desc["pr_number"]
+            and entry["identity"]["head_sha"] == desc["head_sha"]
+            and entry["identity"]["watchdog_key"] == desc["watchdog_key"]
+            and entry["identity"]["chunk"] == desc["chunk"]
+        )
+    }
     payload = {
         "ref": default_branch,
         "inputs": {
@@ -814,38 +1361,40 @@ def dispatch_and_confirm_watchdog(
         return result
     last_error = "watchdog_run_not_visible"
     for attempt in range(max(1, confirm_attempts)):
-        try:
-            runs = list_watchdog_runs(client, policy, raise_errors=True)
-        except Exception:  # noqa: BLE001
-            runs = []
-            last_error = "watchdog_runs_unreadable"
-        for run in runs:
-            if not isinstance(run, dict):
-                continue
-            if str(run.get("status") or "") not in ACTIVE_WATCHDOG_STATUSES:
-                continue
-            parsed = parse_watchdog_run_title(run.get("display_title"))
-            if parsed is None:
-                continue
-            if (
-                parsed["pr_number"] != desc["pr_number"]
-                or parsed["head_sha"] != desc["head_sha"]
-                or parsed["watchdog_key"] != desc["watchdog_key"]
-                or parsed["chunk"] != desc["chunk"]
-            ):
-                continue
-            if str(run.get("name") or "") != workflow_name:
-                continue
-            if str(run.get("event") or "") != "workflow_dispatch":
-                continue
-            if str(run.get("head_branch") or "") != default_branch:
-                continue
-            result.update(
-                confirmed=True,
-                existing=False,
-                run_id=int(run.get("id") or 0),
-            )
-            return result
+        entries, lookup_error = list_validated_watchdog_runs(
+            client,
+            policy,
+            workflow_id=workflow_id,
+            include_status_queries=False,
+        )
+        if lookup_error is not None:
+            if lookup_error.startswith("workflow_unresolvable"):
+                last_error = "watchdog_workflow_unresolvable"
+            elif lookup_error == "run_identity_incomplete":
+                last_error = "watchdog_runs_unverifiable"
+            else:
+                last_error = "watchdog_runs_unreadable"
+        else:
+            for entry in entries:
+                run = entry["run"]
+                parsed = entry["identity"]
+                if (
+                    parsed["pr_number"] != desc["pr_number"]
+                    or parsed["head_sha"] != desc["head_sha"]
+                    or parsed["watchdog_key"] != desc["watchdog_key"]
+                    or parsed["chunk"] != desc["chunk"]
+                ):
+                    continue
+                if int(run["id"]) in existing_ids:
+                    continue
+                if not watchdog_run_handled(run):
+                    continue
+                result.update(
+                    confirmed=True,
+                    existing=False,
+                    run_id=int(run["id"]),
+                )
+                return result
         if attempt < max(1, confirm_attempts) - 1:
             sleep_fn(confirm_delay)
     result["error"] = last_error

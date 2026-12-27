@@ -584,20 +584,47 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   (submitted/edited/dismissed), `schedule` cada 15 minutos como respaldo best-effort y
   `workflow_dispatch`. Corre en tres jobs con mínimos privilegios: `evaluate` (solo lectura) arma el
   plan por PR; `dispatch-watchdog` (`contents: read` + `actions: write`, sin `statuses`) despacha y
-  **confirma** la corrida activa del vigilante (no basta HTTP 204); `publish-status` (`statuses:
-  write`, sin `actions: write`) publica solo después de esa confirmación y re-verifica la corrida
-  activa antes del verde. Sin confirmación publica `failure` (`blocked: break-glass watchdog not
-  confirmed`); un error en un PR no impide el vigilante de otro.
+  **confirma** una corrida nueva del vigilante (ID ausente en la captura previa al POST) por
+  `workflow_id`/`path`/evento/rama y `display_title` con correlación exacta PR/SHA/clave/chunk,
+  nunca por `run["name"]`, y solo con estado activo o `completed`/`success` (no basta HTTP 204 ni
+  una corrida previa fallida/cancelada); el `workflow_id` se resuelve por API desde el `path` y
+  falla cerrado si no se puede resolver. `publish-status` (`statuses: write`, sin `actions: write`)
+  publica solo después de esa confirmación y re-verifica la corrida activa por identidad antes del
+  verde. Sin confirmación publica `failure` (`blocked: break-glass watchdog not confirmed`); un
+  error en un PR no impide el vigilante de otro. La exclusión entre corridas de la misma clave y
+  tramo depende exclusivamente de los grupos de concurrencia de GitHub: publicador global con
+  `queue: max` y vigilante `break-glass-watchdog-<key>-<chunk>`, sin bloqueo propio. Respuesta de
+  API dañada/incompleta falla cerrado (incluye `head_branch` ausente, `completed` con `conclusion`
+  nula, no completada con `conclusion` no nula, o `status`/`conclusion` fuera de los valores reales de
+  la API; `action_required` es solo conclusión con `status=completed`, nunca status); corrida
+  completa ajena (otra rama/workflow/título) se ignora. El inventario usa dos consultas acotadas:
+  ventana de 53.5 h (`max_lifetime_hours` 24 h + cadena máxima 27.5 h + `inventory_margin_hours` 2 h)
+  filtrada por `created` y una consulta por cada status activo real; pagina contra `total_count` con
+  tope realista de 200 resultados / 2 páginas y 2 intentos completos por consulta: cada intento exige
+  el mismo `total_count`, IDs únicos iguales al total y cero respuestas parciales; ante
+  inconsistencia real de paginación descarta lo leído, reinicia desde página 1 sin mezclar intentos y
+  si persiste falla cerrado explícito (`list_watchdog_runs` siempre lanza error, nunca `[]`
+  silencioso); errores de transporte/API/rate limit conservan su clasificación y no repiten el
+  inventario. Dedupe por
+  `id`; conserva corridas activas antiguas. El sondeo de confirmación post-POST usa solo la consulta
+  `created` de la ventana. El tramo que cubre el vencimiento espera hasta `expires_at` + 30 s,
+  verifica después del margen y publica `failure` en la misma corrida sin encadenar. El presupuesto
+  HTTP real (sondeo 12, despacho 219, tramo 519, picos 60 min 741/791 contra 800 disponibles; cadena
+  4.278/27.5 h) y el manejo de 403/429 están en `docs/security-pipeline.md`; ante rate limit se hace
+  como máximo un reintento si la espera cabe en 60 s, y si no falla cerrado.
 - `break-glass-watchdog.yml`: `workflow_dispatch` disparado por el publicador `security-policy` y
   encadenado por el propio watchdog; espera el vencimiento en chunks de hasta 330 min (máximo 5),
   revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk con reintentos acotados,
-  publica `failure` al vencer, invalidarse o llegar a `chain_limit`, encadena el siguiente chunk con
-  despacho confirmado (`contents: read` + `actions: write`) y cierra con `finalize` (`if: always()`,
+  publica `failure` al vencer, invalidarse o llegar a `chain_limit`, encadena el siguiente chunk
+  verificando la identidad del tramo actual y creando una sola corrida del siguiente con despacho
+  confirmado (`contents: read` + `actions: write`) y cierra con `finalize` (`if: always()`,
   `statuses: write`) cualquier error, timeout o fallo de cadena; nunca escribe sobre el SHA viejo.
 - `break-glass-watchdog-supervisor.yml`: `workflow_run` `completed` sobre `Break-glass Watchdog`,
   código y política solo de `main`, permisos de lectura + `statuses: write` (sin `actions: write`);
-  verifica la corrida y la correlación PR/SHA/clave/chunk contra la API y publica `failure` ante
-  `failure`, `cancelled`, `timed_out` o `startup_failure` si el PR sigue abierto en el mismo HEAD,
+  verifica la identidad de la corrida (`workflow_id`/`path`/evento/rama/`display_title`), que esté
+  completada y su correlación exacta con el evento `workflow_run` y con PR/SHA/clave/chunk vía API,
+  y publica `failure` ante `failure`, `cancelled`, `timed_out` o `startup_failure` si el PR sigue
+  abierto en el mismo HEAD,
   sin duplicar ni contradecir ante eventos repetidos. Prueba real con `workflow_run` pendiente
   post-merge.
 - `security-medium-issues.yml` y `security-critical-issues.yml`: `workflow_run` de Security Scan y
@@ -660,13 +687,19 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   HEAD nuevo. Los publicadores MEDIUM/CRITICAL reabren y comentan Issues cerrados con hallazgo
   recurrente activo, actualizan evidencia y serializan búsqueda/creación/actualización/reapertura.
   Vencimiento vigilado por `break-glass-watchdog.yml`: el publicador en etapas confirma la corrida
-  activa antes de publicar el verde; el watchdog espera en chunks de hasta 330 min (máximo 5),
+  visible del vigilante por identidad de workflow y `display_title` (nunca `run["name"]`) antes de
+  publicar el verde; el watchdog espera en chunks de hasta 330 min (máximo 5),
   revalida con reintentos acotados, publica `failure` al vencer/invalidarse o en `chain_limit` y
   cierra con `finalize`; el supervisor `break-glass-watchdog-supervisor.yml` cubre `failure`,
   `cancelled` y `timed_out` verificando la correlación contra la API e idempotencia. El `schedule`
   cada 15 minutos es solo respaldo best-effort. Riesgo residual único de plataforma: que GitHub no
   ejecute el supervisor o rechace la escritura del estado; la prueba real del supervisor con
-  `workflow_run` queda pendiente post-merge.
+  `workflow_run` queda pendiente post-merge, junto con verificar en real la exclusión del grupo de
+  concurrencia por clave+tramo entre dos corridas iguales (la segunda detecta a la primera, no
+  encadena ni publica éxito; sin bloqueo propio). Riesgos residuales de plataforma: latencia de la
+  cola entre tramos encadenados y transición de estado de una corrida activa antigua entre consultas
+  por status (puede omitirse; solo deriva en vigilante duplicado, verificación fallida o `failure`,
+  nunca `success` sin vigilante confirmado ni escritura sobre SHA viejo).
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
   demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
   Kevin con esas cuentas; no se usan sus credenciales.

@@ -13,6 +13,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 import common
 
 REPO = "Nivek-AR/fleetsec-security-program"
+WATCHDOG_WORKFLOW_ID = 470627720
+_UNSET = object()
 
 
 def _zip_bytes(files: dict[str, bytes]) -> bytes:
@@ -49,9 +51,31 @@ class FakeGitHubAPI:
         self.calls: list[tuple[str, str]] = []
         self.api_errors: list[str] = []
         self.watchdog_runs: list[dict] = []
+        self.watchdog_runs_response: object = _UNSET
+        self.watchdog_page_failures: dict[object, Exception | str] = {}
+        self.watchdog_page_responses: dict[object, object] = {}
+        self.watchdog_query_failures: dict[object, Exception | str] = {}
+        self.watchdog_query_responses: dict[object, object] = {}
+        self.watchdog_total_count_override: int | None = None
+        self.watchdog_page_size: int | None = None
+        # R5 simulation hooks: per-page/attempt callbacks, call/attempt inspection.
+        self.watchdog_total_count_hook = None
+        self.watchdog_before_runs_page = None
+        self.watchdog_after_runs_page = None
+        self.watchdog_page_transform = None
+        self.watchdog_query_calls: list[dict] = []
+        self.watchdog_query_attempts: dict[tuple, int] = {}
+        self.workflow_lookup_id = WATCHDOG_WORKFLOW_ID
+        self.workflow_lookup_path: str | None = None
+        self.workflow_lookup_response: object = _UNSET
+        self.workflow_lookup_failure = False
+        self.run_response_overrides: dict[int, dict] = {}
         self.workflow_dispatches: list[dict] = []
         self.next_run_id = 9000
         self.dispatch_creates_run = True
+        self.dispatch_run_status = "queued"
+        self.dispatch_run_conclusion: str | None = None
+        self.dispatch_run_id: int | None = None
         self.dispatch_fail_keys: set[str] = set()
         self.fail_then_pass: list[list] = []
         self.file_read_failures: dict[tuple[str, str], int] = {}
@@ -80,12 +104,15 @@ class FakeGitHubAPI:
         event: str = "workflow_dispatch",
         head_branch: str = "main",
         path: str = ".github/workflows/break-glass-watchdog.yml",
+        workflow_id: int | None = None,
         created_at: str | None = None,
         updated_at: str | None = None,
     ) -> dict:
         if run_id is None:
             run_id = self.next_run_id
             self.next_run_id += 1
+        if workflow_id is None:
+            workflow_id = WATCHDOG_WORKFLOW_ID
         title = display_title if display_title is not None else (
             f"Break-glass watchdog pr={pr_number} sha={head_sha} key={watchdog_key} chunk={chunk}"
         )
@@ -98,6 +125,8 @@ class FakeGitHubAPI:
             "conclusion": conclusion,
             "display_title": title,
             "head_branch": head_branch,
+            "head_sha": head_sha,
+            "workflow_id": workflow_id,
             "created_at": created_at or common.iso_now(),
             "updated_at": updated_at or common.iso_now(),
             "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}",
@@ -243,6 +272,22 @@ class FakeGitHubAPI:
                     job_conclusion = "failure"
             elif tool in ("trivy-fs", "trivy-image"):
                 metadata = {"tool_exit_code": 0, "tool_status": "ok_no_blocking"}
+            elif tool == "image-pin":
+                for item in high_findings:
+                    finding = common.make_finding(
+                        scanner="image-pin",
+                        rule=item.get("rule", "unpinned-image-or-action"),
+                        severity="HIGH",
+                        path=item.get("path", "tmp-bg5/Dockerfile:1"),
+                        line=int(item.get("line", 1)),
+                        message=item.get("message", "unpinned image or action"),
+                    )
+                    if item.get("id"):
+                        finding["id"] = str(item["id"])
+                    findings.append(finding)
+                    blocking.append(finding["id"])
+                if high_findings:
+                    job_conclusion = "failure"
             elif tool == "sbom":
                 metadata = {
                     "components": 1,
@@ -301,6 +346,166 @@ class FakeGitHubAPI:
     def fail(self, method: str, path_contains: str) -> None:
         self.fail_routes.append((method, path_contains))
 
+    @staticmethod
+    def _parse_iso_or_none(value: object):
+        try:
+            return common.parse_iso(str(value))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _matches_created_filter(self, run: dict, expression: str) -> bool:
+        created = self._parse_iso_or_none(run.get("created_at"))
+        if created is None:
+            # Damaged records must still be surfaced so validation fails closed.
+            return True
+        text = str(expression)
+        try:
+            if text.startswith(">="):
+                return created >= common.parse_iso(text[2:])
+            if text.startswith("<="):
+                return created <= common.parse_iso(text[2:])
+            if text.startswith(">"):
+                return created > common.parse_iso(text[1:])
+            if text.startswith("<"):
+                return created < common.parse_iso(text[1:])
+            if ".." in text:
+                start, end = text.split("..", 1)
+                return common.parse_iso(start) <= created <= common.parse_iso(end)
+            return created == common.parse_iso(text)
+        except Exception:  # noqa: BLE001
+            return True
+
+    @staticmethod
+    def _watchdog_query_text_matches(key: str, path: str, raw_query: str, decoded: str) -> bool:
+        return key in path or key in raw_query or key in decoded
+
+    def _watchdog_key_matches(self, key: object, context: dict) -> bool:
+        """Match a legacy page int, query substring, tuple of matchers, or callable."""
+        if isinstance(key, bool):
+            return False
+        if isinstance(key, int):
+            return key == context["page"]
+        if isinstance(key, str):
+            return self._watchdog_query_text_matches(
+                key, context["path"], context["raw_query"], context["decoded_query"]
+            )
+        if isinstance(key, tuple):
+            return all(self._watchdog_part_matches(part, context) for part in key)
+        if callable(key):
+            return bool(key(context))
+        return False
+
+    def _watchdog_part_matches(self, part: object, context: dict) -> bool:
+        if isinstance(part, bool):
+            return False
+        if isinstance(part, int):
+            return part == context["page"]
+        if isinstance(part, str):
+            return self._watchdog_query_text_matches(
+                part, context["path"], context["raw_query"], context["decoded_query"]
+            )
+        if callable(part):
+            return bool(part(context))
+        return False
+
+    @staticmethod
+    def _watchdog_response(value: object, context: dict) -> object:
+        if callable(value):
+            value = value(context)
+        return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+
+    def _workflow_runs_page(self, path: str, raw_query: str, q: dict) -> dict:
+        page = int((q.get("page") or ["1"])[0])
+        per_page = int((q.get("per_page") or ["100"])[0])
+        if self.watchdog_page_size is not None:
+            per_page = int(self.watchdog_page_size)
+        decoded_query = unquote(raw_query)
+        filters = {
+            str(key): values[0]
+            for key, values in q.items()
+            if key not in ("page", "per_page") and values
+        }
+        filter_key = tuple(sorted((str(key), tuple(values)) for key, values in q.items() if key not in ("page", "per_page")))
+        if page == 1:
+            self.watchdog_query_attempts[filter_key] = self.watchdog_query_attempts.get(filter_key, 0) + 1
+        attempt = max(1, self.watchdog_query_attempts.get(filter_key, 0))
+        context = {
+            "api": self,
+            "path": path,
+            "raw_query": raw_query,
+            "decoded_query": decoded_query,
+            "q": q,
+            "filters": filters,
+            "filter_key": filter_key,
+            "page": page,
+            "per_page": per_page,
+            "attempt": attempt,
+        }
+        self.watchdog_query_calls.append(context)
+        for key, failure in self.watchdog_query_failures.items():
+            if self._watchdog_key_matches(key, context):
+                if isinstance(failure, BaseException):
+                    raise failure
+                raise common.PipelineError(str(failure))
+        for key, failure in self.watchdog_page_failures.items():
+            if self._watchdog_key_matches(key, context):
+                if isinstance(failure, BaseException):
+                    raise failure
+                raise common.PipelineError(str(failure))
+        for key, response in self.watchdog_page_responses.items():
+            if self._watchdog_key_matches(key, context):
+                return self._watchdog_response(response, context)
+        if self.watchdog_runs_response is not _UNSET and page == 1:
+            return self._watchdog_response(self.watchdog_runs_response, context)
+        for key, response in self.watchdog_query_responses.items():
+            if self._watchdog_key_matches(key, context):
+                return self._watchdog_response(response, context)
+        if callable(self.watchdog_before_runs_page):
+            self.watchdog_before_runs_page(context)
+        event = (q.get("event") or [None])[0]
+        status = (q.get("status") or [None])[0]
+        created_filter = (q.get("created") or [None])[0]
+        filtered: list = []
+        for run in self.watchdog_runs:
+            if not isinstance(run, dict):
+                filtered.append(run)
+                continue
+            if event and run.get("event") and str(run.get("event")) != event:
+                continue
+            if status and run.get("status") and str(run.get("status")) != status:
+                continue
+            if created_filter and not self._matches_created_filter(run, created_filter):
+                continue
+            filtered.append(run)
+        total_count = len(filtered)
+        if callable(self.watchdog_total_count_hook):
+            override = self.watchdog_total_count_hook(context)
+            if override is not None:
+                total_count = int(override)
+        if self.watchdog_total_count_override is not None:
+            total_count = int(self.watchdog_total_count_override)
+        start = max(0, (page - 1) * per_page)
+        batch = filtered[start : start + per_page]
+        if callable(self.watchdog_page_transform):
+            transformed = self.watchdog_page_transform(context, copy.deepcopy(batch))
+            if isinstance(transformed, list):
+                batch = transformed
+            else:
+                batch = list(transformed)
+        context["total_count"] = total_count
+        context["returned_ids"] = [
+            int(run["id"])
+            for run in batch
+            if isinstance(run, dict) and isinstance(run.get("id"), int) and not isinstance(run.get("id"), bool)
+        ]
+        response = {
+            "total_count": total_count,
+            "workflow_runs": [copy.deepcopy(run) for run in batch],
+        }
+        if callable(self.watchdog_after_runs_page):
+            self.watchdog_after_runs_page(context)
+        return response
+
     def _maybe_fail(self, method: str, path: str) -> None:
         parsed_path = urlparse(path).path
         for fail_method, fail_path in self.fail_routes:
@@ -334,6 +539,8 @@ class FakeGitHubAPI:
         if method == "GET":
             if p == f"/repos/{self.repo}/actions/runs/{p.rsplit('/', 1)[-1]}":
                 run_id = int(p.rsplit("/", 1)[-1])
+                if run_id in self.run_response_overrides:
+                    return copy.deepcopy(self.run_response_overrides[run_id])
                 if run_id in self.runs:
                     return copy.deepcopy(self.runs[run_id])
                 for run in self.watchdog_runs:
@@ -359,14 +566,22 @@ class FakeGitHubAPI:
                         continue
                     runs.append(copy.deepcopy(run))
                 return {"workflow_runs": runs}
-            if p.startswith(f"/repos/{self.repo}/actions/workflows/") and p.endswith("/runs"):
-                event = (q.get("event") or [None])[0]
-                runs = []
-                for run in self.watchdog_runs:
-                    if event and run.get("event") != event:
-                        continue
-                    runs.append(copy.deepcopy(run))
-                return {"workflow_runs": runs}
+            workflow_prefix = f"/repos/{self.repo}/actions/workflows/"
+            if p.startswith(workflow_prefix) and "/" not in p[len(workflow_prefix):]:
+                if self.workflow_lookup_failure:
+                    raise common.PipelineError("simulated workflow lookup failure")
+                if self.workflow_lookup_response is not _UNSET:
+                    response = self.workflow_lookup_response
+                    return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
+                workflow_file = unquote(p[len(workflow_prefix):])
+                return {
+                    "id": self.workflow_lookup_id,
+                    "path": self.workflow_lookup_path or f".github/workflows/{workflow_file}",
+                    "name": "Break-glass Watchdog",
+                    "state": "active",
+                }
+            if p.startswith(workflow_prefix) and p.endswith("/runs"):
+                return self._workflow_runs_page(path, parsed.query, q)
             if p.startswith(f"/repos/{self.repo}/branches/"):
                 branch = unquote(p.rsplit("/", 1)[-1])
                 if branch not in self.branch_heads:
@@ -423,8 +638,9 @@ class FakeGitHubAPI:
                         str(inputs.get("head_sha") or ""),
                         key,
                         int(chunk or "1"),
-                        status="queued",
-                        conclusion=None,
+                        status=self.dispatch_run_status,
+                        conclusion=self.dispatch_run_conclusion,
+                        run_id=self.dispatch_run_id,
                     )
                 return None
             if p.startswith(f"/repos/{self.repo}/statuses/"):
@@ -492,6 +708,14 @@ class FakeGitHubAPI:
             return self._issue_list(label)
         raise AssertionError(f"unexpected paginate {path}")
 
+    def paginate_strict(self, path: str, max_pages: int):
+        self.calls.append(("PAGINATE_STRICT", path))
+        results = self.paginate(path, max_pages=max_pages)
+        limit = max(1, int(max_pages)) * 100
+        if len(results) > limit:
+            raise common.PipelineError(f"GitHub paginated response exceeded {max_pages} pages")
+        return results
+
     def download_artifact_zip(self, artifact_id: int) -> bytes:
         self.calls.append(("DOWNLOAD", str(artifact_id)))
         self._maybe_fail("GET", f"/artifacts/{artifact_id}/zip")
@@ -519,3 +743,40 @@ class FakeClock:
     def sleep_fn(self, seconds):
         self.sleeps.append(seconds)
         self.now = self.now + timedelta(seconds=float(seconds))
+
+
+def install_queued_to_in_progress_omission(api: FakeGitHubAPI, old_run: dict) -> dict:
+    """Reproduce the exact active-state transition omission sequence on every inventory.
+
+    The old active run starts ``queued`` outside the created window. The
+    ``in_progress`` status query returns without it; immediately afterwards the
+    run becomes ``in_progress`` so the ``queued`` status query also returns
+    without it. After the ``queued`` response the run is reset to ``queued`` so
+    the next inventory read in the same test reproduces the same race while the
+    run remains active and omitted.
+    """
+    state = {
+        "status_query_order": [],
+        "in_progress_observed_status": [],
+        "queued_observed_status": [],
+    }
+
+    def after_page(context: dict) -> None:
+        filters = context["filters"]
+        status = filters.get("status")
+        if status is None:
+            return
+        state["status_query_order"].append(status)
+        if status == "in_progress":
+            state["in_progress_observed_status"].append(old_run.get("status"))
+            if old_run.get("status") == "queued":
+                old_run["status"] = "in_progress"
+                old_run["conclusion"] = None
+        elif status == "queued":
+            state["queued_observed_status"].append(old_run.get("status"))
+            if old_run.get("status") == "in_progress":
+                old_run["status"] = "queued"
+                old_run["conclusion"] = None
+
+    api.watchdog_after_runs_page = after_page
+    return state

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -25,7 +26,6 @@ from common import (  # noqa: E402
     utcnow,
 )
 from publish_policy import (  # noqa: E402
-    ACTIVE_WATCHDOG_STATUSES,
     StaleRunError,
     break_glass_watchdog_key,
     dispatch_and_confirm_watchdog,
@@ -34,11 +34,13 @@ from publish_policy import (  # noqa: E402
     find_active_watchdog_run,
     find_latest_scan_run,
     get_pr,
-    list_watchdog_runs,
+    list_validated_watchdog_runs,
     load_event,
-    parse_watchdog_run_title,
     publish_status,
-    watchdog_run_title,
+    resolve_watchdog_workflow_id,
+    watchdog_run_handled,
+    watchdog_run_identity,
+    watchdog_run_visible,
 )
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -120,24 +122,6 @@ def _base_result(inputs: dict, action: str, reason: str, sleep_seconds: int = 0,
     return result
 
 
-def _run_correlation(policy: dict, run: object) -> dict | None:
-    if not isinstance(run, dict):
-        return None
-    cfg = _watchdog_config(policy)
-    if str(run.get("name") or "") != str(cfg["workflow_name"]):
-        return None
-    if str(run.get("event") or "") != "workflow_dispatch":
-        return None
-    if str(run.get("head_branch") or "") != str(policy.get("default_branch") or "main"):
-        return None
-    parsed = parse_watchdog_run_title(run.get("display_title"))
-    if parsed is None:
-        return None
-    if parsed["chunk"] < 1 or parsed["chunk"] > int(cfg["max_chunks"]):
-        return None
-    return parsed
-
-
 def _active_duplicate(
     client: GitHubClient,
     policy: dict,
@@ -147,29 +131,20 @@ def _active_duplicate(
     sleep_fn,
 ) -> str:
     """Return duplicate | none | error. API errors are never treated as 'no duplicate'."""
-    title = watchdog_run_title(
-        inputs["pr_number"], inputs["head_sha"], inputs["watchdog_key"], inputs["chunk"]
-    )
     attempts = _int_attempts(policy, "verify_attempts", 3)
     delay = _delay_seconds(policy, "verify_delay_seconds", 2)
     last_error = False
     for attempt in range(attempts):
-        try:
-            runs = list_watchdog_runs(client, policy, raise_errors=True)
-        except Exception:  # noqa: BLE001
+        entries, error = list_validated_watchdog_runs(client, policy)
+        if error is not None:
             last_error = True
             if attempt < attempts - 1:
                 sleep_fn(delay)
             continue
         last_error = False
-        for run in runs:
-            if not isinstance(run, dict):
-                continue
-            if str(run.get("display_title") or "") != title:
-                continue
-            parsed = _run_correlation(policy, run)
-            if parsed is None:
-                continue
+        for entry in entries:
+            run = entry["run"]
+            parsed = entry["identity"]
             if (
                 parsed["pr_number"] != inputs["pr_number"]
                 or parsed["head_sha"] != inputs["head_sha"]
@@ -177,17 +152,10 @@ def _active_duplicate(
                 or parsed["chunk"] != inputs["chunk"]
             ):
                 continue
-            status = str(run.get("status") or "")
-            conclusion = str(run.get("conclusion") or "")
-            handled = status in ACTIVE_WATCHDOG_STATUSES or (status == "completed" and conclusion == "success")
-            if not handled:
+            if not watchdog_run_handled(run):
                 continue
             if current_run_id is not None:
-                try:
-                    run_id = int(run.get("id") or 0)
-                except (TypeError, ValueError):
-                    continue
-                if run_id >= int(current_run_id):
+                if int(run["id"]) >= int(current_run_id):
                     continue
             return "duplicate"
         return "none"
@@ -316,6 +284,20 @@ def _evaluate_with_retries(client: GitHubClient, policy: dict, pr: dict, now_fn,
     }
 
 
+def _sleep_until_expiry_margin(expires, margin_seconds, attempts, now_fn, sleep_fn):
+    slept = 0
+    for _ in range(max(1, attempts)):
+        needed = (expires - now_fn()).total_seconds() + float(margin_seconds)
+        if needed <= 0:
+            return slept
+        step = int(math.ceil(needed))
+        if step > 0:
+            sleep_fn(step)
+            slept += step
+    needed = (expires - now_fn()).total_seconds() + float(margin_seconds)
+    return slept if needed <= 0 else None
+
+
 def run_watch(
     client: GitHubClient,
     policy: dict,
@@ -343,29 +325,54 @@ def run_watch(
     if evaluation["state"] != "success" or not isinstance(evaluation.get("meta"), dict):
         return _base_result(inputs, "publish_failure", "verification_failed")
 
+    cfg = _watchdog_config(policy)
     expires = parse_iso(inputs["expires_at"])
+    max_sleep_seconds = int(cfg["max_chunk_minutes"]) * 60
+    expiry_margin = max(0, int(cfg.get("expiry_verify_margin_seconds", 30)))
+    verify_attempts = _int_attempts(policy, "verify_attempts", 3)
     remaining = (expires - now_fn()).total_seconds()
-    max_sleep_seconds = int(_watchdog_config(policy)["max_chunk_minutes"]) * 60
-    sleep_seconds = int(min(max(0.0, remaining), float(max_sleep_seconds)))
-    if sleep_seconds > 0:
-        sleep_fn(sleep_seconds)
+    covers_expiry = remaining <= float(max_sleep_seconds)
+    slept_total = 0
+    if covers_expiry:
+        slept = _sleep_until_expiry_margin(
+            expires, expiry_margin, verify_attempts, now_fn, sleep_fn
+        )
+        if slept is None:
+            return _base_result(inputs, "publish_failure", "verification_failed")
+        slept_total = slept
+    else:
+        if max_sleep_seconds > 0:
+            sleep_fn(max_sleep_seconds)
+            slept_total = max_sleep_seconds
+        tail_remaining = (expires - now_fn()).total_seconds()
+        if tail_remaining <= float(expiry_margin):
+            covers_expiry = True
+            if tail_remaining > 0:
+                extra = _sleep_until_expiry_margin(
+                    expires, expiry_margin, verify_attempts, now_fn, sleep_fn
+                )
+                if extra is None:
+                    return _base_result(inputs, "publish_failure", "verification_failed", slept_total)
+                slept_total += extra
 
     pr, _exception, status = _reload_basic(client, policy, inputs, sleep_fn)
     if status in SAFE_STOP_REASONS:
-        return _base_result(inputs, "stop", status, sleep_seconds)
+        return _base_result(inputs, "stop", status, slept_total)
     if status == "verification_failed" or pr is None:
-        return _base_result(inputs, "publish_failure", "verification_failed", sleep_seconds)
+        return _base_result(inputs, "publish_failure", "verification_failed", slept_total)
 
     evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
     if evaluation["state"] == "failure":
-        return _base_result(inputs, "publish_failure", evaluation["description"] or "policy_failure", sleep_seconds)
+        return _base_result(inputs, "publish_failure", evaluation["description"] or "policy_failure", slept_total)
     if evaluation["state"] != "success" or not isinstance(evaluation.get("meta"), dict):
-        return _base_result(inputs, "publish_failure", "verification_failed", sleep_seconds)
+        return _base_result(inputs, "publish_failure", "verification_failed", slept_total)
+    if covers_expiry:
+        return _base_result(inputs, "publish_failure", "expiry_unverified", slept_total)
 
-    max_chunks = int(_watchdog_config(policy)["max_chunks"])
+    max_chunks = int(cfg["max_chunks"])
     if int(inputs["chunk"]) < max_chunks:
-        return _base_result(inputs, "chain", "still_valid", sleep_seconds, next_chunk=int(inputs["chunk"]) + 1)
-    return _base_result(inputs, "publish_failure", "chain_limit", sleep_seconds)
+        return _base_result(inputs, "chain", "still_valid", slept_total, next_chunk=int(inputs["chunk"]) + 1)
+    return _base_result(inputs, "publish_failure", "chain_limit", slept_total)
 
 
 def _publish_failure_description(reason: str | None) -> str:
@@ -523,7 +530,23 @@ def run_supervise(
         run_id = int(workflow_event.get("id") or 0)
     except (TypeError, ValueError):
         run_id = 0
-    if run_id <= 0:
+    if run_id <= 0 or not watchdog_run_visible(workflow_event):
+        return {"action": "skipped", "reason": "invalid_event"}
+    event_repo = str(
+        (workflow_event.get("repository") or {}).get("full_name")
+        or (event.get("repository") or {}).get("full_name")
+        or ""
+    )
+    if event_repo and event_repo != client.repo:
+        return {"action": "skipped", "reason": "invalid_event"}
+    workflow_id, workflow_error = resolve_watchdog_workflow_id(client, policy)
+    if workflow_error is not None:
+        return {"action": "error", "reason": workflow_error}
+    event_identity = watchdog_run_identity(
+        policy, workflow_event, workflow_id=workflow_id, repo=None
+    )
+    event_head_sha = str(workflow_event.get("head_sha") or "")
+    if event_identity is None or not event_head_sha:
         return {"action": "skipped", "reason": "invalid_event"}
     attempts = _int_attempts(policy, "verify_attempts", 3)
     delay = _delay_seconds(policy, "verify_delay_seconds", 2)
@@ -538,25 +561,24 @@ def run_supervise(
             sleep_fn(delay)
     if not isinstance(run, dict):
         return {"action": "error", "reason": "run_unreadable"}
-    cfg = _watchdog_config(policy)
-    workflow_path = f".github/workflows/{cfg['workflow_file']}"
-    if str(run.get("name") or "") != str(cfg["workflow_name"]):
+    if not watchdog_run_visible(run):
         return {"action": "skipped", "reason": "unverified_run"}
-    if str(run.get("path") or "") != workflow_path:
+    correlation = watchdog_run_identity(policy, run, workflow_id=workflow_id, repo=client.repo)
+    if correlation is None or correlation != event_identity:
         return {"action": "skipped", "reason": "unverified_run"}
-    if str(run.get("event") or "") != "workflow_dispatch":
-        return {"action": "skipped", "reason": "unverified_run"}
-    if str((run.get("repository") or {}).get("full_name") or "") != client.repo:
+    if (
+        int(run.get("workflow_id") or 0) != int(workflow_event.get("workflow_id") or 0)
+        or str(run.get("path") or "") != str(workflow_event.get("path") or "")
+        or str(run.get("event") or "") != str(workflow_event.get("event") or "")
+        or str(run.get("head_branch") or "") != str(workflow_event.get("head_branch") or "")
+        or str(run.get("head_sha") or "") != event_head_sha
+        or str(run.get("display_title") or "") != str(workflow_event.get("display_title") or "")
+        or str(run.get("status") or "") != str(workflow_event.get("status") or "")
+        or (run.get("conclusion") or None) != (workflow_event.get("conclusion") or None)
+    ):
         return {"action": "skipped", "reason": "unverified_run"}
     if str(run.get("status") or "") != "completed":
         return {"action": "skipped", "reason": "run_not_completed"}
-    if str(run.get("head_branch") or "") != str(policy.get("default_branch") or "main"):
-        return {"action": "skipped", "reason": "unverified_run"}
-    correlation = parse_watchdog_run_title(run.get("display_title"))
-    if correlation is None:
-        return {"action": "skipped", "reason": "invalid_correlation"}
-    if correlation["chunk"] < 1 or correlation["chunk"] > int(cfg["max_chunks"]):
-        return {"action": "skipped", "reason": "invalid_correlation"}
     conclusion = str(run.get("conclusion") or "")
     if conclusion not in ABNORMAL_SUPERVISOR_CONCLUSIONS:
         return {"action": "skipped", "reason": f"conclusion_{conclusion or 'none'}"}
@@ -627,6 +649,7 @@ def run_supervise(
         correlation["pr_number"],
         correlation["head_sha"],
         correlation["watchdog_key"],
+        workflow_id=workflow_id,
     )
     if active_run is not None and int(active_run.get("id") or 0) != run_id:
         return {"action": "skipped", "reason": "active_watcher_exists"}
@@ -767,6 +790,9 @@ def main(
         )
         return_code = 0
     elif args.mode == "dispatch":
+        if current_run_id is None or current_run_id <= 0:
+            print(json.dumps({"action": "invalid_input", "errors": ["WATCHDOG_RUN_ID must be a positive integer"]}))
+            return 2
         descriptor = {
             "pr_number": inputs["pr_number"],
             "head_sha": inputs["head_sha"],
@@ -775,7 +801,13 @@ def main(
             "chunk": inputs["chunk"],
         }
         result = dispatch_and_confirm_watchdog(
-            client, policy, descriptor, sleep_fn=sleep_fn, allow_existing=False
+            client,
+            policy,
+            descriptor,
+            sleep_fn=sleep_fn,
+            allow_existing=False,
+            current_run_id=current_run_id,
+            require_current_identity=True,
         )
         result = {**result, "action": "dispatched" if result.get("confirmed") else "dispatch_failed"}
         return_code = 0 if result.get("confirmed") else 1
