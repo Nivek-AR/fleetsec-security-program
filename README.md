@@ -594,7 +594,13 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   error en un PR no impide el vigilante de otro. La exclusión entre corridas de la misma clave y
   tramo depende exclusivamente de los grupos de concurrencia de GitHub: publicador global con
   `queue: max` y vigilante `break-glass-watchdog-<key>-<chunk>`, sin bloqueo propio. Respuesta de
-  API dañada/incompleta falla cerrado; corrida completa ajena (otra rama/workflow/título) se ignora.
+  API dañada/incompleta falla cerrado (incluye `head_branch` ausente, `completed` con `conclusion`
+  nula, no completada con `conclusion` no nula, o `status`/`conclusion` fuera de los valores reales de
+  la API); corrida completa ajena (otra rama/workflow/título) se ignora. El inventario de corridas se
+  pagina completo con dedupe por `id` y ventana de relevancia de 53.5 h (`max_lifetime_hours` 24 h +
+  cadena máxima 27.5 h + margen documentado `inventory_margin_hours` 2 h); las corridas activas se
+  conservan siempre y un error de página, respuesta malformada o tope de páginas (`inventory_max_pages`
+  50) falla cerrado con error explícito, nunca como inventario parcial.
 - `break-glass-watchdog.yml`: `workflow_dispatch` disparado por el publicador `security-policy` y
   encadenado por el propio watchdog; espera el vencimiento en chunks de hasta 330 min (máximo 5),
   revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk con reintentos acotados,

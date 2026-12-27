@@ -109,7 +109,15 @@ corridas de la misma clave y tramo depende exclusivamente de los grupos de concu
 `break-glass-watchdog-<key>-<chunk>` con `cancel-in-progress: false`), sin bloqueo propio. Una
 respuesta de la API dañada o incompleta falla cerrado y no confirma ni se toma como ausencia de
 duplicado; una corrida completa que no es nuestro vigilante (otra rama, otro workflow, título que no
-corresponde) se ignora. Si la confirmación falta, la corrida no está visible o el
+corresponde) se ignora. También es dañado y falla cerrado: `workflow_dispatch` sin `head_branch`,
+`completed` con `conclusion` nula o fuera de los valores reales de la API, no completada con
+`conclusion` no nula, `status`/`conclusion` fuera de los valores reales, o `created_at` inválido. El
+inventario de corridas se lee paginado completo (dedupe por `id` entre páginas; tope
+`inventory_max_pages=50`) con ventana de `max_lifetime_hours + max_chunks × max_chunk_minutes/60 +
+inventory_margin_hours` = 53.5 h: las activas se conservan siempre y las completadas fuera de
+ventana se ignoran; un error de página, respuesta malformada o límite de páginas alcanzado falla
+cerrado con error explícito y nunca se interpreta como ausencia de vigilante. Si la confirmación
+falta, la corrida no está visible o el
 despacho falla, se publica `failure` (`blocked: break-glass watchdog not confirmed`) sobre el SHA
 exacto. El plan se evalúa por PR y un error en un PR no impide armar el vigilante de otro. El
 watchdog espera en chunks de hasta 330 minutos (máximo 5), con relectura completa y reintentos

@@ -100,10 +100,20 @@ permisos de escritura.
      la API a partir del `path` (`GET /repos/{repo}/actions/workflows/<file>`), verificando `id`
      positivo y `path` coincidente; si no se puede resolver se falla cerrado, y así una recreación
      del workflow no exige editar `policy.json` ni queda bloqueada por un ID fijo. Una respuesta de
-     la API dañada o incompleta (faltan `id`, `status`, `workflow_id`, `path`, etc.) falla cerrado y
-     no confirma ni se toma como ausencia de duplicado; una corrida completa que no es nuestro
-     vigilante (otra rama, otro workflow, título que no corresponde) se ignora. Identidad y estado se
-     evalúan por separado: la confirmación exige identidad + corrida visible; el sondeo posterior al
+     la API dañada o incompleta falla cerrado y no confirma ni se toma como ausencia de duplicado;
+     una corrida completa que no es nuestro vigilante (otra rama, otro workflow, título que no
+     corresponde) se ignora. Es registro dañado (y falla cerrado) faltar `id`, `status`,
+     `workflow_id`, `path`, `event`, `display_title`, `created_at` válido, `repository` o
+     `head_branch`; un `completed` con `conclusion` nula o fuera de los valores reales de la API; una
+     corrida no completada con `conclusion` no nula; o `status`/`conclusion` fuera de los valores
+     reales de la API. El inventario de corridas se lee paginado completo (`per_page=100`, dedupe por
+     `id` entre páginas, límite `inventory_max_pages=50`), con ventana de relevancia
+     `max_lifetime_hours (24) + max_chunks(5) × max_chunk_minutes(330)/60 (27.5) +
+     inventory_margin_hours(2) = 53.5 h`; las corridas activas se conservan siempre aunque su fecha
+     quede fuera de la ventana, y las completadas fuera de la ventana se ignoran. Si falla una
+     página, la respuesta es malformada o se alcanza el límite de páginas, falla cerrado con error
+     explícito: una lectura parcial nunca se trata como inventario completo ni como ausencia de
+     vigilante. Identidad y estado se evalúan por separado: la confirmación exige identidad + corrida visible; el sondeo posterior al
      POST captura los IDs existentes para la correlación antes de despachar y confirma solo una
      corrida nueva, con identidad exacta y estado activo o `completed`/`success`; si no aparece
      dentro del límite falla para que `finalize` publique `failure` (igual en el despacho inicial del
