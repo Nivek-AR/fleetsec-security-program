@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Unit tests for the recursive Python static analysis gate."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SECURITY_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SECURITY_DIR))
+
+import run_python_static  # noqa: E402
+
+
+class StaticAnalysisTests(unittest.TestCase):
+    def _prepare_repo(self, tmp: str) -> Path:
+        repo = Path(tmp)
+        security_dir = repo / ".github/security"
+        security_dir.mkdir(parents=True)
+        (security_dir / "policy.json").write_text((SECURITY_DIR / "policy.json").read_text(encoding="utf-8"), encoding="utf-8")
+        return security_dir
+
+    def test_undefined_name_in_security_code_is_blocking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            security_dir = self._prepare_repo(tmp)
+            bad = security_dir / "bad_module.py"
+            bad.write_text("VALUE = undefined_security_name\n", encoding="utf-8")
+            report = run_python_static.evaluate(repo, security_dir)
+            self.assertTrue(report["blocking"])
+            self.assertTrue(any("F821" in finding["rule"] for finding in report["findings"]))
+            self.assertTrue(any("import failed" in finding["message"] for finding in report["findings"]))
+
+    def test_syntax_error_in_scripts_is_blocking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            security_dir = self._prepare_repo(tmp)
+            bad = repo / "scripts/broken.py"
+            bad.parent.mkdir(parents=True)
+            bad.write_text("def broken(:\n    pass\n", encoding="utf-8")
+            report = run_python_static.evaluate(repo, security_dir)
+            self.assertTrue(report["blocking"])
+            self.assertTrue(any("syntax" in finding["rule"] for finding in report["findings"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

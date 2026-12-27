@@ -8,7 +8,6 @@ import hashlib
 import io
 import os
 import platform
-import shutil
 import tarfile
 import urllib.request
 from pathlib import Path
