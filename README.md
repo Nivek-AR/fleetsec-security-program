@@ -581,9 +581,14 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   6.0.3 sobre `.github/security`, `scripts/` y `poc/` (nombres no definidos, imports, sintaxis e
   importación real de los módulos de seguridad) y es bloqueante.
 - `security-policy.yml`: `workflow_run` de Security Scan, `pull_request_review`
-  (submitted/edited/dismissed), `schedule` cada 15 minutos (vencimiento de break-glass) y
+  (submitted/edited/dismissed), `schedule` cada 15 minutos como respaldo best-effort y
   `workflow_dispatch`. Publica el estado de commit `security-policy` desde `main` con
-  `statuses: write`.
+  `statuses: write` y despacha el watchdog de break-glass desde un job separado con solo
+  `actions: write`.
+- `break-glass-watchdog.yml`: `workflow_dispatch` disparado por el publicador `security-policy` y
+  encadenado por el propio watchdog; espera el vencimiento en chunks de hasta 330 min (máximo 5),
+  revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk, publica `failure` al vencer
+  o invalidarse (job con `statuses: write`) y encadena el siguiente chunk con solo `actions: write`.
 - `security-medium-issues.yml` y `security-critical-issues.yml`: `workflow_run` de Security Scan y
   reconciliación programada cada 15 min, código solo de `main`, `issues: write` acotado,
   concurrencia serializada; publican/reabren los Issues `security/medium` (id estable) y el Issue
@@ -643,8 +648,11 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   único PR abierto (cero o varias coincidencias fallan cerrado) y un run viejo no publica sobre un
   HEAD nuevo. Los publicadores MEDIUM/CRITICAL reabren y comentan Issues cerrados con hallazgo
   recurrente activo, actualizan evidencia y serializan búsqueda/creación/actualización/reapertura.
-  Reevaluación programada cada 15 minutos; ventana de detección del vencimiento hasta 15 minutos más
-  retraso del scheduler.
+  Vencimiento vigilado por `break-glass-watchdog.yml` (dispatch desde `security-policy` en job
+  separado con solo `actions: write`, chunks de hasta 330 min, máximo 5, revalidación completa en
+  cada chunk y publicación de `failure` al vencer o invalidarse); el `schedule` cada 15 minutos es
+  solo respaldo best-effort porque GitHub puede retrasar u omitir corridas programadas. Riesgo
+  residual: si el watcher nunca corre o el runner muere, el respaldo también puede retrasarse.
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
   demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
   Kevin con esas cuentas; no se usan sus credenciales.

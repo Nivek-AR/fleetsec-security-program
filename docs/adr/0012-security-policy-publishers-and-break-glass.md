@@ -88,12 +88,24 @@ permisos de escritura.
    review `COMMENTED` no cambia el estado de la última revisión. Los forks no pueden usar
    break-glass y un PR de fork que falla un escáner no es integrable.
 6. **Reevaluación de vencimiento y reconciliación:** la cola de merge no está disponible en repos de
-   cuenta personal. `security-policy.yml` corre cada 15 minutos desde `main`, reevalúa los PR
-   abiertos sobre su HEAD actual y actualiza el mismo estado `security-policy` sobre ese SHA cuando
-   vence la excepción o cambia una aprobación/Issue. MEDIUM y CRITICAL también corren cada 15 minutos
-   para recuperar corridas completadas no procesadas del HEAD vigente, sin duplicar Issues ni
-   republicar resultados obsoletos. La ventana de detección del vencimiento es de hasta 15 minutos
-   más el retraso del planificador de GitHub; se documenta como limitación.
+   cuenta personal. El vencimiento de break-glass ya no depende solo de `schedule`: al publicarse un
+   break-glass válido, `security-policy.yml` emite los descriptores de dispatch y un job separado
+   `dispatch-watchdog` con **solo** `actions: write` lanza por `workflow_dispatch` el workflow
+   dedicado `break-glass-watchdog.yml` (`Break-glass Watchdog`). El watchdog usa únicamente código y
+   política de `main`; todos los inputs del dispatch (PR, SHA, vencimiento, clave y chunk) son no
+   confiables y se revalidan contra GitHub. La clave idempotente combina PR, SHA de HEAD, vencimiento
+   y huella de la excepción (SHA-256 del JSON canónico), de modo que no se duplican watchers activos.
+   Cada chunk espera como máximo 330 minutos y, al despertar, vuelve a leer desde GitHub el PR, HEAD,
+   archivo de excepción, Issue CRITICAL, hallazgos, reviews y decisión publicada: si sigue vigente y
+   no venció, encadena otro `workflow_dispatch` con la misma clave y el siguiente chunk (cadena
+   acotada por `max_chunks` de la política, 5 para 24 h / 330 min); si venció o es inválido, un job de
+   publicación con `statuses: write` publica el estado `failure`; si el PR se cerró, HEAD cambió, la
+   excepción cambió o la clave no coincide, detiene la cadena sin publicar. El job de encadenamiento
+   tiene solo `actions: write`. El cron `*/15 * * * *` de `security-policy.yml` permanece solo como
+   respaldo best-effort (GitHub puede retrasar u omitir corridas programadas) y no se usa como
+   mecanismo principal; queda como riesgo residual que GitHub nunca ejecute el watcher o que un runner
+   muera. MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas completadas no
+   procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados obsoletos.
 7. **Honestidad de cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma
    persona. El mecanismo técnico se demuestra completo, pero no constituye segregación real de
    funciones; en producción aprobarían dos roles distintos.

@@ -7,7 +7,8 @@ Documentación operativa del pipeline del entregable 01. Reglas de diseño en AD
 | Workflow | Trigger | Permisos | Qué hace |
 |---|---|---|---|
 | `.github/workflows/security-scan.yml` | `pull_request` a main, `push` a main, `schedule` semanal (lunes 03:00 UTC), `workflow_dispatch` | `contents: read` | Jobs visibles por separado: `build-and-test`, `python-static`, `semgrep`, `trivy-fs`, `sbom`, `image-pin-check`, `trivy-image`, `checkov`, `gitleaks`, `expected-detection`, `dast-zap` y el evaluador interno no requerido `policy-evaluator`. |
-| `.github/workflows/security-policy.yml` | `workflow_run` de Security Scan, `pull_request_review` (submitted/edited/dismissed), `schedule` cada 15 min, `workflow_dispatch` | `statuses: write`, `actions: read`, `checks: read`, `pull-requests: read`, `issues: read`, `contents: read` | Publica el estado de commit `security-policy` desde `main` después de revalidar jobs, reportes, excepciones, aprobaciones, Issue CRITICAL y vencimiento. |
+| `.github/workflows/security-policy.yml` | `workflow_run` de Security Scan, `pull_request_review` (submitted/edited/dismissed), `schedule` cada 15 min (respaldo best-effort), `workflow_dispatch` | `statuses: write`, `actions: read`, `checks: read`, `pull-requests: read`, `issues: read`, `contents: read`; job `dispatch-watchdog` solo `actions: write` | Publica el estado de commit `security-policy` desde `main` después de revalidar jobs, reportes, excepciones, aprobaciones, Issue CRITICAL y vencimiento; despacha el watchdog de break-glass en un job separado con solo `actions: write`. |
+| `.github/workflows/break-glass-watchdog.yml` | `workflow_dispatch` lanzado por el publicador `security-policy` y encadenado por el propio watchdog | `contents: read`, `actions: read`, `pull-requests: read`, `issues: read` en `watch`; `statuses: write` en `publish-status`; solo `actions: write` en `chain` | Espera el vencimiento de un break-glass válido en chunks de hasta 330 min (máximo 5); revalida desde GitHub PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk; publica `failure` al vencer o invalidarse y encadena por `workflow_dispatch` con la misma clave idempotente. |
 | `.github/workflows/security-medium-issues.yml` | `workflow_run` de Security Scan, `schedule` cada 15 min | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza Issues `security/medium` con id estable por hallazgo ZAP MEDIUM y reconcilia corridas completadas del HEAD vigente. |
 | `.github/workflows/security-critical-issues.yml` | `workflow_run` de Security Scan, `schedule` cada 15 min | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza el Issue CRITICAL automático con los hallazgos bloqueantes exactos y reconcilia corridas completadas del HEAD vigente. |
 
@@ -92,9 +93,18 @@ ADR-0012). El publicador exige:
   través de `security-policy`; el ruleset normal exige 1 aprobación de CODEOWNERS.
 - Los forks no pueden usar break-glass; un PR de fork que falla un escáner no es integrable.
 
-Reevaluación programada: `*/15 * * * *` desde `main`. Plazo máximo de excepción: **24 horas**. Ventana
-de detección del vencimiento: **hasta 15 minutos** más el retraso normal del planificador de GitHub;
-es una limitación conocida en repos personales sin merge queue.
+Reevaluación de vencimiento: al publicarse un break-glass válido, `security-policy` despacha en un
+job separado con solo `actions: write` el workflow `break-glass-watchdog.yml` (`workflow_dispatch`),
+que corre código y política solo de `main` y revalida todos los inputs no confiables contra GitHub.
+La clave idempotente combina PR, SHA de HEAD, vencimiento y huella canónica de la excepción para no
+duplicar watchers activos. Cada chunk espera como máximo 330 minutos y, tras despertar, relee desde
+GitHub PR, HEAD, excepción, Issue CRITICAL, hallazgos, reviews y decisión publicada; si sigue válido
+encadena el siguiente chunk (máximo 5 para 24 h / 330 min) y si venció o quedó inválido publica
+`failure` sobre el SHA. PR cerrado, HEAD movido, excepción cambiada o clave distinta detienen la
+cadena sin publicar. Plazo máximo de excepción: **24 horas**. El `schedule` cada 15 minutos queda solo
+como respaldo best-effort porque GitHub puede retrasar u omitir corridas programadas; no se usa como
+mecanismo principal. Riesgo residual: si GitHub nunca ejecuta el watcher o el runner muere, el
+respaldo programado también puede retrasarse o no correr.
 
 Cuentas: `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona; demuestran
 el mecanismo técnico y no constituyen segregación real de funciones. Un PR de fork nunca usa
@@ -172,6 +182,11 @@ cerrados sin merge. Los PR temporales #4 y #5 quedaron `CLOSED` sin merge.
 | Negativo detección esperada perdida (regla rota) | `e29c840` (PR #5 cerrado) | Semgrep 1.190.0 | `expected-detection` falla | failure: `expected Semgrep rule did not detect src/FleetSec.Api.Vulnerable/FleetPay.cs: fleetsec-csharp-hardcoded-credential` | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221/job/160936292087) |
 | Negativo escáner saltado / informe ausente | `e29c840` (PR #5 cerrado) | workflow + evaluator | gitleaks skipped no produce reporte y el evaluador lo marca missing (bloqueo real de status pendiente post-merge) | job gitleaks skipped; `policy-evaluator` reporta `pipeline:missing-report:gitleaks` e `invalid-report:expected-detection`; prueba sin informes marca 10 missing | [run](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221) / [job missing](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936291900) |
 
+Nota de fiabilidad del vencimiento: esta tabla no cubre todavía el vencimiento real de break-glass. El
+`schedule` de GitHub puede retrasar u omitir corridas programadas, por lo que la corrección con
+`break-glass-watchdog.yml` queda pendiente de un PR sin mergear y el cron se mantiene solo como
+respaldo best-effort.
+
 ### Duración medida
 
 Medición punta a punta desde `createdAt` del run de PR #3 hasta el último job completado del workflow
@@ -195,5 +210,5 @@ No se declaran PASS porque requieren workflows en `main`, ruleset activo o las c
 4. Verificación real de que un PR que modifica evaluador/parser/política queda bloqueado sin aprobación CODEOWNERS.
 5. Issue MEDIUM real (creación/actualización idempotente en corridas consecutivas) e Issue CRITICAL automático.
 6. Break-glass real con aprobaciones de Kevin usando `jeralingfree-alt` y `jeralingpro-alt`: sin excepción bloquea; 1 aprobación bloquea; 2 válidas pasan; aprobación anterior a push nuevo no cuenta; hallazgo no listado bloquea; excepción vencida bloquea por el ruleset real; build en rojo nunca se salta; fork no puede usar break-glass.
-7. Reevaluación programada del vencimiento actualizando el mismo estado sobre el SHA (ventana <=15 min + retraso del scheduler).
+7. Vencimiento de break-glass con el Break-glass Watchdog integrado en `main` (PR de corrección pendiente de merge): dispatch en job separado con solo `actions: write`, chunks de hasta 330 min, cadena acotada, publicación de `failure` y corte por PR cerrado/HEAD movido/excepción cambiada. El `schedule` cada 15 minutos queda solo como respaldo best-effort porque GitHub puede retrasar u omitir corridas programadas; no se declara como mecanismo confiable.
 8. Medición con publicación de estado incluida (pre-merge se mide hasta el fin del workflow; la publicación `security-policy` no está en `main` todavía).
