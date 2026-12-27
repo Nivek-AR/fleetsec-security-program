@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import zipfile
+from datetime import timedelta
 from urllib.parse import parse_qs, unquote, urlparse
 
 import common
@@ -47,9 +48,63 @@ class FakeGitHubAPI:
         self.next_job_id = 500
         self.calls: list[tuple[str, str]] = []
         self.api_errors: list[str] = []
+        self.watchdog_runs: list[dict] = []
+        self.workflow_dispatches: list[dict] = []
+        self.next_run_id = 9000
+        self.dispatch_creates_run = True
+        self.dispatch_fail_keys: set[str] = set()
+        self.fail_then_pass: list[list] = []
+        self.file_read_failures: dict[tuple[str, str], int] = {}
 
     def add_label(self, name: str) -> None:
         self.labels.add(name)
+
+    def fail_times(self, method: str, path_contains: str, times: int = 1) -> None:
+        self.fail_then_pass.append([method, path_contains, int(times)])
+
+    def fail_file_reads(self, path: str, ref: str, times: int = 1) -> None:
+        self.file_read_failures[(path, ref)] = int(times)
+
+    def add_watchdog_run(
+        self,
+        pr_number: int,
+        head_sha: str,
+        watchdog_key: str,
+        chunk: int,
+        *,
+        status: str = "completed",
+        conclusion: str | None = "success",
+        run_id: int | None = None,
+        display_title: str | None = None,
+        name: str = "Break-glass Watchdog",
+        event: str = "workflow_dispatch",
+        head_branch: str = "main",
+        path: str = ".github/workflows/break-glass-watchdog.yml",
+        created_at: str | None = None,
+        updated_at: str | None = None,
+    ) -> dict:
+        if run_id is None:
+            run_id = self.next_run_id
+            self.next_run_id += 1
+        title = display_title if display_title is not None else (
+            f"Break-glass watchdog pr={pr_number} sha={head_sha} key={watchdog_key} chunk={chunk}"
+        )
+        run = {
+            "id": run_id,
+            "name": name,
+            "path": path,
+            "event": event,
+            "status": status,
+            "conclusion": conclusion,
+            "display_title": title,
+            "head_branch": head_branch,
+            "created_at": created_at or common.iso_now(),
+            "updated_at": updated_at or common.iso_now(),
+            "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}",
+            "repository": {"full_name": self.repo},
+        }
+        self.watchdog_runs.append(run)
+        return run
 
     def add_pr(
         self,
@@ -247,9 +302,17 @@ class FakeGitHubAPI:
         self.fail_routes.append((method, path_contains))
 
     def _maybe_fail(self, method: str, path: str) -> None:
+        parsed_path = urlparse(path).path
         for fail_method, fail_path in self.fail_routes:
-            if (not fail_method or fail_method == method) and (fail_path in path or fail_path in urlparse(path).path):
+            if (not fail_method or fail_method == method) and (fail_path in path or fail_path in parsed_path):
                 raise common.PipelineError(f"simulated API failure: {method} {fail_path}")
+        for entry in self.fail_then_pass:
+            fail_method, fail_path, remaining = entry
+            if remaining <= 0:
+                continue
+            if (not fail_method or fail_method == method) and (fail_path in path or fail_path in parsed_path):
+                entry[2] -= 1
+                raise common.PipelineError(f"simulated transient API failure: {method} {fail_path}")
 
     def _issue_list(self, label: str | None) -> list[dict]:
         items = []
@@ -271,9 +334,12 @@ class FakeGitHubAPI:
         if method == "GET":
             if p == f"/repos/{self.repo}/actions/runs/{p.rsplit('/', 1)[-1]}":
                 run_id = int(p.rsplit("/", 1)[-1])
-                if run_id not in self.runs:
-                    raise common.PipelineError("run missing")
-                return copy.deepcopy(self.runs[run_id])
+                if run_id in self.runs:
+                    return copy.deepcopy(self.runs[run_id])
+                for run in self.watchdog_runs:
+                    if int(run.get("id") or 0) == run_id:
+                        return copy.deepcopy(run)
+                raise common.PipelineError("run missing")
             if p.endswith("/jobs"):
                 run_id = int(p.split("/actions/runs/", 1)[1].split("/", 1)[0])
                 page = int((q.get("page") or ["1"])[0])
@@ -290,6 +356,14 @@ class FakeGitHubAPI:
                     if event and run.get("event") != event:
                         continue
                     if branch and run.get("head_branch") != branch:
+                        continue
+                    runs.append(copy.deepcopy(run))
+                return {"workflow_runs": runs}
+            if p.startswith(f"/repos/{self.repo}/actions/workflows/") and p.endswith("/runs"):
+                event = (q.get("event") or [None])[0]
+                runs = []
+                for run in self.watchdog_runs:
+                    if event and run.get("event") != event:
                         continue
                     runs.append(copy.deepcopy(run))
                 return {"workflow_runs": runs}
@@ -336,6 +410,23 @@ class FakeGitHubAPI:
             if "/collaborators/" in p and p.endswith("/permission"):
                 return {"permission": "write", "role_name": "write"}
         if method == "POST":
+            if p.startswith(f"/repos/{self.repo}/actions/workflows/") and p.endswith("/dispatches"):
+                inputs = (payload or {}).get("inputs") or {}
+                key = str(inputs.get("watchdog_key") or "")
+                chunk = str(inputs.get("chunk") or "")
+                if key in self.dispatch_fail_keys:
+                    raise common.PipelineError("simulated dispatch API failure HTTP 500")
+                self.workflow_dispatches.append(copy.deepcopy(payload))
+                if self.dispatch_creates_run:
+                    self.add_watchdog_run(
+                        int(inputs.get("pr_number") or 0),
+                        str(inputs.get("head_sha") or ""),
+                        key,
+                        int(chunk or "1"),
+                        status="queued",
+                        conclusion=None,
+                    )
+                return None
             if p.startswith(f"/repos/{self.repo}/statuses/"):
                 sha = p.rsplit("/", 1)[-1]
                 status = {
@@ -410,4 +501,21 @@ class FakeGitHubAPI:
         return data
 
     def get_file_bytes(self, path: str, ref: str, max_bytes: int = 1024 * 1024) -> bytes | None:
+        remaining = self.file_read_failures.get((path, ref), 0)
+        if remaining > 0:
+            self.file_read_failures[(path, ref)] = remaining - 1
+            raise common.PipelineError("simulated file read failure")
         return self.files.get((path, ref))
+
+
+class FakeClock:
+    def __init__(self, start=None):
+        self.now = start or common.utcnow()
+        self.sleeps: list[float] = []
+
+    def now_fn(self):
+        return self.now
+
+    def sleep_fn(self, seconds):
+        self.sleeps.append(seconds)
+        self.now = self.now + timedelta(seconds=float(seconds))

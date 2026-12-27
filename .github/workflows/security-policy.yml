@@ -23,8 +23,66 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  evaluate:
+    name: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      issues: read
+    outputs:
+      policy_plan: ${{ steps.plan.outputs.policy_plan }}
+      has_watchdog: ${{ steps.plan.outputs.has_watchdog }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Evaluate policy from main and build dispatch plan
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: python .github/security/publish_policy.py --mode plan --security-dir .github/security --github-output "$GITHUB_OUTPUT"
+
+  dispatch-watchdog:
+    name: dispatch-watchdog
+    needs: evaluate
+    if: always() && needs.evaluate.outputs.policy_plan != '' && needs.evaluate.outputs.has_watchdog == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      policy_confirmations: ${{ steps.dispatch.outputs.policy_confirmations }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Dispatch and confirm break-glass watchdog runs
+        id: dispatch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          POLICY_PLAN: ${{ needs.evaluate.outputs.policy_plan }}
+        run: python .github/security/publish_policy.py --mode dispatch --security-dir .github/security --github-output "$GITHUB_OUTPUT"
+
   publish-status:
     name: publish-status
+    needs: [evaluate, dispatch-watchdog]
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:
@@ -43,8 +101,9 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - name: Evaluate policy from main and publish security-policy status
+      - name: Publish security-policy statuses after watchdog confirmation
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: python .github/security/publish_policy.py --security-dir .github/security
+          POLICY_PLAN: ${{ needs.evaluate.outputs.policy_plan }}
+          POLICY_CONFIRMATIONS: ${{ needs.dispatch-watchdog.outputs.policy_confirmations }}
+        run: python .github/security/publish_policy.py --mode publish --security-dir .github/security

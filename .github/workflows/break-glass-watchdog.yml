@@ -1,0 +1,171 @@
+name: Break-glass Watchdog
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number
+        required: true
+        type: string
+      head_sha:
+        description: Pull request head SHA
+        required: true
+        type: string
+      expires_at:
+        description: Break-glass expiry timestamp in UTC
+        required: true
+        type: string
+      watchdog_key:
+        description: Idempotent break-glass watchdog key
+        required: true
+        type: string
+      chunk:
+        description: Watchdog chunk number
+        required: true
+        type: string
+
+permissions: {}
+
+run-name: "Break-glass watchdog pr=${{ inputs.pr_number }} sha=${{ inputs.head_sha }} key=${{ inputs.watchdog_key }} chunk=${{ inputs.chunk }}"
+
+concurrency:
+  group: break-glass-watchdog-${{ inputs.watchdog_key }}-${{ inputs.chunk }}
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: watch
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+    outputs:
+      action: ${{ steps.watch.outputs.action }}
+      reason: ${{ steps.watch.outputs.reason }}
+      pr_number: ${{ steps.watch.outputs.pr_number }}
+      head_sha: ${{ steps.watch.outputs.head_sha }}
+      expires_at: ${{ steps.watch.outputs.expires_at }}
+      watchdog_key: ${{ steps.watch.outputs.watchdog_key }}
+      chunk: ${{ steps.watch.outputs.chunk }}
+      next_chunk: ${{ steps.watch.outputs.next_chunk }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Watch break-glass expiry
+        id: watch
+        env:
+          WATCHDOG_PR_NUMBER: ${{ inputs.pr_number }}
+          WATCHDOG_HEAD_SHA: ${{ inputs.head_sha }}
+          WATCHDOG_EXPIRES_AT: ${{ inputs.expires_at }}
+          WATCHDOG_KEY: ${{ inputs.watchdog_key }}
+          WATCHDOG_CHUNK: ${{ inputs.chunk }}
+          WATCHDOG_RUN_ID: ${{ github.run_id }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python .github/security/break_glass_watchdog.py --mode watch --security-dir .github/security
+
+  publish-status:
+    name: publish-status
+    needs: watch
+    if: needs.watch.outputs.action == 'publish_failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      statuses: write
+      actions: read
+      checks: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Publish break-glass failure status
+        env:
+          WATCHDOG_PR_NUMBER: ${{ needs.watch.outputs.pr_number }}
+          WATCHDOG_HEAD_SHA: ${{ needs.watch.outputs.head_sha }}
+          WATCHDOG_EXPIRES_AT: ${{ needs.watch.outputs.expires_at }}
+          WATCHDOG_KEY: ${{ needs.watch.outputs.watchdog_key }}
+          WATCHDOG_CHUNK: ${{ needs.watch.outputs.chunk }}
+          WATCHDOG_REASON: ${{ needs.watch.outputs.reason }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python .github/security/break_glass_watchdog.py --mode publish --security-dir .github/security
+
+  chain:
+    name: chain
+    needs: watch
+    if: needs.watch.outputs.action == 'chain'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Dispatch and confirm next watchdog chunk
+        env:
+          WATCHDOG_PR_NUMBER: ${{ needs.watch.outputs.pr_number }}
+          WATCHDOG_HEAD_SHA: ${{ needs.watch.outputs.head_sha }}
+          WATCHDOG_EXPIRES_AT: ${{ needs.watch.outputs.expires_at }}
+          WATCHDOG_KEY: ${{ needs.watch.outputs.watchdog_key }}
+          WATCHDOG_CHUNK: ${{ needs.watch.outputs.next_chunk }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python .github/security/break_glass_watchdog.py --mode dispatch --security-dir .github/security
+
+  finalize:
+    name: finalize
+    needs: [watch, publish-status, chain]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      statuses: write
+      actions: read
+      checks: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Close out watchdog if an error path left coverage unconfirmed
+        env:
+          WATCHDOG_PR_NUMBER: ${{ inputs.pr_number }}
+          WATCHDOG_HEAD_SHA: ${{ inputs.head_sha }}
+          WATCHDOG_EXPIRES_AT: ${{ inputs.expires_at }}
+          WATCHDOG_KEY: ${{ inputs.watchdog_key }}
+          WATCHDOG_CHUNK: ${{ inputs.chunk }}
+          WATCHDOG_WATCH_RESULT: ${{ needs.watch.result }}
+          WATCHDOG_PUBLISH_RESULT: ${{ needs.publish-status.result }}
+          WATCHDOG_CHAIN_RESULT: ${{ needs.chain.result }}
+          WATCHDOG_WATCH_ACTION: ${{ needs.watch.outputs.action }}
+          WATCHDOG_WATCH_REASON: ${{ needs.watch.outputs.reason }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python .github/security/break_glass_watchdog.py --mode finalize --security-dir .github/security

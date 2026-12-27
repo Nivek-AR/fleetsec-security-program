@@ -7,7 +7,9 @@ Documentación operativa del pipeline del entregable 01. Reglas de diseño en AD
 | Workflow | Trigger | Permisos | Qué hace |
 |---|---|---|---|
 | `.github/workflows/security-scan.yml` | `pull_request` a main, `push` a main, `schedule` semanal (lunes 03:00 UTC), `workflow_dispatch` | `contents: read` | Jobs visibles por separado: `build-and-test`, `python-static`, `semgrep`, `trivy-fs`, `sbom`, `image-pin-check`, `trivy-image`, `checkov`, `gitleaks`, `expected-detection`, `dast-zap` y el evaluador interno no requerido `policy-evaluator`. |
-| `.github/workflows/security-policy.yml` | `workflow_run` de Security Scan, `pull_request_review` (submitted/edited/dismissed), `schedule` cada 15 min, `workflow_dispatch` | `statuses: write`, `actions: read`, `checks: read`, `pull-requests: read`, `issues: read`, `contents: read` | Publica el estado de commit `security-policy` desde `main` después de revalidar jobs, reportes, excepciones, aprobaciones, Issue CRITICAL y vencimiento. |
+| `.github/workflows/security-policy.yml` | `workflow_run` de Security Scan, `pull_request_review` (submitted/edited/dismissed), `schedule` cada 15 min (respaldo best-effort), `workflow_dispatch` | `evaluate` solo lectura; `dispatch-watchdog` `contents: read` + `actions: write` (sin `statuses`); `publish-status` `statuses: write` + lecturas (sin `actions: write`) | Evalúa en un plan por PR desde `main`; despacha y **confirma** la corrida activa del vigilante (no basta HTTP 204) y recién entonces publica `security-policy`; el verde por break-glass sin confirmación se degrada a `failure`. Un error en un PR no impide armar el vigilante de otro. |
+| `.github/workflows/break-glass-watchdog.yml` | `workflow_dispatch` lanzado por el publicador `security-policy` y encadenado por el propio watchdog | `watch` solo lectura; `publish-status` `statuses: write`; `chain` `contents: read` + `actions: write`; `finalize` `statuses: write` (sin `actions: write`) | Espera el vencimiento en chunks de hasta 330 min (máximo 5); revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk con reintentos acotados; `chain_limit` publica `failure`; `chain` despacha y confirma la corrida siguiente; `finalize` (`if: always()`) cierra fallas, timeouts o cancelaciones del watch publicando `failure` sobre el HEAD abierto que coincide y nunca escribe sobre el SHA viejo. |
+| `.github/workflows/break-glass-watchdog-supervisor.yml` | `workflow_run` `completed` sobre `Break-glass Watchdog` | lecturas + `statuses: write` (sin `actions: write`) | Supervisor independiente desde `main`: verifica la corrida y la correlación PR/SHA/clave/chunk contra la API (no solo por nombre), publica `failure` sobre el SHA exacto ante `failure`/`cancelled`/`timed_out`/`startup_failure` si el PR sigue abierto en el mismo HEAD, no escribe si el PR se cerró o el HEAD cambió, no contradice a otro watcher activo y repetir el evento es idempotente. Prueba real con `workflow_run` pendiente post-merge. |
 | `.github/workflows/security-medium-issues.yml` | `workflow_run` de Security Scan, `schedule` cada 15 min | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza Issues `security/medium` con id estable por hallazgo ZAP MEDIUM y reconcilia corridas completadas del HEAD vigente. |
 | `.github/workflows/security-critical-issues.yml` | `workflow_run` de Security Scan, `schedule` cada 15 min | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza el Issue CRITICAL automático con los hallazgos bloqueantes exactos y reconcilia corridas completadas del HEAD vigente. |
 
@@ -92,9 +94,34 @@ ADR-0012). El publicador exige:
   través de `security-policy`; el ruleset normal exige 1 aprobación de CODEOWNERS.
 - Los forks no pueden usar break-glass; un PR de fork que falla un escáner no es integrable.
 
-Reevaluación programada: `*/15 * * * *` desde `main`. Plazo máximo de excepción: **24 horas**. Ventana
-de detección del vencimiento: **hasta 15 minutos** más el retraso normal del planificador de GitHub;
-es una limitación conocida en repos personales sin merge queue.
+Reevaluación de vencimiento: el verde por break-glass solo se publica después de que
+`security-policy` despache y **confirme** una corrida activa de `break-glass-watchdog.yml`
+correlacionada por PR, SHA, clave y chunk contra la API; la publicación re-verifica esa corrida
+activa justo antes de escribir el estado. Si la confirmación falta, la corrida no está visible o el
+despacho falla, se publica `failure` (`blocked: break-glass watchdog not confirmed`) sobre el SHA
+exacto. El plan se evalúa por PR y un error en un PR no impide armar el vigilante de otro. El
+watchdog espera en chunks de hasta 330 minutos (máximo 5), con relectura completa y reintentos
+acotados de excepción, Issue, reviews y política; si la verificación persiste fallida, o al llegar a
+`chain_limit`, publica `failure`. Un error al consultar corridas para deduplicar falla cerrado. El
+job `finalize` (`if: always()`) cierra dentro del mismo workflow fallas, timeouts o cancelaciones del
+`watch` y fallas de `chain` publicando `failure` sobre el HEAD abierto coincidente. El supervisor
+independiente `break-glass-watchdog-supervisor.yml` (`workflow_run` `completed`, código solo de
+`main`, lecturas + `statuses: write`) verifica la corrida y su correlación contra la API y publica
+`failure` ante conclusiones `failure`, `cancelled` o `timed_out` (y `startup_failure`), sin escribir
+sobre el SHA viejo si el PR se cerró o el HEAD cambió, sin contradecir otro watcher activo y de forma
+idempotente ante eventos repetidos. Plazo máximo de excepción: **24 horas**. El `schedule` cada 15
+minutos queda solo como respaldo best-effort porque GitHub puede retrasar u omitir corridas
+programadas. Riesgo residual único de plataforma: que GitHub no ejecute el supervisor o rechace la
+escritura del estado. La prueba real del supervisor con `workflow_run` queda pendiente hasta el merge. Prueba post-merge de BG-5: verificar que el supervisor (`workflow_run` `completed`) se dispara tanto con un vigilante lanzado por el pipeline mediante `GITHUB_TOKEN` + `workflow_dispatch` como con un tramo encadenado por el propio watchdog, considerando el límite de encadenamiento de `workflow_run` de GitHub.
+
+Aislamiento de errores del publicador: el modo `plan` no falla el job por errores de un PR
+(devuelve 0, emite anotaciones y summary, y el plan incluye una decisión `failure` sobre el SHA
+exacto del PR identificable con error); `dispatch-watchdog` y `publish-status` corren con `always()`
+sin depender de `needs.evaluate.result == 'success'`; el job de publicación incluye los errores del
+plan y termina en exit 1 después de publicar el resto, dejando el error visible. Si la consulta de
+vigilantes existentes falla, no se despacha y ese PR queda sin verde (`failure` verificable). En el
+supervisor, un fallo al leer la corrida o el PR (`run_unreadable`/`pr_unreadable`) termina en error
+con exit 1, no en skipped.
 
 Cuentas: `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona; demuestran
 el mecanismo técnico y no constituyen segregación real de funciones. Un PR de fork nunca usa
@@ -172,6 +199,14 @@ cerrados sin merge. Los PR temporales #4 y #5 quedaron `CLOSED` sin merge.
 | Negativo detección esperada perdida (regla rota) | `e29c840` (PR #5 cerrado) | Semgrep 1.190.0 | `expected-detection` falla | failure: `expected Semgrep rule did not detect src/FleetSec.Api.Vulnerable/FleetPay.cs: fleetsec-csharp-hardcoded-credential` | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221/job/160936292087) |
 | Negativo escáner saltado / informe ausente | `e29c840` (PR #5 cerrado) | workflow + evaluator | gitleaks skipped no produce reporte y el evaluador lo marca missing (bloqueo real de status pendiente post-merge) | job gitleaks skipped; `policy-evaluator` reporta `pipeline:missing-report:gitleaks` e `invalid-report:expected-detection`; prueba sin informes marca 10 missing | [run](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221) / [job missing](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936291900) |
 
+Nota de fiabilidad del vencimiento: esta tabla no cubre todavía el vencimiento real de break-glass. El
+`schedule` de GitHub puede retrasar u omitir corridas programadas, por lo que la corrección con
+`break-glass-watchdog.yml`, `break-glass-watchdog-supervisor.yml` y el publicador en etapas con
+confirmación previa al verde está en el PR #33 sin mergear; el cron se mantiene solo como respaldo
+best-effort. La prueba real del supervisor con `workflow_run` queda pendiente post-merge (BG-5:
+verificar disparo con vigilante lanzado por el pipeline vía `GITHUB_TOKEN` + `workflow_dispatch` y
+con tramo encadenado, considerando el límite de encadenamiento de `workflow_run` de GitHub).
+
 ### Duración medida
 
 Medición punta a punta desde `createdAt` del run de PR #3 hasta el último job completado del workflow
@@ -195,5 +230,5 @@ No se declaran PASS porque requieren workflows en `main`, ruleset activo o las c
 4. Verificación real de que un PR que modifica evaluador/parser/política queda bloqueado sin aprobación CODEOWNERS.
 5. Issue MEDIUM real (creación/actualización idempotente en corridas consecutivas) e Issue CRITICAL automático.
 6. Break-glass real con aprobaciones de Kevin usando `jeralingfree-alt` y `jeralingpro-alt`: sin excepción bloquea; 1 aprobación bloquea; 2 válidas pasan; aprobación anterior a push nuevo no cuenta; hallazgo no listado bloquea; excepción vencida bloquea por el ruleset real; build en rojo nunca se salta; fork no puede usar break-glass.
-7. Reevaluación programada del vencimiento actualizando el mismo estado sobre el SHA (ventana <=15 min + retraso del scheduler).
+7. Vencimiento de break-glass con el Break-glass Watchdog y su supervisor integrados en `main` (PR #33 pendiente de merge): despacho con confirmación de corrida activa antes del verde, job de despacho separado con `actions: write` sin `statuses: write`, chunks de hasta 330 min, cadena acotada, cierre `finalize`, publicación de `failure` en vencimiento/invalidación/`chain_limit`, error de lectura persistente y error de deduplicación fail-closed, supervisor independiente ante `failure`/`cancelled`/`timed_out` con correlación verificada por API e idempotencia, y corte sin escritura sobre SHA viejo. La prueba real del supervisor con `workflow_run` solo puede hacerse después del merge. Prueba post-merge de BG-5: verificar que el supervisor (`workflow_run` `completed`) se dispara con un vigilante lanzado por el pipeline (`GITHUB_TOKEN` + `workflow_dispatch`) y también con un tramo encadenado por el propio watchdog, considerando el límite de encadenamiento de `workflow_run` de GitHub. El `schedule` cada 15 minutos queda solo como respaldo best-effort porque GitHub puede retrasar u omitir corridas programadas; no se declara como mecanismo confiable.
 8. Medición con publicación de estado incluida (pre-merge se mide hasta el fin del workflow; la publicación `security-policy` no está en `main` todavía).

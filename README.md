@@ -581,9 +581,25 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   6.0.3 sobre `.github/security`, `scripts/` y `poc/` (nombres no definidos, imports, sintaxis e
   importación real de los módulos de seguridad) y es bloqueante.
 - `security-policy.yml`: `workflow_run` de Security Scan, `pull_request_review`
-  (submitted/edited/dismissed), `schedule` cada 15 minutos (vencimiento de break-glass) y
-  `workflow_dispatch`. Publica el estado de commit `security-policy` desde `main` con
-  `statuses: write`.
+  (submitted/edited/dismissed), `schedule` cada 15 minutos como respaldo best-effort y
+  `workflow_dispatch`. Corre en tres jobs con mínimos privilegios: `evaluate` (solo lectura) arma el
+  plan por PR; `dispatch-watchdog` (`contents: read` + `actions: write`, sin `statuses`) despacha y
+  **confirma** la corrida activa del vigilante (no basta HTTP 204); `publish-status` (`statuses:
+  write`, sin `actions: write`) publica solo después de esa confirmación y re-verifica la corrida
+  activa antes del verde. Sin confirmación publica `failure` (`blocked: break-glass watchdog not
+  confirmed`); un error en un PR no impide el vigilante de otro.
+- `break-glass-watchdog.yml`: `workflow_dispatch` disparado por el publicador `security-policy` y
+  encadenado por el propio watchdog; espera el vencimiento en chunks de hasta 330 min (máximo 5),
+  revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk con reintentos acotados,
+  publica `failure` al vencer, invalidarse o llegar a `chain_limit`, encadena el siguiente chunk con
+  despacho confirmado (`contents: read` + `actions: write`) y cierra con `finalize` (`if: always()`,
+  `statuses: write`) cualquier error, timeout o fallo de cadena; nunca escribe sobre el SHA viejo.
+- `break-glass-watchdog-supervisor.yml`: `workflow_run` `completed` sobre `Break-glass Watchdog`,
+  código y política solo de `main`, permisos de lectura + `statuses: write` (sin `actions: write`);
+  verifica la corrida y la correlación PR/SHA/clave/chunk contra la API y publica `failure` ante
+  `failure`, `cancelled`, `timed_out` o `startup_failure` si el PR sigue abierto en el mismo HEAD,
+  sin duplicar ni contradecir ante eventos repetidos. Prueba real con `workflow_run` pendiente
+  post-merge.
 - `security-medium-issues.yml` y `security-critical-issues.yml`: `workflow_run` de Security Scan y
   reconciliación programada cada 15 min, código solo de `main`, `issues: write` acotado,
   concurrencia serializada; publican/reabren los Issues `security/medium` (id estable) y el Issue
@@ -643,8 +659,14 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   único PR abierto (cero o varias coincidencias fallan cerrado) y un run viejo no publica sobre un
   HEAD nuevo. Los publicadores MEDIUM/CRITICAL reabren y comentan Issues cerrados con hallazgo
   recurrente activo, actualizan evidencia y serializan búsqueda/creación/actualización/reapertura.
-  Reevaluación programada cada 15 minutos; ventana de detección del vencimiento hasta 15 minutos más
-  retraso del scheduler.
+  Vencimiento vigilado por `break-glass-watchdog.yml`: el publicador en etapas confirma la corrida
+  activa antes de publicar el verde; el watchdog espera en chunks de hasta 330 min (máximo 5),
+  revalida con reintentos acotados, publica `failure` al vencer/invalidarse o en `chain_limit` y
+  cierra con `finalize`; el supervisor `break-glass-watchdog-supervisor.yml` cubre `failure`,
+  `cancelled` y `timed_out` verificando la correlación contra la API e idempotencia. El `schedule`
+  cada 15 minutos es solo respaldo best-effort. Riesgo residual único de plataforma: que GitHub no
+  ejecute el supervisor o rechace la escritura del estado; la prueba real del supervisor con
+  `workflow_run` queda pendiente post-merge.
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
   demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
   Kevin con esas cuentas; no se usan sus credenciales.

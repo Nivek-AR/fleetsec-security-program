@@ -7,7 +7,9 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -33,12 +35,13 @@ from evaluate_core import (  # noqa: E402
 )
 
 
-def load_event() -> tuple[str, dict]:
-    path = os.environ.get("GITHUB_EVENT_PATH", "")
+def load_event(env: dict | None = None) -> tuple[str, dict]:
+    source = os.environ if env is None else env
+    path = source.get("GITHUB_EVENT_PATH", "")
     if not path or not Path(path).is_file():
         raise PipelineError("GITHUB_EVENT_PATH missing")
     event = json.loads(Path(path).read_text(encoding="utf-8"))
-    name = os.environ.get("EVENT_NAME") or os.environ.get("GITHUB_EVENT_NAME") or ""
+    name = source.get("EVENT_NAME") or source.get("GITHUB_EVENT_NAME") or ""
     if not name:
         raise PipelineError("EVENT_NAME missing")
     return name, event
@@ -570,6 +573,8 @@ def publish_status(
     context = policy["status_context"]
     if pr_number is not None:
         fresh_pr = get_pr(client, pr_number)
+        if fresh_pr.get("state") != "open":
+            return "closed_pr_skipped"
         if fresh_pr.get("head", {}).get("sha") != sha:
             return "stale_head_skipped"
     existing = statuses_for_sha(client, sha, context)
@@ -596,14 +601,267 @@ def publish_status(
     return "published"
 
 
+def exception_fingerprint(exception: object) -> str:
+    canonical = json.dumps(exception, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def break_glass_watchdog_key(pr_number: int, head_sha: str, expires_at: str, exception: object) -> str:
+    payload = f"{pr_number}\n{head_sha}\n{expires_at}\n{exception_fingerprint(exception)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+ACTIVE_WATCHDOG_STATUSES = {"queued", "in_progress", "waiting", "pending", "requested", "action_required"}
+WATCHDOG_TITLE_RE = re.compile(r"^Break-glass watchdog pr=([0-9]+) sha=([0-9a-f]{40}) key=([0-9a-f]{32}) chunk=([0-9]+)$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+KEY_RE = re.compile(r"^[0-9a-f]{32}$")
+DIGITS_RE = re.compile(r"^[0-9]+$")
+
+
+def watchdog_run_title(pr_number: int, head_sha: str, key: str, chunk: int) -> str:
+    return f"Break-glass watchdog pr={int(pr_number)} sha={head_sha} key={key} chunk={int(chunk)}"
+
+
+def parse_watchdog_run_title(title: object) -> dict | None:
+    if not isinstance(title, str):
+        return None
+    match = WATCHDOG_TITLE_RE.match(title)
+    if not match:
+        return None
+    return {
+        "pr_number": int(match.group(1)),
+        "head_sha": match.group(2),
+        "watchdog_key": match.group(3),
+        "chunk": int(match.group(4)),
+    }
+
+
+def validate_watchdog_descriptor(policy: dict, descriptor: object) -> dict:
+    if not isinstance(descriptor, dict):
+        raise PipelineError("invalid watchdog descriptor")
+    max_chunks = int(policy["break_glass"]["watchdog"]["max_chunks"])
+    pr_number = descriptor.get("pr_number")
+    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
+        raise PipelineError("invalid watchdog pr_number")
+    head_sha = descriptor.get("head_sha")
+    if not isinstance(head_sha, str) or not SHA_RE.match(head_sha):
+        raise PipelineError("invalid watchdog head_sha")
+    expires_at = descriptor.get("expires_at")
+    if not isinstance(expires_at, str):
+        raise PipelineError("invalid watchdog expires_at")
+    parse_iso(expires_at)
+    watchdog_key = descriptor.get("watchdog_key")
+    if not isinstance(watchdog_key, str) or not KEY_RE.match(watchdog_key):
+        raise PipelineError("invalid watchdog_key")
+    chunk = descriptor.get("chunk")
+    if isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 1 or chunk > max_chunks:
+        raise PipelineError("invalid watchdog chunk")
+    return {
+        "pr_number": pr_number,
+        "head_sha": head_sha,
+        "expires_at": expires_at,
+        "watchdog_key": watchdog_key,
+        "chunk": chunk,
+    }
+
+
+def list_watchdog_runs(client: GitHubClient, policy: dict, *, raise_errors: bool = False) -> list[dict]:
+    workflow_file = str(policy["break_glass"]["watchdog"]["workflow_file"])
+    try:
+        data = client.request(
+            "GET",
+            f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?event=workflow_dispatch&per_page=100",
+        )
+    except Exception:
+        if raise_errors:
+            raise
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
+        if raise_errors:
+            raise PipelineError("invalid watchdog runs response")
+        return []
+    return data["workflow_runs"]
+
+
+def _watchdog_run_valid(policy: dict, run: object) -> dict | None:
+    if not isinstance(run, dict):
+        return None
+    if str(run.get("status") or "") not in ACTIVE_WATCHDOG_STATUSES:
+        return None
+    cfg = policy["break_glass"]["watchdog"]
+    if str(run.get("name") or "") != str(cfg["workflow_name"]):
+        return None
+    if str(run.get("event") or "") != "workflow_dispatch":
+        return None
+    if str(run.get("head_branch") or "") != str(policy.get("default_branch") or "main"):
+        return None
+    parsed = parse_watchdog_run_title(run.get("display_title"))
+    if parsed is None:
+        return None
+    max_chunks = int(cfg["max_chunks"])
+    if parsed["chunk"] < 1 or parsed["chunk"] > max_chunks:
+        return None
+    return parsed
+
+
+def find_active_watchdog_run(
+    client: GitHubClient,
+    policy: dict,
+    pr_number: int,
+    head_sha: str,
+    watchdog_key: str,
+    *,
+    raise_errors: bool = False,
+) -> tuple[dict | None, str | None]:
+    try:
+        runs = list_watchdog_runs(client, policy, raise_errors=True)
+    except Exception as exc:  # noqa: BLE001
+        if raise_errors:
+            raise
+        return None, f"runs_unreadable: {type(exc).__name__}"
+    matches: list[dict] = []
+    for run in runs:
+        parsed = _watchdog_run_valid(policy, run)
+        if parsed is None:
+            continue
+        if (
+            parsed["pr_number"] == int(pr_number)
+            and parsed["head_sha"] == str(head_sha)
+            and parsed["watchdog_key"] == str(watchdog_key)
+        ):
+            matches.append(run)
+    if not matches:
+        return None, None
+    matches.sort(key=lambda r: int(r.get("id") or 0), reverse=True)
+    return matches[0], None
+
+
+def dispatch_and_confirm_watchdog(
+    client: GitHubClient,
+    policy: dict,
+    descriptor: object,
+    *,
+    sleep_fn=None,
+    max_attempts: int | None = None,
+    allow_existing: bool = True,
+) -> dict:
+    sleep_fn = sleep_fn or time.sleep
+    cfg = policy["break_glass"]["watchdog"]
+    workflow_file = str(cfg["workflow_file"])
+    workflow_name = str(cfg["workflow_name"])
+    default_branch = str(policy.get("default_branch") or "main")
+    confirm_attempts = int(max_attempts if max_attempts is not None else cfg.get("confirm_attempts", 10))
+    confirm_delay = float(cfg.get("confirm_delay_seconds", 2))
+    try:
+        desc = validate_watchdog_descriptor(policy, descriptor)
+    except PipelineError as exc:
+        return {
+            "confirmed": False,
+            "existing": False,
+            "run_id": None,
+            "error": f"invalid_descriptor: {sanitize_description(str(exc))}",
+        }
+    result = {
+        **desc,
+        "title": watchdog_run_title(desc["pr_number"], desc["head_sha"], desc["watchdog_key"], desc["chunk"]),
+        "confirmed": False,
+        "existing": False,
+        "run_id": None,
+    }
+    if allow_existing:
+        verify_attempts = max(1, int(cfg.get("verify_attempts", 3)))
+        verify_delay = float(cfg.get("verify_delay_seconds", 2))
+        existing_run = None
+        lookup_error = None
+        for attempt in range(verify_attempts):
+            existing_run, lookup_error = find_active_watchdog_run(
+                client, policy, desc["pr_number"], desc["head_sha"], desc["watchdog_key"]
+            )
+            if lookup_error is None:
+                break
+            if attempt < verify_attempts - 1:
+                sleep_fn(verify_delay)
+        if lookup_error is not None:
+            result["error"] = f"active_lookup_failed: {sanitize_description(lookup_error)}"
+            return result
+        if existing_run is not None:
+            result.update(
+                confirmed=True,
+                existing=True,
+                run_id=int(existing_run.get("id") or 0),
+                title=str(existing_run.get("display_title") or result["title"]),
+            )
+            return result
+    payload = {
+        "ref": default_branch,
+        "inputs": {
+            "pr_number": str(desc["pr_number"]),
+            "head_sha": desc["head_sha"],
+            "expires_at": desc["expires_at"],
+            "watchdog_key": desc["watchdog_key"],
+            "chunk": str(desc["chunk"]),
+        },
+    }
+    try:
+        client.request(
+            "POST",
+            f"/repos/{client.repo}/actions/workflows/{workflow_file}/dispatches",
+            payload,
+            expected=(204,),
+        )
+    except Exception as exc:  # noqa: BLE001
+        result["error"] = f"dispatch_failed: {sanitize_description(str(exc))}"
+        return result
+    last_error = "watchdog_run_not_visible"
+    for attempt in range(max(1, confirm_attempts)):
+        try:
+            runs = list_watchdog_runs(client, policy, raise_errors=True)
+        except Exception:  # noqa: BLE001
+            runs = []
+            last_error = "watchdog_runs_unreadable"
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            if str(run.get("status") or "") not in ACTIVE_WATCHDOG_STATUSES:
+                continue
+            parsed = parse_watchdog_run_title(run.get("display_title"))
+            if parsed is None:
+                continue
+            if (
+                parsed["pr_number"] != desc["pr_number"]
+                or parsed["head_sha"] != desc["head_sha"]
+                or parsed["watchdog_key"] != desc["watchdog_key"]
+                or parsed["chunk"] != desc["chunk"]
+            ):
+                continue
+            if str(run.get("name") or "") != workflow_name:
+                continue
+            if str(run.get("event") or "") != "workflow_dispatch":
+                continue
+            if str(run.get("head_branch") or "") != default_branch:
+                continue
+            result.update(
+                confirmed=True,
+                existing=False,
+                run_id=int(run.get("id") or 0),
+            )
+            return result
+        if attempt < max(1, confirm_attempts) - 1:
+            sleep_fn(confirm_delay)
+    result["error"] = last_error
+    return result
+
+
 def evaluate_pr_decision(
     client: GitHubClient,
     policy: dict,
     pr: dict,
     run_id: int,
     evaluation_started_at: str,
-) -> tuple[str, str, str]:
-    """Return (state, description, target_url)."""
+    now=None,
+) -> tuple[str, str, str, dict | None]:
+    """Return (state, description, target_url, meta)."""
+    now = now or utcnow()
     try:
         run = verify_run(client, policy, run_id)
         run_head = str(run.get("head_sha") or "")
@@ -617,34 +875,49 @@ def evaluate_pr_decision(
         is_fork = pr["head"]["repo"]["full_name"] != client.repo
         has_exception, exception, exception_errors = fetch_exception(client, policy, pr)
         if hard_failures:
-            return "failure", f"blocked: {hard_failures[0]}", source_url
+            return "failure", f"blocked: {hard_failures[0]}", source_url, None
         if is_fork:
             if has_exception:
-                return "failure", "blocked: fork cannot use break-glass", source_url
+                return "failure", "blocked: fork cannot use break-glass", source_url, None
             if blockers or gate_failures:
-                return "failure", "blocked: fork pull request failed a scanner", source_url
-            return "success", "security gate passed", source_url
+                return "failure", "blocked: fork pull request failed a scanner", source_url, None
+            return "success", "security gate passed", source_url, None
         if has_exception:
             if exception_errors:
-                return "failure", "blocked: invalid break-glass file", source_url
+                return "failure", "blocked: invalid break-glass file", source_url, None
             # CODEOWNERS is read from the checked-out base branch (main), never from the PR.
             repo_root = Path(__file__).resolve().parents[2]
             codeowners_path = repo_root / policy["break_glass"]["codeowners_file"]
             if not codeowners_path.is_file():
-                return "failure", "blocked: CODEOWNERS unreadable", source_url
+                return "failure", "blocked: CODEOWNERS unreadable", source_url, None
             rules = parse_codeowners(codeowners_path.read_text(encoding="utf-8"))
-            validation_errors = validate_exception(client, policy, pr, blockers, exception, rules, utcnow())
+            validation_errors = validate_exception(client, policy, pr, blockers, exception, rules, now)
             if validation_errors:
-                return "failure", f"blocked: break-glass invalid ({validation_errors[0]})", source_url
+                return "failure", f"blocked: break-glass invalid ({validation_errors[0]})", source_url, None
             expires = str(exception.get("expires_at") or "")
-            return "success", f"security gate passed via break-glass until {expires}", source_url
+            meta = {
+                "break_glass_valid": True,
+                "pr_number": int(pr["number"]),
+                "head_sha": str(pr["head"]["sha"]),
+                "expires_at": expires,
+                "exception": exception,
+                "watchdog_key": break_glass_watchdog_key(
+                    int(pr["number"]), str(pr["head"]["sha"]), expires, exception
+                ),
+            }
+            return "success", f"security gate passed via break-glass until {expires}", source_url, meta
         if blockers or gate_failures:
-            return "failure", f"blocked: {len(blockers)} security finding(s) require break-glass", source_url
-        return "success", "security gate passed", source_url
+            return "failure", f"blocked: {len(blockers)} security finding(s) require break-glass", source_url, None
+        return "success", "security gate passed", source_url, None
     except StaleRunError:
         raise
     except Exception as exc:  # noqa: BLE001
-        return "failure", f"blocked: policy evaluation failed ({type(exc).__name__})", f"https://github.com/{client.repo}/actions/runs/{run_id}"
+        return (
+            "failure",
+            f"blocked: policy evaluation failed ({type(exc).__name__})",
+            f"https://github.com/{client.repo}/actions/runs/{run_id}",
+            None,
+        )
 
 
 def evaluate_commit_decision(
@@ -666,22 +939,108 @@ def evaluate_commit_decision(
         return "failure", f"blocked: policy evaluation failed ({type(exc).__name__})", f"https://github.com/{client.repo}/actions/runs/{run_id}"
 
 
-def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--security-dir", default=".github/security")
-    parser.add_argument("--output-path", default=None)
-    args = parser.parse_args(argv)
-    repo_root = Path(__file__).resolve().parents[2]
-    security_dir = Path(args.security_dir)
-    if not security_dir.is_absolute():
-        security_dir = repo_root / security_dir
-    policy = load_policy(security_dir)
-    client = client or GitHubClient()
-    event_name, event = load_event()
-    evaluation_started_at = iso_now()
-    errors: list[str] = []
-    results: list[dict] = []
+def _make_pr_item(
+    event_name: str,
+    pr: dict,
+    state: str,
+    description: str,
+    target_url: str,
+    meta: dict | None,
+    *,
+    only_if_changed: bool,
+) -> dict:
+    break_glass = bool(state == "success" and isinstance(meta, dict) and meta.get("break_glass_valid"))
+    descriptor = None
+    if break_glass:
+        descriptor = {
+            "pr_number": int(meta["pr_number"]),
+            "head_sha": str(meta["head_sha"]),
+            "expires_at": str(meta["expires_at"]),
+            "watchdog_key": str(meta["watchdog_key"]),
+            "chunk": 1,
+        }
+    return {
+        "kind": "decision",
+        "event": event_name,
+        "pr": int(pr["number"]),
+        "sha": str(pr["head"]["sha"]),
+        "state": state,
+        "description": description,
+        "target_url": target_url,
+        "break_glass": break_glass,
+        "descriptor": descriptor,
+        "only_if_changed": bool(only_if_changed),
+    }
 
+
+def _policy_failure_item(
+    client: GitHubClient,
+    event_name: str,
+    pr: dict,
+    error_type: str,
+    *,
+    only_if_changed: bool,
+) -> dict | None:
+    head = pr.get("head") or {}
+    sha = str(head.get("sha") or "")
+    if not sha or pr.get("state") != "open":
+        return None
+    return {
+        "kind": "decision",
+        "event": event_name,
+        "pr": int(pr["number"]),
+        "sha": sha,
+        "state": "failure",
+        "description": f"blocked: policy evaluation failed ({error_type})",
+        "target_url": f"https://github.com/{client.repo}/pull/{pr['number']}",
+        "break_glass": False,
+        "descriptor": None,
+        "only_if_changed": bool(only_if_changed),
+    }
+
+
+def _evaluate_pr_item(
+    client: GitHubClient,
+    policy: dict,
+    event_name: str,
+    pr: dict,
+    run_id: int | None,
+    evaluation_started_at: str,
+    *,
+    only_if_changed: bool,
+) -> dict:
+    meta = None
+    if run_id is None:
+        state, description, target_url = (
+            "failure",
+            "blocked: missing Security Scan run for head",
+            f"https://github.com/{client.repo}/pull/{pr['number']}",
+        )
+    else:
+        state, description, target_url, meta = evaluate_pr_decision(
+            client, policy, pr, run_id, evaluation_started_at
+        )
+    return _make_pr_item(
+        event_name, pr, state, description, target_url, meta, only_if_changed=only_if_changed
+    )
+
+
+def build_plan(
+    client: GitHubClient,
+    policy: dict,
+    event_name: str,
+    event: dict,
+    evaluation_started_at: str,
+) -> dict:
+    plan: dict = {
+        "schema": "fleetsec.policy-plan.v1",
+        "event": event_name,
+        "items": [],
+        "errors": [],
+        "started_at": evaluation_started_at,
+    }
+    items: list[dict] = plan["items"]
+    errors: list[str] = plan["errors"]
     if event_name == "workflow_run":
         try:
             wf = event.get("workflow_run") or {}
@@ -692,137 +1051,473 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                 try:
                     pr = resolve_pull_request_for_run(client, policy, run)
                 except StaleRunError:
-                    results.append({"event": event_name, "run": run_id, "publish": "stale_run_skipped"})
+                    items.append({"kind": "info", "event": event_name, "run": run_id, "publish": "stale_run_skipped"})
                     pr = None
                 if pr is not None:
-                    pr_number = int(pr["number"])
-                    state, description, target_url = evaluate_pr_decision(client, policy, pr, run_id, evaluation_started_at)
-                    outcome = publish_status(
-                        client,
-                        policy,
-                        pr["head"]["sha"],
-                        state,
-                        description,
-                        target_url,
-                        pr_number=pr_number,
-                        evaluation_started_at=evaluation_started_at,
+                    items.append(
+                        _evaluate_pr_item(
+                            client,
+                            policy,
+                            event_name,
+                            pr,
+                            run_id,
+                            evaluation_started_at,
+                            only_if_changed=False,
+                        )
                     )
-                    results.append({"event": event_name, "pr": pr_number, "sha": pr["head"]["sha"], "state": state, "publish": outcome})
             elif run_event in ("push", "schedule"):
                 sha = str(run["head_sha"])
                 state, description, target_url = evaluate_commit_decision(client, policy, run_id, sha)
-                outcome = publish_status(
-                    client,
-                    policy,
-                    sha,
-                    state,
-                    description,
-                    target_url,
-                    pr_number=None,
-                    evaluation_started_at=evaluation_started_at,
+                items.append(
+                    {
+                        "kind": "decision",
+                        "event": event_name,
+                        "pr": None,
+                        "sha": sha,
+                        "state": state,
+                        "description": description,
+                        "target_url": target_url,
+                        "break_glass": False,
+                        "descriptor": None,
+                        "only_if_changed": False,
+                    }
                 )
-                results.append({"event": event_name, "sha": sha, "state": state, "publish": outcome})
             else:
                 raise PipelineError("unsupported workflow_run event")
         except StaleRunError:
-            results.append({"event": event_name, "publish": "stale_run_skipped"})
+            items.append({"kind": "info", "event": event_name, "publish": "stale_run_skipped"})
         except Exception as exc:  # noqa: BLE001
             errors.append(f"workflow_run handler failed: {type(exc).__name__}: {sanitize_description(str(exc))}")
     elif event_name == "pull_request_review":
+        pr = None
         try:
             pr_payload = event.get("pull_request") or {}
             pr = get_pr(client, int(pr_payload["number"]))
             if pr.get("state") != "open":
-                results.append({"event": event_name, "pr": pr["number"], "publish": "closed_pr_skipped"})
+                items.append({"kind": "info", "event": event_name, "pr": pr["number"], "publish": "closed_pr_skipped"})
             else:
                 run = find_latest_scan_run(client, policy, pr)
-                if run is None:
-                    state, description, target_url = (
-                        "failure",
-                        "blocked: missing Security Scan run for head",
-                        f"https://github.com/{client.repo}/pull/{pr['number']}",
+                items.append(
+                    _evaluate_pr_item(
+                        client,
+                        policy,
+                        event_name,
+                        pr,
+                        int(run["id"]) if run else None,
+                        evaluation_started_at,
+                        only_if_changed=False,
                     )
-                else:
-                    state, description, target_url = evaluate_pr_decision(client, policy, pr, int(run["id"]), evaluation_started_at)
-                outcome = publish_status(
-                    client,
-                    policy,
-                    pr["head"]["sha"],
-                    state,
-                    description,
-                    target_url,
-                    pr_number=pr["number"],
-                    evaluation_started_at=evaluation_started_at,
                 )
-                results.append({"event": event_name, "pr": pr["number"], "sha": pr["head"]["sha"], "state": state, "publish": outcome})
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"pull_request_review handler failed: {type(exc).__name__}: {str(exc)[:160]}")
+            error_text = f"{type(exc).__name__}: {sanitize_description(str(exc))[:160]}"
+            errors.append(f"pull_request_review handler failed: {error_text}")
+            failure_item = _policy_failure_item(
+                client, event_name, pr, type(exc).__name__, only_if_changed=False
+            ) if isinstance(pr, dict) else None
+            if failure_item is not None:
+                items.append(failure_item)
     elif event_name == "schedule":
         try:
-            pulls = client.paginate(f"/repos/{client.repo}/pulls?state=open&base={policy.get('default_branch', 'main')}")
-            for item in pulls:
-                if not isinstance(item, dict) or "number" not in item:
-                    continue
-                pr = get_pr(client, int(item["number"]))
+            pulls = client.paginate(
+                f"/repos/{client.repo}/pulls?state=open&base={policy.get('default_branch', 'main')}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"schedule handler failed: {type(exc).__name__}: {sanitize_description(str(exc))[:160]}")
+            pulls = []
+        for item in pulls:
+            if not isinstance(item, dict) or "number" not in item:
+                continue
+            pr_number = int(item["number"])
+            pr = None
+            try:
+                pr = get_pr(client, pr_number)
                 if pr.get("state") != "open":
                     continue
                 run = find_latest_scan_run(client, policy, pr)
-                if run is None:
-                    state, description, target_url = (
-                        "failure",
-                        "blocked: missing Security Scan run for head",
-                        f"https://github.com/{client.repo}/pull/{pr['number']}",
+                items.append(
+                    _evaluate_pr_item(
+                        client,
+                        policy,
+                        event_name,
+                        pr,
+                        int(run["id"]) if run else None,
+                        evaluation_started_at,
+                        only_if_changed=True,
                     )
-                else:
-                    state, description, target_url = evaluate_pr_decision(client, policy, pr, int(run["id"]), evaluation_started_at)
-                outcome = publish_status(
-                    client,
-                    policy,
-                    pr["head"]["sha"],
-                    state,
-                    description,
-                    target_url,
-                    pr_number=pr["number"],
-                    evaluation_started_at=evaluation_started_at,
-                    only_if_changed=True,
                 )
-                results.append({"event": event_name, "pr": pr["number"], "sha": pr["head"]["sha"], "state": state, "publish": outcome})
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"schedule handler failed: {type(exc).__name__}: {str(exc)[:160]}")
+            except Exception as exc:  # noqa: BLE001
+                error_text = f"{type(exc).__name__}: {sanitize_description(str(exc))[:160]}"
+                errors.append(f"schedule pr {pr_number} handler failed: {error_text}")
+                failure_item = _policy_failure_item(
+                    client, event_name, pr, type(exc).__name__, only_if_changed=True
+                ) if isinstance(pr, dict) else None
+                if failure_item is not None:
+                    items.append(failure_item)
+                else:
+                    items.append(
+                        {
+                            "kind": "info",
+                            "event": event_name,
+                            "pr": pr_number,
+                            "publish": "error",
+                            "error": error_text,
+                        }
+                    )
+                continue
     elif event_name == "workflow_dispatch":
+        pr = None
         try:
             inputs = event.get("inputs") or {}
             pr_number = inputs.get("pr_number")
             if pr_number:
                 pr = get_pr(client, int(pr_number))
-                run = find_latest_scan_run(client, policy, pr)
-                if run is None:
-                    state, description, target_url = "failure", "blocked: missing Security Scan run for head", f"https://github.com/{client.repo}/pull/{pr['number']}"
+                if pr.get("state") != "open":
+                    items.append({"kind": "info", "event": event_name, "pr": pr["number"], "publish": "closed_pr_skipped"})
                 else:
-                    state, description, target_url = evaluate_pr_decision(client, policy, pr, int(run["id"]), evaluation_started_at)
-                outcome = publish_status(
-                    client,
-                    policy,
-                    pr["head"]["sha"],
-                    state,
-                    description,
-                    target_url,
-                    pr_number=pr["number"],
-                    evaluation_started_at=evaluation_started_at,
-                    only_if_changed=True,
-                )
-                results.append({"event": event_name, "pr": pr["number"], "sha": pr["head"]["sha"], "state": state, "publish": outcome})
+                    run = find_latest_scan_run(client, policy, pr)
+                    items.append(
+                        _evaluate_pr_item(
+                            client,
+                            policy,
+                            event_name,
+                            pr,
+                            int(run["id"]) if run else None,
+                            evaluation_started_at,
+                            only_if_changed=True,
+                        )
+                    )
             else:
-                results.append({"event": event_name, "publish": "no_pr_number_provided"})
+                items.append({"kind": "info", "event": event_name, "publish": "no_pr_number_provided"})
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"workflow_dispatch handler failed: {type(exc).__name__}: {str(exc)[:160]}")
+            error_text = f"{type(exc).__name__}: {sanitize_description(str(exc))[:160]}"
+            errors.append(f"workflow_dispatch handler failed: {error_text}")
+            failure_item = _policy_failure_item(
+                client, event_name, pr, type(exc).__name__, only_if_changed=True
+            ) if isinstance(pr, dict) else None
+            if failure_item is not None:
+                items.append(failure_item)
     else:
         errors.append(f"unsupported event: {event_name}")
+    return plan
 
-    output = {"schema": "fleetsec.policy-publish.v1", "event": event_name, "results": results, "errors": errors, "finished_at": iso_now()}
+
+def dispatch_plan_confirmations(client: GitHubClient, policy: dict, plan: dict, *, sleep_fn=None) -> list[dict]:
+    confirmations: list[dict] = []
+    for item in plan.get("items", []):
+        if not isinstance(item, dict) or item.get("kind") != "decision":
+            continue
+        descriptor = item.get("descriptor")
+        if not isinstance(descriptor, dict):
+            continue
+        try:
+            confirmation = dispatch_and_confirm_watchdog(client, policy, descriptor, sleep_fn=sleep_fn)
+        except Exception as exc:  # noqa: BLE001
+            confirmation = {
+                **descriptor,
+                "confirmed": False,
+                "existing": False,
+                "run_id": None,
+                "error": f"dispatch_exception: {type(exc).__name__}",
+            }
+        confirmations.append(confirmation)
+    return confirmations
+
+
+def publish_plan(client: GitHubClient, policy: dict, plan: dict, confirmations: list[dict]) -> dict:
+    confirmations_by_key: dict[tuple[int, str, str, int], dict] = {}
+    for confirmation in confirmations or []:
+        if not isinstance(confirmation, dict):
+            continue
+        try:
+            key = (
+                int(confirmation.get("pr_number")),
+                str(confirmation.get("head_sha")),
+                str(confirmation.get("watchdog_key")),
+                int(confirmation.get("chunk") or 1),
+            )
+        except (TypeError, ValueError):
+            continue
+        confirmations_by_key[key] = confirmation
+    results: list[dict] = []
+    errors: list[str] = []
+    watchdog_dispatches: list[dict] = []
+    evaluation_started_at = str(plan.get("started_at") or iso_now())
+    for item in plan.get("items", []):
+        if not isinstance(item, dict):
+            continue
+        if item.get("kind") != "decision":
+            results.append({k: v for k, v in item.items() if k != "kind"})
+            continue
+        pr_number = item.get("pr")
+        sha = str(item.get("sha") or "")
+        state = str(item.get("state") or "failure")
+        description = str(item.get("description") or "")
+        target_url = str(item.get("target_url") or "")
+        only_if_changed = bool(item.get("only_if_changed", False))
+        descriptor = item.get("descriptor")
+        watchdog_state = None
+        if item.get("break_glass") and isinstance(descriptor, dict):
+            try:
+                normalized = validate_watchdog_descriptor(policy, descriptor)
+            except PipelineError:
+                normalized = descriptor
+            descriptor = normalized
+            watchdog_dispatches.append(descriptor)
+            key = (
+                int(descriptor["pr_number"]),
+                str(descriptor["head_sha"]),
+                str(descriptor["watchdog_key"]),
+                int(descriptor.get("chunk") or 1),
+            )
+            confirmation = confirmations_by_key.get(key)
+            active_run = None
+            if isinstance(confirmation, dict) and confirmation.get("confirmed") is True:
+                active_run, _err = find_active_watchdog_run(
+                    client,
+                    policy,
+                    int(descriptor["pr_number"]),
+                    str(descriptor["head_sha"]),
+                    str(descriptor["watchdog_key"]),
+                )
+            if active_run is None:
+                state = "failure"
+                description = "blocked: break-glass watchdog not confirmed"
+                watchdog_state = "not_confirmed"
+            else:
+                watchdog_state = "already_active" if confirmation.get("existing") else "dispatch_required"
+        entry: dict = {
+            "event": item.get("event"),
+            "sha": sha,
+            "state": state,
+            "publish": None,
+        }
+        if pr_number is not None:
+            entry["pr"] = pr_number
+        if watchdog_state is not None:
+            entry["watchdog"] = watchdog_state
+        try:
+            outcome = publish_status(
+                client,
+                policy,
+                sha,
+                state,
+                description,
+                target_url,
+                pr_number=pr_number,
+                evaluation_started_at=evaluation_started_at,
+                only_if_changed=only_if_changed,
+            )
+            entry["publish"] = outcome
+        except Exception as exc:  # noqa: BLE001
+            entry["publish"] = "error"
+            entry["error"] = type(exc).__name__
+            errors.append(
+                f"{item.get('event')} handler failed: {type(exc).__name__}: {sanitize_description(str(exc))}"
+            )
+        results.append(entry)
+    return {"results": results, "errors": errors, "watchdog_dispatches": watchdog_dispatches}
+
+
+def _load_plan(args) -> tuple[dict | None, list[str]]:
+    raw = os.environ.get("POLICY_PLAN", "")
+    if getattr(args, "plan_file", None):
+        raw = Path(args.plan_file).read_text(encoding="utf-8")
+    if not raw.strip():
+        return None, ["policy plan missing"]
+    try:
+        plan = json.loads(raw)
+    except Exception as exc:  # noqa: BLE001
+        return None, [f"policy plan invalid JSON: {type(exc).__name__}"]
+    if not isinstance(plan, dict) or plan.get("schema") != "fleetsec.policy-plan.v1" or not isinstance(plan.get("items"), list):
+        return None, ["policy plan schema invalid"]
+    return plan, []
+
+
+def _confirmation_errors(confirmations: list[dict] | None) -> list[str]:
+    errors: list[str] = []
+    for item in confirmations or []:
+        if not isinstance(item, dict):
+            errors.append("watchdog confirmation entry invalid")
+            continue
+        if item.get("confirmed") is not True:
+            pr_number = item.get("pr_number")
+            detail = sanitize_description(str(item.get("error") or "not confirmed"))
+            errors.append(f"watchdog confirmation failed for PR {pr_number}: {detail}")
+    return errors
+
+
+def _load_confirmations(args) -> tuple[list[dict], list[str]]:
+    raw = os.environ.get("POLICY_CONFIRMATIONS", "")
+    if getattr(args, "confirmations_file", None):
+        raw = Path(args.confirmations_file).read_text(encoding="utf-8")
+    if not raw.strip():
+        return [], []
+    try:
+        data = json.loads(raw)
+    except Exception as exc:  # noqa: BLE001
+        return [], [f"policy confirmations invalid JSON: {type(exc).__name__}"]
+    if isinstance(data, dict) and isinstance(data.get("confirmations"), list):
+        data = data["confirmations"]
+    if not isinstance(data, list):
+        return [], ["policy confirmations must be a JSON list"]
+    return data, []
+
+
+def _emit_plan_errors(errors: list[str]) -> None:
+    if not errors:
+        return
+    for error in errors:
+        print(f"::warning title=Security policy plan error::{sanitize_description(str(error))}")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if summary_path:
+        try:
+            with open(summary_path, "a", encoding="utf-8") as handle:
+                handle.write("## Security policy plan errors\n\n")
+                for error in errors:
+                    handle.write(f"- {sanitize_description(str(error))}\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _write_github_output(path: str | None, values: dict[str, str]) -> None:
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as handle:
+        for key, value in values.items():
+            text = str(value).replace("\r", " ").replace("\n", " ").strip()
+            handle.write(f"{key}={text}\n")
+
+
+def main(argv: list[str] | None = None, client: GitHubClient | None = None, sleep_fn=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("flow", "plan", "dispatch", "publish"), default="flow")
+    parser.add_argument("--security-dir", default=".github/security")
+    parser.add_argument("--output-path", default=None)
+    parser.add_argument("--github-output", default=None)
+    parser.add_argument("--plan-file", default=None)
+    parser.add_argument("--confirmations-file", default=None)
+    args = parser.parse_args(argv)
+    repo_root = Path(__file__).resolve().parents[2]
+    security_dir = Path(args.security_dir)
+    if not security_dir.is_absolute():
+        security_dir = repo_root / security_dir
+    policy = load_policy(security_dir)
+    client = client or GitHubClient()
+
+    if args.mode == "dispatch":
+        plan, load_errors = _load_plan(args)
+        if plan is None:
+            result = {"schema": "fleetsec.policy-confirmations.v1", "confirmations": [], "errors": load_errors, "finished_at": iso_now()}
+            output_path = Path(args.output_path) if args.output_path else repo_root / "policy-confirmations.json"
+            atomic_write_json(output_path, result)
+            print(json.dumps(result, ensure_ascii=False))
+            return 1
+        confirmations = dispatch_plan_confirmations(client, policy, plan, sleep_fn=sleep_fn)
+        result = {
+            "schema": "fleetsec.policy-confirmations.v1",
+            "confirmations": confirmations,
+            "errors": [],
+            "finished_at": iso_now(),
+        }
+        output_path = Path(args.output_path) if args.output_path else repo_root / "policy-confirmations.json"
+        atomic_write_json(output_path, result)
+        _write_github_output(
+            args.github_output,
+            {"policy_confirmations": json.dumps(confirmations, separators=(",", ":"), ensure_ascii=True)},
+        )
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+
+    if args.mode == "publish":
+        plan, load_errors = _load_plan(args)
+        confirmations, confirmation_errors = _load_confirmations(args)
+        if plan is None:
+            result = {"schema": "fleetsec.policy-publish.v1", "event": None, "results": [], "errors": load_errors, "watchdog_dispatches": [], "finished_at": iso_now()}
+            output_path = Path(args.output_path) if args.output_path else repo_root / "policy-publish-result.json"
+            atomic_write_json(output_path, result)
+            print(json.dumps(result, ensure_ascii=False))
+            return 1
+        published = publish_plan(client, policy, plan, confirmations)
+        errors = (
+            list(plan.get("errors", []))
+            + list(load_errors)
+            + list(confirmation_errors)
+            + _confirmation_errors(confirmations)
+            + list(published["errors"])
+        )
+        result = {
+            "schema": "fleetsec.policy-publish.v1",
+            "event": plan.get("event"),
+            "results": published["results"],
+            "errors": errors,
+            "watchdog_dispatches": published["watchdog_dispatches"],
+            "finished_at": iso_now(),
+        }
+        output_path = Path(args.output_path) if args.output_path else repo_root / "policy-publish-result.json"
+        atomic_write_json(output_path, result)
+        print(
+            json.dumps(
+                {
+                    "event": result["event"],
+                    "results": result["results"],
+                    "errors": errors,
+                    "watchdog_dispatches": result["watchdog_dispatches"],
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 1 if errors else 0
+
+    event_name, event = load_event()
+    evaluation_started_at = iso_now()
+    plan = build_plan(client, policy, event_name, event, evaluation_started_at)
+    if args.mode == "plan":
+        output_path = Path(args.output_path) if args.output_path else repo_root / "policy-plan.json"
+        atomic_write_json(output_path, plan)
+        descriptors = [
+            item.get("descriptor")
+            for item in plan.get("items", [])
+            if isinstance(item, dict) and item.get("kind") == "decision" and isinstance(item.get("descriptor"), dict)
+        ]
+        _write_github_output(
+            args.github_output,
+            {
+                "policy_plan": json.dumps(plan, separators=(",", ":"), ensure_ascii=True),
+                "has_watchdog": "true" if descriptors else "false",
+            },
+        )
+        _emit_plan_errors(list(plan.get("errors", [])))
+        print(json.dumps({"event": event_name, "items": len(plan["items"]), "errors": plan["errors"], "watchdog_descriptors": len(descriptors)}, ensure_ascii=False))
+        return 0
+
+    confirmations = dispatch_plan_confirmations(client, policy, plan, sleep_fn=sleep_fn)
+    published = publish_plan(client, policy, plan, confirmations)
+    errors = list(plan.get("errors", [])) + _confirmation_errors(confirmations) + list(published["errors"])
+    output = {
+        "schema": "fleetsec.policy-publish.v1",
+        "event": event_name,
+        "results": published["results"],
+        "errors": errors,
+        "watchdog_dispatches": published["watchdog_dispatches"],
+        "finished_at": iso_now(),
+    }
     output_path = Path(args.output_path) if args.output_path else repo_root / "policy-publish-result.json"
     atomic_write_json(output_path, output)
-    print(json.dumps({"event": event_name, "results": results, "errors": errors}, ensure_ascii=False))
+    _write_github_output(
+        args.github_output,
+        {"watchdog_dispatches": json.dumps(published["watchdog_dispatches"], separators=(",", ":"), ensure_ascii=True)},
+    )
+    print(
+        json.dumps(
+            {
+                "event": event_name,
+                "results": published["results"],
+                "errors": errors,
+                "watchdog_dispatches": published["watchdog_dispatches"],
+            },
+            ensure_ascii=False,
+        )
+    )
     return 1 if errors else 0
 
 
