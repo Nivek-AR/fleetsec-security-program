@@ -38,6 +38,9 @@ def main() -> int:
     checked_jobs: list[dict] = []
     for job_policy in policy["required_jobs"]:
         name = job_policy["name"]
+        if name == "policy-evaluator":
+            # The internal evaluator cannot consume its own report before uploading it.
+            continue
         artifact = job_policy["artifact"]
         report_path = artifacts_dir / artifact / "report.json"
         entry = {"job": name, "artifact": artifact}
