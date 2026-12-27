@@ -1,0 +1,51 @@
+rules:
+  - id: fleetsec-csharp-hardcoded-credential
+    languages: [csharp]
+    severity: ERROR
+    message: Hardcoded credential in C# source (V-10). Load secrets from the runtime environment or secret broker.
+    patterns:
+      - pattern-either:
+          - pattern: public const string $NAME = "$VALUE";
+          - pattern: const string $NAME = "$VALUE";
+          - pattern: public static readonly string $NAME = "$VALUE";
+          - pattern: public static string $NAME = "$VALUE";
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(api.?key|apikey|secret.?key|client.?secret|access.?key).*
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: .{6,}
+
+  - id: fleetsec-csharp-jwt-alg-none
+    languages: [csharp]
+    severity: ERROR
+    message: JWT validation accepts alg:none (V-02). Require a signed algorithm and do not treat alg=none as trusted.
+    patterns:
+      - pattern: string.Equals($ALG, "none", ...)
+      - metavariable-regex:
+          metavariable: $ALG
+          regex: (?i).*alg.*
+      - pattern-not-inside: |
+          if (string.Equals($ALG, "HS256", ...)) { ... }
+
+  - id: fleetsec-csharp-sql-concat
+    languages: [csharp]
+    severity: ERROR
+    message: SQL command built with an interpolated or concatenated statement (V-01). Use parameters.
+    patterns:
+      - pattern: |
+          var $SQL = $INTERP;
+          ...
+          $CMD.CommandText = $SQL;
+      - metavariable-regex:
+          metavariable: $INTERP
+          regex: (?s)^\$".*\{.*\}.*$
+
+  - id: fleetsec-csharp-xml-external-entities
+    languages: [csharp]
+    severity: ERROR
+    message: XML parser resolves external entities or allows DTD processing (V-04). Prohibit DTD and use a null resolver.
+    pattern-either:
+      - pattern: new XmlUrlResolver(...)
+      - pattern: $DOC.XmlResolver = new XmlUrlResolver(...)
+      - pattern: new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse, ... }
