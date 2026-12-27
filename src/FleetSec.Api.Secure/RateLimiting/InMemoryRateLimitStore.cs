@@ -1,22 +1,38 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace FleetSec.Api.Secure.RateLimiting;
 
 /// <summary>
-/// Bounded in-memory rate-limit store for the local lab. Every entry has an expiry (window end or
-/// block end) and the map is capped: expired entries are swept and, if the cap is reached, the
-/// entry that expires first is evicted. State never outlives its window, so nothing is permanent.
+/// Bounded in-memory rate-limit store for the local lab and for the controlled degradation
+/// fallback. Entries expire logically (window end or block end) and are swept on every
+/// operation. Active blocks are never evicted. If the capacity is reached by unexpired entries,
+/// new keys are rejected temporarily with a bounded 429 (never a 500 and never unthrottled);
+/// existing counters keep their state until they expire. Saturation is observable once per
+/// capacity episode through a structured low-cardinality log event.
 /// </summary>
-public sealed class InMemoryRateLimitStore : IRateLimitStore
+public sealed class InMemoryRateLimitStore : IRateLimitStore, IRateLimitReadinessProvider
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly int _maxEntries;
     private readonly TimeProvider _time;
+    private readonly ILogger _logger;
+    private bool _saturated;
 
-    public InMemoryRateLimitStore(int maxEntries = 10_000, TimeProvider? timeProvider = null)
+    public InMemoryRateLimitStore(
+        int maxEntries = 10_000,
+        TimeProvider? timeProvider = null,
+        ILogger? logger = null)
     {
         _maxEntries = Math.Max(1, maxEntries);
         _time = timeProvider ?? TimeProvider.System;
+        _logger = logger ?? NullLogger.Instance;
     }
+
+    public int Capacity => _maxEntries;
+
+    public RateLimitReadiness GetReadiness() => RateLimitReadiness.Ready();
 
     public int Count
     {
@@ -30,17 +46,58 @@ public sealed class InMemoryRateLimitStore : IRateLimitStore
         }
     }
 
+    /// <summary>True while new keys are being rejected because unexpired entries fill the capacity.</summary>
+    public bool IsSaturated
+    {
+        get
+        {
+            lock (_gate)
+            {
+                Sweep(NowMs());
+                return _saturated;
+            }
+        }
+    }
+
+    /// <summary>True when an unexpired counter exists for the key (used to overlay degraded counters).</summary>
+    public bool ContainsState(string key)
+    {
+        lock (_gate)
+        {
+            Sweep(NowMs());
+            return _entries.ContainsKey(key);
+        }
+    }
+
     public Task<RateLimitDecision> HitAsync(string key, RateLimitRule rule, CancellationToken cancellationToken = default)
     {
         lock (_gate)
         {
             var nowMs = NowMs();
             Sweep(nowMs);
-            _entries.TryGetValue(key, out var existing);
-            var (state, decision) = RateLimitMath.Apply(existing?.State, nowMs, rule);
-            _entries[key] = new Entry(state, RateLimitMath.ExpiryEpochSeconds(state, rule, nowMs));
-            EnforceBound(nowMs, key);
-            return Task.FromResult(decision);
+            if (_entries.TryGetValue(key, out var existing))
+            {
+                var (state, decision) = RateLimitMath.Apply(existing.State, nowMs, rule);
+                _entries[key] = NewEntry(state, rule);
+                return Task.FromResult(decision);
+            }
+
+            if (_entries.Count >= _maxEntries)
+            {
+                if (!_saturated)
+                {
+                    _saturated = true;
+                    _logger.LogWarning(
+                        "auth.rate_limit.memory_saturated store=local_memory capacity={Capacity} action=reject_new_keys",
+                        _maxEntries);
+                }
+
+                return Task.FromResult(RateLimitDecision.Block(rule.Name, SaturationRetryAfterSeconds(rule)));
+            }
+
+            var (next, allowed) = RateLimitMath.Apply(null, nowMs, rule);
+            _entries[key] = NewEntry(next, rule);
+            return Task.FromResult(allowed);
         }
     }
 
@@ -61,6 +118,10 @@ public sealed class InMemoryRateLimitStore : IRateLimitStore
         lock (_gate)
         {
             _entries.Remove(key);
+            if (_entries.Count < _maxEntries)
+            {
+                _saturated = false;
+            }
         }
 
         return Task.CompletedTask;
@@ -68,51 +129,45 @@ public sealed class InMemoryRateLimitStore : IRateLimitStore
 
     private long NowMs() => _time.GetUtcNow().ToUnixTimeMilliseconds();
 
+    private Entry NewEntry(RateLimitCounterState state, RateLimitRule rule)
+    {
+        var windowEnd = state.WindowStartMs + (long)rule.Window.TotalMilliseconds;
+        return new Entry(state, Math.Max(windowEnd, state.BlockedUntilMs));
+    }
+
+    private static int SaturationRetryAfterSeconds(RateLimitRule rule) =>
+        Math.Clamp((int)Math.Ceiling(rule.InitialBlock.TotalSeconds), 1, 5);
+
     private void Sweep(long nowMs)
     {
         if (_entries.Count == 0)
         {
+            _saturated = false;
             return;
         }
 
-        var nowSeconds = nowMs / 1000;
         List<string>? expired = null;
         foreach (var (key, entry) in _entries)
         {
-            if (entry.ExpiresAtEpochSeconds <= nowSeconds)
+            if (entry.ExpiresAtMs <= nowMs)
             {
                 (expired ??= new List<string>()).Add(key);
             }
         }
 
-        if (expired is null)
+        if (expired is not null)
         {
-            return;
-        }
-
-        foreach (var key in expired)
-        {
-            _entries.Remove(key);
-        }
-    }
-
-    private void EnforceBound(long nowMs, string keepKey)
-    {
-        while (_entries.Count > _maxEntries)
-        {
-            var victim = _entries
-                .Where(pair => !string.Equals(pair.Key, keepKey, StringComparison.Ordinal))
-                .OrderBy(pair => pair.Value.ExpiresAtEpochSeconds)
-                .Select(pair => pair.Key)
-                .FirstOrDefault();
-            if (victim is null)
+            foreach (var key in expired)
             {
-                return;
+                _entries.Remove(key);
             }
+        }
 
-            _entries.Remove(victim);
+        if (_entries.Count < _maxEntries)
+        {
+            _saturated = false;
         }
     }
 
-    private sealed record Entry(RateLimitCounterState State, long ExpiresAtEpochSeconds);
+    private sealed record Entry(RateLimitCounterState State, long ExpiresAtMs);
 }

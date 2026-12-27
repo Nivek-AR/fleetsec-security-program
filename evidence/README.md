@@ -1,4 +1,4 @@
-# Evidencia — bloques 1 y 2 (revisión de aislamiento de zonas y broker mTLS)
+# Evidencia — bloques 1 y 2 (revisión de aislamiento, broker mTLS y corrección V-07)
 
 Salidas limpias de la corrida de evidencia, versionadas para que el evaluador pueda revisarlas sin
 ejecutar nada. Cada archivo empieza con:
@@ -10,7 +10,7 @@ ejecutar nada. Cada archivo empieza con:
 # exit_code: código de salida real del comando
 ```
 
-- **Fecha de la corrida:** 2026-12-25 (UTC), `commit 92d71a9` (cierre de revisión del PR #1).
+- **Fecha de la corrida:** 2026-12-27 (UTC), `commit 62fc34f` (revisión PR #2: readiness atómico por operación DynamoDB, sondas directas con claves reservadas, backoff configurable y formato de summary corregido; corrida fría final exitosa).
 - **Cómo se regenera:** `bash scripts/run-evidence.sh` (levanta el compose con un comando, corre todo y
   reescribe esta carpeta).
 - **Entorno:** Docker Desktop, contenedores Linux, `.NET 10.0.401`, Python 3.13 (solo stdlib),
@@ -35,17 +35,40 @@ ejecutar nada. Cada archivo empieza con:
 | `regression-logging-v08.txt` | `python poc/tests/regression_logging.py` | 0 | 12/12: Secure solo `driver_id`; Vulnerable sigue filtrando PII (contraste) |
 | `secure-hardening-check.txt` | `python poc/tests/secure_hardening_check.py` | 0 | 21/21: 13 aserciones estáticas + 8 sondas de runtime |
 | `secure-startup-jwt-key.txt` | `python poc/tests/secure_startup.py` | 0 | 9/9: no arranca sin clave JWT / HMAC de cuenta, débil, conocida, ni con ambas iguales; arranca y valida JWT con claves válidas separadas |
-| `regression-rate-limit-v07.txt` | `python poc/tests/regression_rate_limit.py` | 0 | 21/21: capas IP / IP+cuenta / cuenta HMAC, global solo detección/alerta que no bloquea, progresivo, expiración, sin enumeración, muchas IPs contra una cuenta, 2 réplicas + DynamoDB Local |
+| `regression-rate-limit-v07.txt` | `python poc/tests/regression_rate_limit.py` | 0 | 42/42: capas IP / IP+cuenta / cuenta HMAC, global solo detección/alerta que no bloquea, progresivo, expiración, sin enumeración, muchas IPs contra una cuenta, 2 réplicas + DynamoDB Local con tablas inicializadas por el inicializador; escenario F reporta fallo explícito si alguna réplica degrada (`degraded=[0,0] store_errors=[0,0]`); degradación controlada con Dynamo inalcanzable o pausado (login legítimo 200, 429 por IP y por cuenta), dos réplicas con límites locales separados, eventos únicos sin PII, recuperación conservando contadores y volviendo al estado compartido, error permanente visible 500 y saturación de memoria acotada 429 |
+| `regression-startup-readiness.txt` | `python poc/tests/regression_startup_readiness.py` | 0 | 6/6: orden de Compose (DynamoDB Local sano por API real -> inicializador exitoso -> Secure listo), inicializador idempotente en DynamoDB Local, Secure sin operaciones de administración de tablas, arranque con DynamoDB caído vivo y listo degradado, tabla inexistente viva pero no lista (503 not_ready, payload sin infraestructura y eventos por operación read/write/delete) y regreso a listo sin reinicio (misma instancia) |
 | `regression-client-ip.txt` | `python poc/tests/regression_client_ip.py` | 0 | 4/4: XFF falsificado/rotado desde conexión no confiable no cambia la IP; prefijo falsificado no prevalece sobre IP del proxy confiable; sin proxy confiable se usa la conexión |
 | `exposure-check.txt` | `python poc/tests/exposure_check.py` | 0 | 9/9: 18000/18001/18002/18081 solo en loopback; no responden en la IP de la LAN; bindings de Docker solo en 127.0.0.1 |
 | `gitleaks-without-config.txt` | `gitleaks dir src` (sin config) | 1 | detecta la credencial sintética (`generic-api-key`, entropía 4.12) |
 | `gitleaks-with-config.txt` | `gitleaks dir src --config .gitleaks.toml` | 0 | la única excepción (valor exacto) la oculta y no hay más hallazgos |
 | `gitleaks-other-secret.txt` | `gitleaks dir local/tmp/gitleaks-probe --config .gitleaks.toml` | 1 | otro secreto distinto sigue detectándose (la excepción no es global) |
-| `dotnet-restore-locked.txt` | `dotnet restore --locked-mode` en los 6 proyectos | 0 | restore reproducible con `packages.lock.json` (incluye `FleetSec.EdgeProxy`) |
-| `dotnet-test-secure.txt` | `dotnet test tests/FleetSec.Api.Secure.Tests` | 0 | 159 pruebas (JWT, contraseñas, redirecciones, SSRF/rebinding, ForwardedHeaders, HMAC de cuenta, política del broker, global detect-only, DynamoDB Local, logging, hardening) |
+| `dotnet-restore-locked.txt` | `dotnet restore --locked-mode` en los 7 proyectos | 0 | restore reproducible con `packages.lock.json` (incluye `FleetSec.EdgeProxy` y `FleetSec.DynamoInit`) |
+| `dotnet-test-secure.txt` | `dotnet test tests/FleetSec.Api.Secure.Tests` | 0 | 198 pruebas (JWT, contraseñas, redirecciones, SSRF/rebinding, ForwardedHeaders, HMAC de cuenta, política del broker, clasificador transitorio/permanente con errores envueltos de AWS y `AggregateException`, fail-closed de permisos/configuración sin memoria local, cancelación del token por presupuesto de timeout, recuperación concurrente determinista, inicializador idempotente, expiración lógica con TTL vencido aún presente, operaciones solo de datos, readiness atómico por operación con cliente simulado que deniega GetItem/PutItem/DeleteItem por separado e integración DynamoDB Local, claves reservadas únicas/acotadas con limpieza y condiciones, recuperación selectiva con backoff/intervalo validado, concurrencia/obsolescencia, circuito, fallback acotado, conservación de contadores, global detect-only, DynamoDB Local, logging, hardening) |
 | `gitleaks-same-value-other-path.txt` | `gitleaks dir local/tmp/gitleaks-same-value --config .gitleaks.toml` | 1 | el mismo literal sintético copiado a otra ruta se sigue detectando (la única excepción está limitada a valor **y** archivo con `condition="AND"`) |
-| `lab-setup-check.txt` | `python poc/tests/lab_setup_check.py` | 0 | 24/24: compose sin variables exportadas ni `.env` ni volúmenes; `docker inspect`/`docker diff` sin secretos en entorno, mounts ni archivos (incluye claves DataProtection en memoria); privilegios mínimos verificados en inspect y runtime (sin privileged, sin host network ni Docker socket, CapDrop=ALL sin CapAdd, no-new-privileges, uid no root, CapEff vacío); broker en memoria; tras `docker compose down` sin contenedores, volúmenes, redes ni archivos; nuevo `up` regenera claves |
+| `lab-setup-check.txt` | `python poc/tests/lab_setup_check.py` | 0 | 24/24: compose sin variables exportadas ni `.env` ni volúmenes; 9 contenedores presentes (8 activos + inicializador one-shot ex `0`) sin secretos en entorno, mounts ni archivos (incluye claves DataProtection en memoria); privilegios mínimos verificados en inspect y runtime (sin privileged, sin host network ni Docker socket, CapDrop=ALL sin CapAdd, no-new-privileges, uid no root, CapEff vacío); broker en memoria; tras `docker compose down` sin contenedores, volúmenes, redes ni archivos; nuevo `up` regenera claves |
 | `secret-leak-check.txt` | `python poc/tests/secret_leak_check.py` | 0 | 3/3: ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparece en `evidence/`, `local/results`, `local/logs` ni en logs vivos de contenedores |
 
 El paso `gitleaks-without-config` y `gitleaks-other-secret` tienen `exit_code: 1` **esperado** (Gitleaks
 devuelve 1 cuando encuentra algo); el script valida explícitamente ese código.
+
+## Corridas frías consecutivas (PR #2)
+
+Cada corrida se ejecutó desde cero y en frío: se eliminaron solo contenedores, redes,
+volúmenes e imágenes del proyecto `fleetsec` (sin `docker system/volume/network/image prune` ni
+tocar recursos de otros proyectos), se levantó el compose con `--build` y se ejecutó
+`scripts/run-evidence.sh` con su propia etiqueta de corrida. Cada carpeta en `evidence/runs/run-N/`
+contiene las salidas completas de esa corrida y `summary.txt` con commit, fecha UTC, resultado del
+escenario F y código de salida. La raíz de `evidence/` corresponde a la última corrida (`run-4`).
+
+| Corrida | Fecha UTC | Commit | Resultado escenario F | Exit |
+|---|---|---|---|---|
+| `run-1` | 2026-12-26T22:49:18Z | `1ccf754` | PASS `replica1=401,401 replica2=429 degraded=[0,0] store_errors=[0,0]` | 0 |
+| `run-2` | 2026-12-26T23:02:41Z | `1ccf754` | PASS `replica1=401,401 replica2=429 degraded=[0,0] store_errors=[0,0]` | 0 |
+| `run-3` | 2026-12-26T23:16:16Z | `1ccf754` | PASS `replica1=401,401 replica2=429 degraded=[0,0] store_errors=[0,0]` | 0 |
+| `run-4` | 2026-12-27T00:14:49Z | `62fc34f` | PASS `replica1=401,401 replica2=429 degraded=[0,0] store_errors=[0,0]` | 0 |
+
+`summary.txt` de `run-1` a `run-3` conserva su formato original; el formato nuevo (resultado
+estructurado del JSON de V-07: `PASS`/`FAIL` seguido del detalle, sin pegar el nombre del escenario)
+aplica desde `run-4`. La corrida `run-4` es la corrida vigente: se ejecutó desde cero en frío y
+terminó con exit 0 a la primera. La evidencia no se modifica después de producida.
+

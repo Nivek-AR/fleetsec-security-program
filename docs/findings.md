@@ -185,11 +185,66 @@ firma, issuer, audience, lifetime y algoritmo permitido) corta la cadena complet
   recupera (`poc/tests/regression_rate_limit.py` + `RateLimitTests`).
 - **Estado compartido:** dos réplicas contra DynamoDB Local comparten tanto IP+cuenta como cuenta
   (probado en `poc/tests/regression_rate_limit.py` y `DynamoDbRateLimitStoreTests`).
+- **Degradación controlada ante falla de DynamoDB (corrección V-07):** antes una caída del almacén
+  compartido subía como `500 internal_error` y bloqueaba todos los logins. Ahora
+  `DegradingRateLimitStore` (decorador de `IRateLimitStore`; el login no conoce DynamoDB) clasifica
+  fallas **transitorias** (red, timeout, throttling tras reintentos, 5xx) y **permanentes**
+  (permisos/configuración). Las transitorias abren un circuito por réplica con timeouts cortos
+  (`AUTH_DYNAMO_TIMEOUT_MS` por defecto 3000 ms, `AUTH_DYNAMO_MAX_RETRIES` 1,
+  `AUTH_DYNAMO_BREAKER_SECONDS` 30 s) y usan `InMemoryRateLimitStore` acotada con las mismas capas
+  IP, IP+cuenta y cuenta; mientras está abierto no se consulta DynamoDB por petición y un único
+  probe controlado comprueba la recuperación. La memoria local barre vencidos, nunca expulsa
+  contadores con bloqueos activos ni no vencidos, y ante capacidad llena rechaza claves nuevas con
+  `429` temporal 1–5 s y evento `auth.rate_limit.memory_saturated` (sin 500 y sin quedar abierto).
+  Los contadores generados en degradación se conservan al recuperarse (superposición sobre DynamoDB
+  hasta expirar o resetear). Eventos estructurados solo al cambiar de estado:
+  `auth.rate_limit.degraded` y `auth.rate_limit.recovered` (motivos de baja cardinalidad, sin
+  usuarios/contraseñas/tokens/PII); las fallas permanentes se registran como
+  `auth.rate_limit.store_error ... action=fail_closed` y quedan visibles como 500 genérico sin
+  ocultarse como caída. Un error de permisos o configuración es siempre permanente aunque envuelva
+  una falla de red/E-S/timeout o venga dentro de un `AggregateException`; solo los errores de
+  servicio transitorios o de transporte abren la degradación. El presupuesto de timeout cancela el
+  token entregado al almacén compartido y, tras el enfriamiento, un único probe controlado compite
+  correctamente bajo operaciones concurrentes. **Responsabilidades y mínimo privilegio:** Secure no
+  crea ni modifica tablas ni TTL; solo usa `GetItem`, `PutItem` y `DeleteItem` sobre la tabla
+  configurada (`dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:DeleteItem` sobre su ARN en AWS,
+  sin `dynamodb:*` ni administración; Terraform/IAM queda pendiente del bloque 4). El laboratorio
+  crea la tabla y el TTL con el inicializador idempotente `FleetSec.DynamoInit` antes de iniciar
+  Secure, y la expiración lógica no depende del barrido asíncrono del TTL. **Salud vivo/listo:** el
+  proceso expone `/api/v1/health/live` (siempre 200, sin DynamoDB) y `/api/v1/health/ready` (200
+  ready/degraded en falla transitoria; 503 not_ready en error permanente o comprobación inicial
+  incompleta), sin revelar infraestructura. El listo es un estado atómico independiente por
+  operación DynamoDB (`read`/`write`/`delete`) con tickets que impiden que un resultado obsoleto pise
+  uno nuevo: el éxito de una operación nunca recupera otra, un permanente persiste hasta que esa
+  misma operación demuestre éxito y un transitorio no se vuelve permanente. Las comprobaciones
+  llaman directamente a `GetItem`, `PutItem` y `DeleteItem` (una condición no cumplida prueba el
+  permiso) con una clave reservada única por réplica/instancia, condiciones de propietario para no
+  sobrescribir ni borrar elementos ajenos, acumulación acotada, limpieza explícita y TTL de respaldo;
+  nunca tocan contadores reales. Mientras hay un fallo permanente se recompueban solo las
+  operaciones afectadas, una a la vez por operación y réplica, con timeout, intervalo configurable
+  `AUTH_DYNAMO_READINESS_INTERVAL_MS` (2000 ms por defecto, rango 500–30000 ms), backoff exponencial
+  acotado a 30 s y jitter 50–100 %; al recuperarse cesan las comprobaciones extra. Solo se registran
+  cambios de estado por operación con motivo normalizado, sin claves de prueba, tabla, PII ni
+  excepciones completas. Compose espera el healthcheck real de DynamoDB Local (`ListTables`) y la
+  finalización exitosa del inicializador antes de Secure; el ALB de AWS queda documentado como
+  pendiente del bloque 5. El límite global sigue siendo solo detección/alerta.
+  Pruebas: `RateLimitResilienceTests` (clasificación y degradación), `RateLimitOperationReadinessTests`
+  (cliente simulado que deniega GetItem/PutItem/DeleteItem por separado, estado por operación,
+  recuperación selectiva, claves reservadas/acotadas, condiciones, concurrencia/obsolescencia y
+  backoff; integración real contra DynamoDB Local), `DynamoInitTests`,
+  `DynamoDbRateLimitStoreTests` (expiración lógica con TTL vencido aún presente),
+  `poc/tests/regression_rate_limit.py` y `poc/tests/regression_startup_readiness.py` (arranque en
+  frío, inicializador idempotente, arranque con Dynamo caído, tabla inexistente no lista y regreso
+  a lista sin reinicio). ADR-0008 documenta el diseño, comparación enterprise, números elegidos y
+  el riesgo residual.
 - **Riesgo residual aceptado:** un tercero que conozca o enumere un nombre de cuenta puede causar
   demoras temporales bloqueando esa cuenta con intentos fallidos desde muchas IPs; el daño está
   acotado por el tope de espera (`AUTH_BLOCK_MAX_SECONDS`), el decaimiento y la expiración, nunca hay
   bloqueo permanente, y la detección/alerta permite responder. El compromiso se acepta frente a
-  permitir fuerza bruta distribuida ilimitada.
+  permitir fuerza bruta distribuida ilimitada. **Durante una degradación de DynamoDB los límites son
+  por réplica y no existe garantía distribuida** (cada réplica mantiene su propia memoria acotada y
+  el estado degradado no se comparte ni se reconcilia entre réplicas); la ventana está acotada por
+  el circuito y es observable por los eventos de degradación/recuperación.
 - **Configuración AWS y cliente IP:** el detalle de proxies confiables, `ForwardedHeaders` acotado y
   la topología CloudFront → ALB → ECS (incluido el ALB público de respaldo) está en
   `docs/adr/0008-rate-limiting-and-client-ip.md`.

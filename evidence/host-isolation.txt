@@ -1,6 +1,6 @@
 # command: python poc/tests/host_isolation.py --json-output local/results/host-isolation.json
-# date_utc: 2026-12-25T01:39:32Z
-# commit: 92d71a9
+# date_utc: 2026-12-27T00:11:20Z
+# commit: 62fc34f
 # exit_code: 0
 
 Caso                                                                                        Resultado Detalle

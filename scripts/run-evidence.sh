@@ -52,22 +52,61 @@ run_step() {
   fi
 }
 
+wait_http_ready() {
+  local label="$1"
+  local url="$2"
+  local max_attempts="${3:-120}"
+  local attempt
+  for attempt in $(seq 1 "$max_attempts"); do
+    if curl -fsS "$url" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "ERROR: ${label} did not become ready at ${url} within $((max_attempts / 2)) s" >&2
+  docker compose logs --tail=40 secure dynamodb-local dynamodb-init >&2 || true
+  exit 1
+}
+
 wait_healthy() {
-  local port
-  for port in 18001 18002; do
-    local ready=0
-    for _ in $(seq 1 90); do
-      if curl -fsS "http://127.0.0.1:${port}/api/v1/health" >/dev/null 2>&1; then
-        ready=1
-        break
+  wait_http_ready "vulnerable" "http://127.0.0.1:18001/api/v1/health"
+  wait_http_ready "secure ready endpoint" "http://127.0.0.1:18002/api/v1/health/ready"
+}
+
+wait_container_healthy() {
+  local name="$1"
+  local max_attempts="${2:-120}"
+  local attempt status
+  for attempt in $(seq 1 "$max_attempts"); do
+    status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$name" 2>/dev/null || true)"
+    if [ "$status" = "healthy" ]; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "ERROR: container ${name} did not become healthy within $((max_attempts / 2)) s (last status: ${status:-unknown})" >&2
+  docker logs --tail=40 "$name" >&2 || true
+  exit 1
+}
+
+wait_initializer() {
+  local attempt status exit_code
+  for attempt in $(seq 1 120); do
+    status="$(docker inspect -f '{{.State.Status}}' fleetsec-dynamodb-init 2>/dev/null || true)"
+    if [ "$status" = "exited" ]; then
+      exit_code="$(docker inspect -f '{{.State.ExitCode}}' fleetsec-dynamodb-init)"
+      if [ "$exit_code" = "0" ]; then
+        return 0
       fi
-      sleep 1
-    done
-    if [ "$ready" -ne 1 ]; then
-      echo "service on port ${port} did not become healthy" >&2
+      echo "ERROR: dynamodb-init exited with code ${exit_code}" >&2
+      docker logs --tail=40 fleetsec-dynamodb-init >&2 || true
       exit 1
     fi
+    sleep 0.5
   done
+  echo "ERROR: dynamodb-init did not finish within 60 s (last status: ${status:-unknown})" >&2
+  docker logs --tail=40 fleetsec-dynamodb-init >&2 || true
+  exit 1
 }
 
 echo "== 1/6 docker compose up --build (one command, clean environment)"
@@ -81,11 +120,17 @@ wait_healthy
 echo "== 2/6 warm-up pass (generates driver access so the real logs contain it)"
 python poc/run_pocs.py >/dev/null 2>&1 || true
 
-echo "== 3/6 clean restart and real log dump (logs stay in local/logs, never committed)"
-docker compose restart vulnerable secure >/dev/null
-wait_healthy
+echo "== 3/6 dump warm-up logs, reset clean DynamoDB table and restart APIs"
 docker compose logs --no-log-prefix vulnerable > "$LOGS/vulnerable.log"
 docker compose logs --no-log-prefix secure > "$LOGS/secure.log"
+docker compose stop secure vulnerable >/dev/null
+docker compose restart dynamodb-local >/dev/null
+wait_container_healthy fleetsec-dynamodb-local
+docker compose rm -sf dynamodb-init >/dev/null 2>&1 || true
+docker compose up -d --no-deps dynamodb-init >/dev/null
+wait_initializer
+docker compose start secure vulnerable >/dev/null
+wait_healthy
 
 echo "== 4/6 evidence steps -> ${EVIDENCE}/"
 run_step "poc-matrix" 0 python poc/run_pocs.py \
@@ -101,6 +146,7 @@ run_step "regression-logging-v08" 0 python poc/tests/regression_logging.py --jso
 run_step "secure-hardening-check" 0 python poc/tests/secure_hardening_check.py --json-output "$RESULTS/hardening.json"
 run_step "secure-startup-jwt-key" 0 python poc/tests/secure_startup.py --json-output "$RESULTS/startup.json"
 run_step "regression-rate-limit-v07" 0 python poc/tests/regression_rate_limit.py --json-output "$RESULTS/regression-rate-limit.json"
+run_step "regression-startup-readiness" 0 python poc/tests/regression_startup_readiness.py --json-output "$RESULTS/regression-startup-readiness.json"
 run_step "regression-client-ip" 0 python poc/tests/regression_client_ip.py --json-output "$RESULTS/regression-client-ip.json"
 run_step "isolation-zones" 0 python poc/tests/regression_isolation.py --json-output "$RESULTS/isolation.json"
 run_step "host-isolation" 0 python poc/tests/host_isolation.py --json-output "$RESULTS/host-isolation.json"
@@ -113,7 +159,7 @@ printf 'string api_key = "9f2c7a41d8e64b0fa3c5d1e7b8a2c4d6";\n' > local/tmp/gitl
 run_step "gitleaks-other-secret" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-probe --config .gitleaks.toml --no-banner --redact --verbose --log-level error
 python poc/tests/make_gitleaks_path_probe.py >/dev/null
 run_step "gitleaks-same-value-other-path" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-same-value --config .gitleaks.toml --no-banner --redact --verbose --log-level error
-run_step "dotnet-restore-locked" 0 bash -c "dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode && dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode && dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode && dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode && dotnet restore lab/FleetSec.EdgeProxy/FleetSec.EdgeProxy.csproj --locked-mode && dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode"
+run_step "dotnet-restore-locked" 0 bash -c "dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode && dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode && dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode && dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode && dotnet restore lab/FleetSec.EdgeProxy/FleetSec.EdgeProxy.csproj --locked-mode && dotnet restore lab/FleetSec.DynamoInit/FleetSec.DynamoInit.csproj --locked-mode && dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode"
 run_step "dotnet-test-secure" 0 env DYNAMODB_SERVICE_URL=http://127.0.0.1:18000 \
   dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj -v q --nologo
 
@@ -127,8 +173,35 @@ echo "== stop the lab"
 docker compose down >/dev/null 2>&1 || true
 
 echo
+FINAL_EXIT=0
 if [ "$STEP_FAILURES" -ne 0 ]; then
   echo "Evidence run FAILED: ${STEP_FAILURES} step(s) failed"
-  exit 1
+  FINAL_EXIT=1
+else
+  echo "Evidence run PASS: every step produced the expected exit code; outputs in ${EVIDENCE}/"
 fi
-echo "Evidence run PASS: every step produced the expected exit code; outputs in ${EVIDENCE}/"
+
+if [ -n "${EVIDENCE_RUN_LABEL:-}" ]; then
+  RUN_DIR="${EVIDENCE}/runs/${EVIDENCE_RUN_LABEL}"
+  rm -rf "$RUN_DIR"
+  mkdir -p "$RUN_DIR"
+  cp "${EVIDENCE}"/*.txt "$RUN_DIR"/
+  SCENARIO_F="$(python -c 'import json, sys
+try:
+    items = json.load(open(sys.argv[1], encoding="utf-8"))
+    item = next(x for x in items if x.get("case", "").startswith("two replicas share the IP+account rate-limit state"))
+    print(("PASS" if item.get("ok") else "FAIL") + " " + str(item.get("detail", "")))
+except Exception as exc:
+    print("FAIL scenario F result unavailable: " + type(exc).__name__)
+' "${RESULTS}/regression-rate-limit.json")"
+  {
+    echo "# run: ${EVIDENCE_RUN_LABEL}"
+    echo "# command: EVIDENCE_RUN_LABEL=${EVIDENCE_RUN_LABEL} bash scripts/run-evidence.sh"
+    echo "# date_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "# commit: ${COMMIT}"
+    echo "# scenario_f: ${SCENARIO_F}"
+    echo "# exit_code: ${FINAL_EXIT}"
+  } > "${RUN_DIR}/summary.txt"
+fi
+
+exit "$FINAL_EXIT"

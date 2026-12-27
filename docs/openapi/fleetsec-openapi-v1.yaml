@@ -30,7 +30,7 @@ paths:
     get:
       tags: [health]
       operationId: getHealth
-      summary: Estado del servicio
+      summary: Estado vivo del servicio (no depende de DynamoDB)
       security: []
       responses:
         '200':
@@ -41,6 +41,52 @@ paths:
                 type: object
                 properties:
                   status: { type: string, example: ok }
+                  service: { type: string, example: FleetSec.Api.Secure }
+                  version: { type: string, example: 1.0.0 }
+  /api/v1/health/live:
+    get:
+      tags: [health]
+      operationId: getLiveness
+      summary: Sonda de vida del proceso (independiente de DynamoDB)
+      security: []
+      responses:
+        '200':
+          description: Proceso vivo y respondiendo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string, example: FleetSec.Api.Secure }
+                  version: { type: string, example: 1.0.0 }
+  /api/v1/health/ready:
+    get:
+      tags: [health]
+      operationId: getReadiness
+      summary: Sonda de listo por operación (sin infraestructura; falla solo ante error permanente o inicio incompleto)
+      security: []
+      responses:
+        '200':
+          description: Listo; status ready normal o degraded durante una caída transitoria
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [starting, ready, degraded, not_ready], example: ready }
+                  ready: { type: boolean, example: true }
+                  service: { type: string, example: FleetSec.Api.Secure }
+                  version: { type: string, example: 1.0.0 }
+        '503':
+          description: No listo por error permanente (tabla inexistente, permisos o configuración)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: not_ready }
+                  ready: { type: boolean, example: false }
                   service: { type: string, example: FleetSec.Api.Secure }
                   version: { type: string, example: 1.0.0 }
   /api/v1/openapi.yaml:

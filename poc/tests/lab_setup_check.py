@@ -159,7 +159,19 @@ def main() -> int:
 
     # 2. running containers: inspect Docker configuration and writable layers
     containers = inspect_containers()
-    record("fleetsec lab containers are running", len(containers) == 8, f"containers={len(containers)}")
+    running_containers = [c for c in containers if (c.get("State") or {}).get("Running")]
+    init_container = next(
+        (c for c in containers if (c.get("Name") or "").lstrip("/") == "fleetsec-dynamodb-init"),
+        None,
+    )
+    init_state = (init_container or {}).get("State") or {}
+    init_ok = init_state.get("Status") == "exited" and init_state.get("ExitCode") == 0
+    record(
+        "fleetsec lab containers are running and the one-shot initializer completed successfully",
+        len(containers) == 9 and len(running_containers) == 8 and init_ok,
+        f"containers={len(containers)} running={len(running_containers)} "
+        f"init_status={init_state.get('Status')} init_exit={init_state.get('ExitCode')}",
+    )
     env_leaks = []
     mount_leaks = []
     file_leaks = []
@@ -196,6 +208,8 @@ def main() -> int:
             destination = str(mount.get("Destination") or "")
             if "docker.sock" in source or "docker.sock" in destination:
                 privilege_issues["docker_socket"].append(f"{name}:{source or destination}")
+        if not (container.get("State") or {}).get("Running"):
+            continue
         runtime = run([
             "docker", "exec", name, "sh", "-c",
             "id -u; grep -E '^(CapEff|NoNewPrivs):' /proc/self/status",
@@ -273,7 +287,7 @@ def main() -> int:
         f"issues={privilege_issues['docker_socket'] or 'none'}",
     )
     record(
-        "runtime: every container has uid!=0, empty CapEff and NoNewPrivs=1",
+        "runtime: every running container has uid!=0, empty CapEff and NoNewPrivs=1",
         not runtime_privilege_issues,
         f"issues={runtime_privilege_issues or 'none'}",
     )

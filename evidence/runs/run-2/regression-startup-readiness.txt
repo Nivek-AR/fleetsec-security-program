@@ -1,0 +1,15 @@
+# command: python poc/tests/regression_startup_readiness.py --json-output local/results/regression-startup-readiness.json
+# date_utc: 2026-12-26T22:58:18Z
+# commit: 1ccf754
+# exit_code: 0
+
+Caso                                                                                        Resultado Detalle
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+compose orders DynamoDB healthy -> initializer success -> Secure and uses real API/ready healthchecksPASS      dependencies and healthchecks match the ordered startup contract
+cold stack started DynamoDB Local healthy, initializer succeeded before Secure and Secure is readyPASS      init_exit=0 local=healthy secure=healthy init_finished=2026-12-26T22:51:24.573724249Z secure_started=2026-12-26T22:51:24.926608261Z init_logged_created=True
+table initializer creates table and TTL once and is idempotent                              PASS      first=['dynamodb.init table=fleetsec-startup-init-496266d5 result=created ttl=enabled'] second=['dynamodb.init table=fleetsec-startup-init-496266d5 result=existing ttl=already_enabled']
+Secure source performs no DynamoDB table administration operations                          PASS      admin_operation_hits=none
+app starts with DynamoDB down, is live and ready in degraded mode, and serves login         PASS      live=200 ready=200:degraded login=200 degraded_events=1
+missing table is live but not ready, and recovery to ready happens without restart          PASS      live=200 not_ready=503:not_ready:configuration recovered=200:ready same_container=True login=200
+
+Startup/readiness regression PASS: 6 of 6

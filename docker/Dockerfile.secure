@@ -14,6 +14,7 @@ RUN dotnet publish src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj -c Release
 FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:222759b391a1aaf241166672c8f99b2d4ada452e7b5319f3c6e8f265a37b5ad4 AS runtime
 WORKDIR /app
 COPY --from=build /app ./
+COPY --chmod=0555 docker/healthcheck-secure.sh /usr/local/bin/healthcheck-secure.sh
 RUN mkdir -p /app/data && chown "$APP_UID" /app/data
 ENV ASPNETCORE_URLS=http://0.0.0.0:8080 \
     FLEETSEC_DB=/app/data/fleetsec.db

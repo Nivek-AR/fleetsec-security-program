@@ -83,7 +83,7 @@ Detalles de esa única excepción:
   funcionando con la key entregada por el broker en memoria.
 - Laboratorio (revisión de aislamiento y broker mTLS, ADR-0009): dos zonas sin red compartida ni
   dependencia de arranque: `fleetsec-vulnerable-zone` (Vulnerable + `sims-vulnerable`) y
-  `fleetsec-secure-zone` (Secure + `secrets-broker` + `sims-secure` + DynamoDB Local). Las redes de
+  `fleetsec-secure-zone` (Secure + `secrets-broker` + `sims-secure` + DynamoDB Local + inicializador one-shot `dynamodb-init`, sin secretos). Las redes de
   zona e ingreso son `internal: true` y las cargas de aplicación no tienen ruta al anfitrión; solo
   dos proxies de borde de mapa fijo (`vulnerable-edge-proxy` y `secure-edge-proxy`) publican los
   puertos mínimos en `127.0.0.1` (18001/18081 y 18002/18000), sin exponer `sims-secure` ni el broker

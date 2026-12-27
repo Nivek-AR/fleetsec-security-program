@@ -44,6 +44,7 @@ SECURE_CONTAINERS = {
     "fleetsec-secrets-broker",
     "fleetsec-sims-secure",
     "fleetsec-dynamodb-local",
+    "fleetsec-dynamodb-init",
 }
 EDGE_PROXIES = {"fleetsec-vulnerable-edge-proxy", "fleetsec-secure-edge-proxy"}
 VULN_NETWORKS = {"fleetsec-vulnerable-zone", "fleetsec-vulnerable-ingress"}
@@ -167,6 +168,7 @@ def main() -> int:
         "fleetsec-secrets-broker": "secure",
         "fleetsec-sims-secure": "secure",
         "fleetsec-dynamodb-local": "secure",
+        "fleetsec-dynamodb-init": "secure",
         "fleetsec-vulnerable-edge-proxy": "vuln-edge",
         "fleetsec-secure-edge-proxy": "secure-edge",
     }
@@ -233,6 +235,7 @@ def main() -> int:
         "secrets-broker": "secure",
         "sims-secure": "secure",
         "dynamodb-local": "secure",
+        "dynamodb-init": "secure",
         "secure-edge-proxy": "secure-edge",
     }
     cross_deps = []
@@ -246,7 +249,7 @@ def main() -> int:
                 cross_deps.append(f"{service_name}->{dep}")
     record(
         "no startup dependency exists between zones",
-        not cross_deps and len(service_zones) == 8 and set((config.get("services") or {}).keys()) == set(service_zones),
+        not cross_deps and len(service_zones) == 9 and set((config.get("services") or {}).keys()) == set(service_zones),
         f"cross_zone_deps={cross_deps or 'none'} services={len(config.get('services') or {})}",
     )
 
