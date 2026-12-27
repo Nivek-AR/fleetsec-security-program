@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import copy
+import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -282,6 +284,34 @@ class RecurrentIssueTests(unittest.TestCase):
         issue = next(iter(self.store.issues.values()))
         self.assertEqual(issue["state"], "open")
         self.assertIn("fleetsec-security:medium:", issue["body"])
+
+    def test_two_real_processes_leave_single_open_medium_issue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store_dir = Path(tmp) / "store"
+            lock_path = Path(tmp) / "publisher.lock"
+            worker = Path(__file__).resolve().parent / "publisher_worker.py"
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, str(worker), str(store_dir), str(lock_path), str(run_id)],
+                    cwd=str(SECURITY_DIR.parents[1]),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for run_id in (20, 21)
+            ]
+            for proc in procs:
+                stdout, stderr = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 0, stdout + stderr)
+            issue_files = list((store_dir / "issues").glob("*.json"))
+            self.assertEqual(len(issue_files), 1)
+            issue = json.loads(issue_files[0].read_text(encoding="utf-8"))
+            self.assertEqual(issue["state"], "open")
+            self.assertIn("fleetsec-security:medium:", issue["body"])
+            self.assertTrue("runs/20" in issue["body"] or "runs/21" in issue["body"])
+            comments = list((store_dir / "comments").glob("*.json"))
+            self.assertEqual(len(comments), 1)
+            self.assertEqual(json.loads(comments[0].read_text(encoding="utf-8")), [])
 
     def test_api_errors_propagate_and_are_not_success(self):
         self.client.fail_on = "POST /repos/"
