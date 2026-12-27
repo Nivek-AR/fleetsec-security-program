@@ -23,6 +23,9 @@ permisos de escritura.
    `security-policy.yml` desde `main` con `permissions: statuses: write` (y solo lectura del resto) y
    `ref: main` en el checkout. No existe ningún check run con ese nombre. El ruleset acepta ese
    contexto únicamente desde la integración de GitHub Actions, verificada por API antes de fijarla.
+   El ruleset exige **1 aprobación de CODEOWNERS** para un PR normal; las **2 aprobaciones**
+   validadas de `jeralingfree-alt` y `jeralingpro-alt` se exigen solo en el flujo de break-glass a
+   través de `security-policy`, no en el conteo general del ruleset.
 3. **El publicador re-evalúa todo desde main:** verifica el repositorio, nombre y ruta del workflow
    de origen, evento y que el run esté completado; consulta los jobs reales y exige el artefacto de
    cada job esperado con `report.json` válido, `complete=true`, commit igual al SHA objetivo y
@@ -62,8 +65,9 @@ permisos de escritura.
    aprobaciones vigentes de cuentas distintas verificadas por ID (`jeralingfree-alt` 373279215 y
    `jeralingpro-alt` 373278785), con acceso de escritura, dueñas CODEOWNERS de los archivos
    afectados, ninguna autora del PR, última review `APPROVED` y `commit_id` igual al
-   `pull_request.head.sha` actual. Una review posterior que pide cambios o descarta invalida. Los
-   forks no pueden usar break-glass y un PR de fork que falla un escáner no es integrable.
+   `pull_request.head.sha` actual. Una review posterior que pide cambios o descarta invalida; una
+   review `COMMENTED` no cambia el estado de la última revisión. Los forks no pueden usar
+   break-glass y un PR de fork que falla un escáner no es integrable.
 6. **Reevaluación de vencimiento:** la cola de merge no está disponible en repos de cuenta personal.
    `security-policy.yml` corre cada 15 minutos desde `main`, reevalúa los PR abiertos y actualiza el
    mismo estado `security-policy` sobre el SHA actual cuando vence la excepción o cambia una

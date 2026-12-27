@@ -52,8 +52,12 @@ JWT, Bearer ni cabeceras Authorization.
   errores y consistencia con la conclusión de cada job. Un job `failure` no explicado por hallazgos,
   `cancelled`, `timed_out`, `skipped` o un artefacto ausente bloquea.
 - `build-and-test` en rojo nunca se salta con break-glass; `expected-detection` y `sbom` tampoco.
+- Un PR de fork sin `workflow_run.pull_requests` se resuelve por repositorio/rama de origen, SHA,
+  repositorio destino y base `main`, exigiendo un único PR abierto; cero o varias coincidencias
+  fallan cerrado. El SHA del run se compara con el HEAD actual antes de procesar y antes de publicar;
+  si el PR avanzó, el resultado viejo no publica sobre el HEAD nuevo.
 - El ruleset preparado está en `.github/security/ruleset-main.json` (NO aplicado antes del merge):
-  PR obligatorio, 2 aprobaciones, revisión de CODEOWNERS, descarte de aprobaciones viejas,
+  PR obligatorio, **1 aprobación de CODEOWNERS** para un PR normal, descarte de aprobaciones viejas,
   aprobación posterior al último push, checks requeridos `security-policy` y `build-and-test`
   aceptados desde GitHub Actions (`integration_id: 15368`, a confirmar contra el creador real del
   estado antes de aplicar), sin force push, sin borrado y sin bypass administrativo.
@@ -73,7 +77,9 @@ ADR-0012). El publicador exige:
 - Dos aprobaciones vigentes de `jeralingfree-alt` (id 373279215) y `jeralingpro-alt` (id 373278785):
   IDs verificados por API, cuentas distintas con permiso de escritura, no autoras del PR, dueñas
   CODEOWNERS de todos los archivos afectados, última review `APPROVED` con `commit_id` igual al
-  `pull_request.head.sha` actual. Una review posterior que pide cambios o descarta invalida.
+  `pull_request.head.sha` actual. Una review posterior que pide cambios o descarta invalida; una
+  review `COMMENTED` no cambia el estado. Estas 2 aprobaciones se validan solo en el break-glass a
+  través de `security-policy`; el ruleset normal exige 1 aprobación de CODEOWNERS.
 - Los forks no pueden usar break-glass; un PR de fork que falla un escáner no es integrable.
 
 Reevaluación programada: `*/15 * * * *` desde `main`. Plazo máximo de excepción: **24 horas**. Ventana
@@ -174,7 +180,7 @@ Ambos runs terminaron con los 11 jobs en success y quedan muy por debajo del obj
 No se declaran PASS porque requieren workflows en `main`, ruleset activo o las cuentas de Kevin:
 
 1. Publicación real del estado `security-policy` desde `main` y verificación por API de qué aplicación lo crea; fijar `integration_id` en el ruleset.
-2. Aplicación y prueba real del ruleset de `main` (PR obligatorio, 2 aprobaciones, CODEOWNERS, dismiss stale, last push approval, sin force push/borrado/bypass).
+2. Aplicación y prueba real del ruleset de `main` (PR obligatorio, 1 aprobación CODEOWNERS, dismiss stale, last push approval, sin force push/borrado/bypass).
 3. Verificación real de que un escáner `skipped`/informe ausente deja `security-policy` en failure y bloquea el merge.
 4. Verificación real de que un PR que modifica evaluador/parser/política queda bloqueado sin aprobación CODEOWNERS.
 5. Issue MEDIUM real (creación/actualización idempotente en corridas consecutivas) e Issue CRITICAL automático.

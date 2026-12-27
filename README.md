@@ -622,16 +622,19 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   ADR-0012), vida máxima 24 h, hallazgos exactos, Issue CRITICAL abierto que los referencia, dos
   aprobaciones vigentes sobre el `pull_request.head.sha` de `jeralingfree-alt` (id 373279215) y
   `jeralingpro-alt` (id 373278785), cuentas distintas con escritura, no autoras, dueñas CODEOWNERS;
-  forks sin break-glass. Reevaluación programada cada 15 minutos; ventana de detección del
-  vencimiento hasta 15 minutos más retraso del scheduler.
+  una review `COMMENTED` no cambia el estado de la última revisión; forks sin break-glass.
+  Reevaluación programada cada 15 minutos; ventana de detección del vencimiento hasta 15 minutos más
+  retraso del scheduler.
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
   demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
   Kevin con esas cuentas; no se usan sus credenciales.
 - **Ruleset preparado (no aplicado antes del merge):** `.github/security/ruleset-main.json` con PR
-  obligatorio, 2 aprobaciones, CODEOWNERS, descarte de aprobaciones viejas, aprobación posterior al
-  último push, checks requeridos `security-policy` y `build-and-test`, sin force push, sin borrado y
-  sin bypass administrativo. El estado `security-policy` debe aceptarse solo desde GitHub Actions
-  (verificar por API qué aplicación lo crea antes de aplicar).
+  obligatorio, **1 aprobación de CODEOWNERS** para un PR normal, descarte de aprobaciones viejas,
+  aprobación posterior al último push, checks requeridos `security-policy` y `build-and-test`, sin
+  force push, sin borrado y sin bypass administrativo. Las 2 aprobaciones validadas de break-glass
+  se exigen solo a través de `security-policy`, no en el conteo general del ruleset. El estado
+  `security-policy` debe aceptarse solo desde GitHub Actions (verificar por API qué aplicación lo
+  crea antes de aplicar).
 - **Bootstrap:** `main` no tenía `.github/` al iniciar el bloque. Antes del merge se ejecutan scans,
   unitarias, regresión, fixtures y negativos independientes; quedan para después del merge la
   activación/verificación real del ruleset, del estado `security-policy`, de los Issues MEDIUM y

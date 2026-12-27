@@ -229,7 +229,7 @@
     ],
     "security_context": "security-policy",
     "expected_integration_id": 15368,
-    "required_approving_review_count": 2
+    "required_approving_review_count": 1
   },
   "timing": {
     "max_pipeline_minutes": 15
