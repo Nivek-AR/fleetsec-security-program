@@ -189,6 +189,12 @@ app.Use(async (ctx, next) =>
         ctx.Response.Headers["Vary"] = "Origin";
     }
 
+    if (ctx.Request.Path.StartsWithSegments("/api/v1/vehicles"))
+    {
+        ctx.Response.Headers["Access-Control-Allow-Origin"] = "*";
+        ctx.Response.Headers["Access-Control-Allow-Credentials"] = "true";
+    }
+
     if (HttpMethods.IsOptions(ctx.Request.Method))
     {
         ctx.Response.StatusCode = StatusCodes.Status204NoContent;
