@@ -1,0 +1,38 @@
+name: Security Medium Issues Publisher
+
+on:
+  workflow_run:
+    workflows: ["Security Scan"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: security-medium-issues
+  cancel-in-progress: false
+
+jobs:
+  publish-medium:
+    name: publish-medium
+    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Publish or update MEDIUM issues from sanitized ZAP report
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: python .github/security/publish_medium_issues.py --security-dir .github/security
