@@ -111,12 +111,17 @@ respuesta de la API dañada o incompleta falla cerrado y no confirma ni se toma 
 duplicado; una corrida completa que no es nuestro vigilante (otra rama, otro workflow, título que no
 corresponde) se ignora. También es dañado y falla cerrado: `workflow_dispatch` sin `head_branch`,
 `completed` con `conclusion` nula o fuera de los valores reales de la API, no completada con
-`conclusion` no nula, `status`/`conclusion` fuera de los valores reales, o `created_at` inválido. El
-inventario de corridas se lee paginado completo (dedupe por `id` entre páginas; tope
-`inventory_max_pages=50`) con ventana de `max_lifetime_hours + max_chunks × max_chunk_minutes/60 +
-inventory_margin_hours` = 53.5 h: las activas se conservan siempre y las completadas fuera de
-ventana se ignoran; un error de página, respuesta malformada o límite de páginas alcanzado falla
-cerrado con error explícito y nunca se interpreta como ausencia de vigilante. Si la confirmación
+`conclusion` no nula, `status`/`conclusion` fuera de los valores reales (`action_required` es solo
+conclusión válida con `status=completed`, nunca status), o `created_at` inválido. El inventario usa
+dos consultas acotadas: (a) ventana de 53.5 h (`max_lifetime_hours` 24 + cadena máxima 27.5 +
+`inventory_margin_hours` 2) filtrada por `created`; y (b) una consulta por status activo real
+(`queued`, `in_progress`, `waiting`, `pending`, `requested`) para corridas activas más antiguas que
+la ventana. Cada consulta pagina `per_page=100` contra `total_count` (tope 1.000 resultados / 10
+páginas), dedupe por `id` y fallo cerrado explícito por error de página, `total_count` >1.000,
+conteo inconsistente, respuesta malformada o tope alcanzado; `list_watchdog_runs` siempre lanza error
+explícito y nunca confunde fallo con inventario vacío. El tramo que cubre el vencimiento duerme hasta
+`expires_at` + 30 s (`expiry_verify_margin_seconds`), recalcula lo que falta al despertar, hace la
+verificación final después del margen y publica `failure` en esa misma corrida sin encadenar. Si la confirmación
 falta, la corrida no está visible o el
 despacho falla, se publica `failure` (`blocked: break-glass watchdog not confirmed`) sobre el SHA
 exacto. El plan se evalúa por PR y un error en un PR no impide armar el vigilante de otro. El
@@ -144,6 +149,47 @@ plan y termina en exit 1 después de publicar el resto, dejando el error visible
 vigilantes existentes falla, no se despacha y ese PR queda sin verde (`failure` verificable). En el
 supervisor, un fallo al leer la corrida o el PR (`run_unreadable`/`pr_unreadable`) termina en error
 con exit 1, no en skipped.
+
+## Consumo de API y límites de tasa
+
+Límite de referencia: el `GITHUB_TOKEN` de GitHub Actions tiene **1.000 solicitudes por hora por
+repositorio**, compartido por todos los workflows del repositorio
+(https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication#rate-limits
+y https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Máximo de
+paginación: 100 resultados por página y 1.000 resultados por consulta filtrada
+(https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api). La consulta
+`created` usa la sintaxis de fechas de búsqueda
+(https://docs.github.com/en/search-github/getting-started-with-searching-on-github/understanding-the-search-syntax#query-for-dates)
+y los filtros `event`/`status`/`created` están documentados en
+https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#list-workflow-runs-for-a-workflow.
+
+Con la configuración real (`inventory_max_results=1000`, `inventory_max_pages=10`,
+`verify_attempts=3`, `confirm_attempts=10`, 12 jobs requeridos, 1 artefacto extra sbom, 2
+aprobadores, 5 chunks de 330 min), `watchdog_api_budget(policy)` calcula el máximo teórico:
+
+| Operación | Llamadas máximas | Cálculo |
+|---|---:|---|
+| Inventario por sondeo / snapshot | 60 | 6 consultas (1 `created` + 5 status activos) × 10 páginas |
+| Despacho (incluye confirmación) | 722 | resolver 1 + existente 60 + snapshot 60 + POST 1 + 10 sondeos × 60 |
+| Tramo de vigilancia (con reintentos y dos verificaciones) | 559 | duplicado 61 + 2 × (PR+archivo máx. 6 + evaluación máx. 243) |
+| Cadena completa (27.5 h, 5 chunks, 4 chains, publicación/finalize) | 6.951 | ~253 llamadas/hora promedio contra 1.000/hora |
+
+Margen de la operación individual máxima: **278 llamadas** (722 de 1.000), con **200 reservadas**
+para los demás workflows del repositorio (`api_reserve_requests`) y 78 de colchón adicional. La
+prueba `WatchdogApiBudgetTests` usa la configuración real y falla si algún máximo supera
+`api_hourly_limit - api_reserve_requests` o si la cadena excede el presupuesto por hora disponible.
+
+Ante **403/429 por límite de API**, `common.GitHubClient` no reintenta de forma agresiva: hace como
+máximo **un** reintento y solo si `Retry-After` (segundos o fecha HTTP) o `X-RateLimit-Reset` indica
+una espera que quepa en `GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS` (60 s por defecto, menor al timeout
+mínimo de job de 4 min). Si no hay espera utilizable, la espera excede el presupuesto o el límite
+persiste tras el reintento, lanza `PipelineError` y el flujo falla cerrado sin aceptar ninguna
+confirmación positiva ni publicar éxito. El margen de verificación de vencimiento (30 s) cabe
+holgadamente en el timeout de 355 min del job `watch`.
+
+**Riesgo residual de plataforma:** la latencia de la cola de GitHub entre tramos encadenados puede
+demorar el arranque del tramo siguiente; el tramo que cubre el vencimiento no depende de encadenar
+porque verifica vencido y publica `failure` en la misma corrida.
 
 Cuentas: `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona; demuestran
 el mecanismo técnico y no constituyen segregación real de funciones. Un PR de fork nunca usa

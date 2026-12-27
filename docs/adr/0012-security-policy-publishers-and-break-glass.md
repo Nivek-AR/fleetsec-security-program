@@ -106,14 +106,27 @@ permisos de escritura.
      `workflow_id`, `path`, `event`, `display_title`, `created_at` válido, `repository` o
      `head_branch`; un `completed` con `conclusion` nula o fuera de los valores reales de la API; una
      corrida no completada con `conclusion` no nula; o `status`/`conclusion` fuera de los valores
-     reales de la API. El inventario de corridas se lee paginado completo (`per_page=100`, dedupe por
-     `id` entre páginas, límite `inventory_max_pages=50`), con ventana de relevancia
-     `max_lifetime_hours (24) + max_chunks(5) × max_chunk_minutes(330)/60 (27.5) +
-     inventory_margin_hours(2) = 53.5 h`; las corridas activas se conservan siempre aunque su fecha
-     quede fuera de la ventana, y las completadas fuera de la ventana se ignoran. Si falla una
-     página, la respuesta es malformada o se alcanza el límite de páginas, falla cerrado con error
-     explícito: una lectura parcial nunca se trata como inventario completo ni como ausencia de
-     vigilante. Identidad y estado se evalúan por separado: la confirmación exige identidad + corrida visible; el sondeo posterior al
+     reales de la API (`action_required` es solo `conclusion` con `status=completed`, nunca
+     `status`). El inventario de corridas usa dos consultas acotadas: (a) ventana de 53.5 h
+     (`max_lifetime_hours` 24 + `max_chunks`×`max_chunk_minutes`/60 27.5 + `inventory_margin_hours` 2)
+     filtrada por `created`, y (b) una consulta por cada status activo real
+     (`queued`, `in_progress`, `waiting`, `pending`, `requested`) para encontrar corridas activas más
+     antiguas que la ventana. Cada consulta pagina `per_page=100` hasta `total_count`, con tope
+     `inventory_max_results=1000` / `inventory_max_pages=10`, dedupe global por `id` y fallo cerrado
+     explícito por error de página, `total_count` mayor a 1.000, conteo inconsistente, respuesta
+     malformada o tope alcanzado; una lectura parcial nunca se trata como inventario completo ni
+     como ausencia de vigilante (contrato de `list_watchdog_runs`: siempre error explícito, nunca
+     `[]` silencioso). Las completadas fuera de ventana se ignoran y las activas se conservan. El
+     tramo que cubre el vencimiento espera en bucle hasta `expires_at` + `expiry_verify_margin_seconds`
+     (30 s, dentro del timeout de 355 min del job), hace la verificación final después del margen y
+     publica `failure` en esa misma corrida sin encadenar; ningún tramo publica éxito terminal con el
+     vencimiento sin verificar. Ante 403/429 por rate limit se hace como máximo un reintento
+     respetando `Retry-After` o `X-RateLimit-Reset` solo si cabe en el presupuesto de espera
+     (`GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS`, 60 s por defecto, menor que el job mínimo de 4 min); si
+     no cabe o el límite persiste, falla cerrado sin confirmación positiva. El presupuesto máximo de
+     llamadas por despacho (722), sondeo (60), tramo (559) y cadena completa (6951 sobre 27.5 h) se
+     detalla en `docs/security-pipeline.md` con test sobre la configuración real. Identidad y estado
+     se evalúan por separado: la confirmación exige identidad + corrida visible; el sondeo posterior al
      POST captura los IDs existentes para la correlación antes de despachar y confirma solo una
      corrida nueva, con identidad exacta y estado activo o `completed`/`success`; si no aparece
      dentro del límite falla para que `finalize` publique `failure` (igual en el despacho inicial del
@@ -183,8 +196,10 @@ permisos de escritura.
    corridas con la misma clave y tramo quedan excluidas por el grupo de concurrencia de GitHub (una
    corre y la otra espera o se cancela, sin cadena ni éxito duplicados; no hay bloqueo propio). El
    cron `*/15 * * * *` permanece solo como respaldo best-effort. El
-     riesgo residual es únicamente de plataforma: que GitHub no ejecute el supervisor o rechace la
-     escritura del estado. MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas
+     riesgo residual de plataforma incluye que GitHub no ejecute el supervisor o rechace la
+     escritura del estado, y la latencia de la cola entre tramos encadenados (el tramo siguiente
+     puede demorar en arrancar después de que el anterior encadena; por eso el tramo que cubre el
+     vencimiento verificando el vencimiento publica failure en la misma corrida sin encadenar). MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas
      completadas no procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados
      obsoletos.
 7. **Honestidad de cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma
