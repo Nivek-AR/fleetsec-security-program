@@ -156,6 +156,19 @@ cerrados sin merge. Los PR temporales #4 y #5 quedaron `CLOSED` sin merge.
 | Negativo detección esperada perdida (regla rota) | `e29c840` (PR #5 cerrado) | Semgrep 1.190.0 | `expected-detection` falla | failure: `expected Semgrep rule did not detect src/FleetSec.Api.Vulnerable/FleetPay.cs: fleetsec-csharp-hardcoded-credential` | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221/job/160936292087) |
 | Negativo escáner saltado / informe ausente | `e29c840` (PR #5 cerrado) | workflow + evaluator | gitleaks skipped no produce reporte y el evaluador lo marca missing (bloqueo real de status pendiente post-merge) | job gitleaks skipped; `policy-evaluator` reporta `pipeline:missing-report:gitleaks` e `invalid-report:expected-detection`; prueba sin informes marca 10 missing | [run](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221) / [job missing](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936291900) |
 
+### Duración medida
+
+Medición punta a punta desde `createdAt` del run de PR #3 hasta el último job completado del workflow
+(`updatedAt`); la publicación del estado `security-policy` no existe en `main` antes del merge y se
+medirá en el paso posterior al merge.
+
+| Condición | Commit | Run | Inicio UTC | Fin UTC | Duración |
+|---|---|---|---|---|---|
+| Sin caché (0 cachés en el repo antes del run, restores `Cache not found`) | `15e467f` | [52049834901](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049834901) | 03:20:10Z | 03:21:49Z | 99 s (1m 39s) |
+| Con caché (restores `Cache restored successfully`) | `49c4374` | [52049044031](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031) | 03:12:38Z | 03:14:32Z | 114 s (1m 54s) |
+
+Ambos runs terminaron con los 11 jobs en success y quedan muy por debajo del objetivo de 15 minutos.
+
 ### Verificaciones pendientes después del merge (bootstrap)
 
 No se declaran PASS porque requieren workflows en `main`, ruleset activo o las cuentas de Kevin:

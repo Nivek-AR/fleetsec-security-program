@@ -30,6 +30,15 @@ son el único cómputo disponible (costo cero, sin AWS/OIDC).
    (primera corrida) y con caché (segunda corrida) en el reporte del bloque. El objetivo de 15
    minutos se verifica sobre el PR real.
 
+## Medición real (PR #3, 2026-12-27)
+
+- **Sin caché:** run `52049834901` (commit `15e467f`), 0 cachés restauradas, 99 s (1m 39s) de
+  `createdAt` a `updatedAt`, 11/11 jobs success.
+- **Con caché:** run `52049044031` (commit `49c4374`), cachés NuGet/pip/Trivy/Gitleaks restauradas,
+  114 s (1m 54s), 11/11 jobs success.
+- La publicación `security-policy` aún no corre en `main` antes del merge; su tiempo se incorporará
+  en la verificación posterior al merge. Ambos valores están muy por debajo de 15 minutos.
+
 ## Consecuencias
 
 - Si el pipeline excede 15 minutos, se ajusta la política de ZAP y se declara el trade-off, nunca se
