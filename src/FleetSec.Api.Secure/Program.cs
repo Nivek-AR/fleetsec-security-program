@@ -164,9 +164,12 @@ app.Use(async (ctx, next) =>
 {
     var headers = ctx.Response.Headers;
     headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
-    headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'";
+    if (!ctx.Request.Path.StartsWithSegments("/api/v1/vehicles"))
+    {
+        headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'";
+        headers["X-Frame-Options"] = "DENY";
+    }
     headers["X-Content-Type-Options"] = "nosniff";
-    headers["X-Frame-Options"] = "DENY";
     headers["Referrer-Policy"] = "no-referrer";
     headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()";
     headers["Cache-Control"] = "no-store";
