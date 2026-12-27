@@ -197,3 +197,5 @@ No se declaran PASS porque requieren workflows en `main`, ruleset activo o las c
 6. Break-glass real con aprobaciones de Kevin usando `jeralingfree-alt` y `jeralingpro-alt`: sin excepción bloquea; 1 aprobación bloquea; 2 válidas pasan; aprobación anterior a push nuevo no cuenta; hallazgo no listado bloquea; excepción vencida bloquea por el ruleset real; build en rojo nunca se salta; fork no puede usar break-glass.
 7. Reevaluación programada del vencimiento actualizando el mismo estado sobre el SHA (ventana <=15 min + retraso del scheduler).
 8. Medición con publicación de estado incluida (pre-merge se mide hasta el fin del workflow; la publicación `security-policy` no está en `main` todavía).
+
+<!-- phase B ruleset smoke test: temporary PR, never merged -->
