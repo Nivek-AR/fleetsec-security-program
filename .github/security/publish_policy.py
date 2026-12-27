@@ -11,6 +11,7 @@ import re
 import sys
 import time
 import urllib.parse
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -613,6 +614,17 @@ def break_glass_watchdog_key(pr_number: int, head_sha: str, expires_at: str, exc
 
 ACTIVE_WATCHDOG_STATUSES = {"queued", "in_progress", "waiting", "pending", "requested", "action_required"}
 WATCHDOG_RUN_STATUSES = ACTIVE_WATCHDOG_STATUSES | {"completed"}
+WATCHDOG_RUN_CONCLUSIONS = {
+    "success",
+    "failure",
+    "neutral",
+    "cancelled",
+    "skipped",
+    "timed_out",
+    "action_required",
+    "stale",
+    "startup_failure",
+}
 WATCHDOG_TITLE_RE = re.compile(r"^Break-glass watchdog pr=([0-9]+) sha=([0-9a-f]{40}) key=([0-9a-f]{32}) chunk=([0-9]+)$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEY_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -666,22 +678,79 @@ def validate_watchdog_descriptor(policy: dict, descriptor: object) -> dict:
     }
 
 
-def list_watchdog_runs(client: GitHubClient, policy: dict, *, raise_errors: bool = False) -> list[dict]:
-    workflow_file = str(policy["break_glass"]["watchdog"]["workflow_file"])
+def watchdog_inventory_window_hours(policy: dict) -> float:
+    """Relevant watchdog period: exception lifetime + max chain lifetime + documented margin."""
+    cfg = policy["break_glass"]["watchdog"]
+    max_lifetime_hours = float(policy["break_glass"].get("max_lifetime_hours", 24))
+    max_active_hours = int(cfg.get("max_chunks", 1)) * int(cfg.get("max_chunk_minutes", 0)) / 60.0
+    margin_hours = float(cfg.get("inventory_margin_hours", 2))
+    return max_lifetime_hours + max_active_hours + margin_hours
+
+
+def watchdog_inventory_window_start(policy: dict, now: datetime | None = None) -> datetime:
+    base = now or utcnow()
+    return base - timedelta(hours=watchdog_inventory_window_hours(policy))
+
+
+def _watchdog_run_outside_inventory_window(policy: dict, run: object, window_start: datetime) -> bool:
+    if not watchdog_run_record_complete(run):
+        return False
+    if str((run or {}).get("status") or "") in ACTIVE_WATCHDOG_STATUSES:
+        return False
     try:
-        data = client.request(
-            "GET",
-            f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?event=workflow_dispatch&per_page=100",
-        )
-    except Exception:
+        created = parse_iso(str((run or {}).get("created_at") or ""))
+    except PipelineError:
+        return False
+    return created < window_start
+
+
+def list_watchdog_runs(
+    client: GitHubClient,
+    policy: dict,
+    *,
+    raise_errors: bool = False,
+    now: datetime | None = None,
+) -> list[dict]:
+    """Return a complete deduplicated watchdog inventory; partial reads fail closed."""
+    workflow_file = str(policy["break_glass"]["watchdog"]["workflow_file"])
+    max_pages = max(1, int(policy["break_glass"]["watchdog"].get("inventory_max_pages", 50)))
+    per_page = 100
+    window_start = watchdog_inventory_window_start(policy, now)
+    seen_ids: set[int] = set()
+    collected: list[dict] = []
+    for page in range(1, max_pages + 1):
+        try:
+            data = client.request(
+                "GET",
+                f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?event=workflow_dispatch&per_page={per_page}&page={page}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            if raise_errors:
+                raise PipelineError(f"watchdog runs page {page} unreadable: {type(exc).__name__}") from exc
+            return []
+        if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
+            if raise_errors:
+                raise PipelineError(f"invalid watchdog runs response on page {page}")
+            return []
+        batch = data["workflow_runs"]
+        for run in batch:
+            run_id = run.get("id") if isinstance(run, dict) else None
+            if isinstance(run_id, int) and not isinstance(run_id, bool) and run_id > 0:
+                if run_id in seen_ids:
+                    continue
+                seen_ids.add(run_id)
+            collected.append(run)
+        if len(batch) < per_page:
+            break
+    else:
         if raise_errors:
-            raise
+            raise PipelineError(
+                f"watchdog runs inventory page limit exceeded ({max_pages} pages)"
+            )
         return []
-    if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
-        if raise_errors:
-            raise PipelineError("invalid watchdog runs response")
-        return []
-    return data["workflow_runs"]
+    return [
+        run for run in collected if not _watchdog_run_outside_inventory_window(policy, run, window_start)
+    ]
 
 
 def watchdog_workflow_path(policy: dict) -> str:
@@ -706,7 +775,7 @@ def resolve_watchdog_workflow_id(client: GitHubClient, policy: dict) -> tuple[in
 
 
 def watchdog_run_record_complete(run: object) -> bool:
-    """True when the API entry has the complete structural fields required to classify it."""
+    """True only for a structurally complete, internally consistent API run record."""
     if not isinstance(run, dict):
         return False
     run_id = run.get("id")
@@ -716,7 +785,10 @@ def watchdog_run_record_complete(run: object) -> bool:
     if not isinstance(status, str) or status not in WATCHDOG_RUN_STATUSES:
         return False
     conclusion = run.get("conclusion")
-    if conclusion is not None and not isinstance(conclusion, str):
+    if status == "completed":
+        if not isinstance(conclusion, str) or conclusion not in WATCHDOG_RUN_CONCLUSIONS:
+            return False
+    elif conclusion is not None:
         return False
     workflow_id = run.get("workflow_id")
     if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id <= 0:
@@ -724,10 +796,15 @@ def watchdog_run_record_complete(run: object) -> bool:
     for field in ("path", "event", "display_title"):
         if not isinstance(run.get(field), str) or not run.get(field):
             return False
-    if "head_branch" not in run:
-        return False
     head_branch = run.get("head_branch")
-    if head_branch is not None and not isinstance(head_branch, str):
+    if not isinstance(head_branch, str) or not head_branch:
+        return False
+    created_at = run.get("created_at")
+    if not isinstance(created_at, str) or not created_at:
+        return False
+    try:
+        parse_iso(created_at)
+    except PipelineError:
         return False
     repository = run.get("repository")
     if not isinstance(repository, dict):
@@ -813,6 +890,9 @@ def list_validated_watchdog_runs(
     try:
         runs = list_watchdog_runs(client, policy, raise_errors=True)
     except Exception as exc:  # noqa: BLE001
+        detail = str(exc).strip()
+        if isinstance(exc, PipelineError) and detail:
+            return [], f"runs_unreadable: {sanitize_description(detail)}"
         return [], f"runs_unreadable: {type(exc).__name__}"
     entries: list[dict] = []
     for run in runs:

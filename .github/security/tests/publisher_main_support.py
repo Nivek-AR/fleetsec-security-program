@@ -52,6 +52,9 @@ class FakeGitHubAPI:
         self.api_errors: list[str] = []
         self.watchdog_runs: list[dict] = []
         self.watchdog_runs_response: object = _UNSET
+        self.watchdog_page_failures: dict[int, Exception | str] = {}
+        self.watchdog_page_responses: dict[int, object] = {}
+        self.watchdog_page_size: int | None = None
         self.workflow_lookup_id = WATCHDOG_WORKFLOW_ID
         self.workflow_lookup_path: str | None = None
         self.workflow_lookup_response: object = _UNSET
@@ -408,10 +411,24 @@ class FakeGitHubAPI:
                     "state": "active",
                 }
             if p.startswith(workflow_prefix) and p.endswith("/runs"):
+                page = int((q.get("page") or ["1"])[0])
+                per_page = int((q.get("per_page") or ["100"])[0])
+                if self.watchdog_page_size is not None:
+                    per_page = int(self.watchdog_page_size)
+                if page in self.watchdog_page_failures:
+                    failure = self.watchdog_page_failures[page]
+                    if isinstance(failure, BaseException):
+                        raise failure
+                    raise common.PipelineError(str(failure))
+                if page in self.watchdog_page_responses:
+                    response = self.watchdog_page_responses[page]
+                    return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
                 if self.watchdog_runs_response is not _UNSET:
                     response = self.watchdog_runs_response
                     return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
-                return {"workflow_runs": [copy.deepcopy(run) for run in self.watchdog_runs]}
+                start = max(0, (page - 1) * per_page)
+                batch = self.watchdog_runs[start : start + per_page]
+                return {"workflow_runs": [copy.deepcopy(run) for run in batch]}
             if p.startswith(f"/repos/{self.repo}/branches/"):
                 branch = unquote(p.rsplit("/", 1)[-1])
                 if branch not in self.branch_heads:

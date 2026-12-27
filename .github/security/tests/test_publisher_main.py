@@ -668,6 +668,96 @@ class PublishPolicyMainTests(PublisherMainCase):
         self.assertEqual(self.api.workflow_dispatches, [])
 
 
+    def test_pull_request_review_confirms_watchdog_run_on_later_page(self):
+        exception = self.add_valid_break_glass()
+        expected_key = publish_policy.break_glass_watchdog_key(
+            17, HEAD, exception["expires_at"], exception
+        )
+        for index in range(150):
+            self.api.add_watchdog_run(
+                17,
+                HEAD,
+                "d" * 32,
+                1,
+                status="completed",
+                conclusion="success",
+                run_id=700000 + index,
+                head_branch="develop",
+            )
+        rc, out, err, result = self.call_main(
+            publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["results"][0]["state"], "success")
+        self.assertEqual(result["results"][0]["watchdog"], "dispatch_required")
+        self.assertEqual(len(self.api.workflow_dispatches), 1)
+        self.assertEqual(
+            self.api.workflow_dispatches[0]["inputs"]["watchdog_key"], expected_key
+        )
+        new_runs = [run for run in self.api.watchdog_runs if int(run["id"]) == 9000]
+        self.assertEqual(len(new_runs), 1)
+        self.assertTrue(
+            any(
+                status["state"] == "success" and status["sha"] == HEAD
+                for status in self.api.statuses
+            )
+        )
+
+    def test_pull_request_review_inventory_errors_fail_closed_without_dispatch(self):
+        for case in ("malformed_page2", "damaged_record"):
+            with self.subTest(case=case):
+                self.api = FakeGitHubAPI(self.policy)
+                self.add_valid_break_glass()
+                if case == "malformed_page2":
+                    for index in range(100):
+                        self.api.add_watchdog_run(
+                            17,
+                            HEAD,
+                            "d" * 32,
+                            1,
+                            status="completed",
+                            conclusion="success",
+                            run_id=700000 + index,
+                            head_branch="develop",
+                        )
+                    self.api.watchdog_page_responses[2] = {}
+                    expected = "invalid watchdog runs response on page 2"
+                else:
+                    self.api.add_watchdog_run(
+                        17,
+                        HEAD,
+                        "d" * 32,
+                        1,
+                        status="completed",
+                        conclusion=None,
+                        run_id=700000,
+                        head_branch="develop",
+                    )
+                    expected = "run_identity_incomplete"
+                rc, out, err, result = self.call_main(
+                    publish_policy,
+                    "pull_request_review",
+                    {"pull_request": {"number": 17}},
+                )
+                self.assertEqual(rc, 1, out + err)
+                self.assertEqual(result["results"][0]["state"], "failure")
+                self.assertEqual(result["results"][0]["watchdog"], "not_confirmed")
+                self.assertTrue(any(expected in error for error in result["errors"]))
+                self.assertEqual(self.api.workflow_dispatches, [])
+                self.assertFalse(
+                    any(
+                        method == "POST" and path.endswith("/dispatches")
+                        for method, path in self.api.calls
+                    )
+                )
+                self.assertEqual(self.api.statuses[-1]["state"], "failure")
+                self.assertEqual(self.api.statuses[-1]["sha"], HEAD)
+                self.assertFalse(
+                    any(status["state"] == "success" for status in self.api.statuses)
+                )
+
+
 class PublishMediumMainTests(PublisherMainCase):
     def test_workflow_run_creates_updates_and_reopens_issue(self):
         self.add_pr_and_run(2000, HEAD, event="pull_request", medium_findings=[MEDIUM_FINDING])
