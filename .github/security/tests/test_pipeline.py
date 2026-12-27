@@ -100,6 +100,43 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNotNone(report["findings"][0]["metadata"]["cvss_v3"])
         self.assertEqual(len(report["blocking"]), 1)
 
+    def test_cvss_first_roundup_and_vectors_without_numeric_score(self) -> None:
+        self.assertEqual(common.parse_cvss_v3_vector("CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H"), 8.0)
+        self.assertEqual(common.parse_cvss_v3_vector("CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:C/C:H/I:H/A:L"), 9.0)
+        self.assertEqual(common.parse_cvss_v3_vector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"), 9.8)
+        self.assertEqual(common.parse_cvss_v3_vector("CVSS:3.0/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H"), 7.9)
+
+        direct = self.vuln("Direct.Pkg", None)
+        direct["CVSS"] = {"nvd": {"V3Score": None, "V3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H"}}
+        report_direct = self.trivy_fs_report([direct], self.base_packages())
+        self.assertEqual(report_direct["findings"][0]["metadata"]["cvss_v3"], 8.0)
+        self.assertEqual(len(report_direct["blocking"]), 1)
+
+        indirect = self.vuln("Indirect.Pkg", None)
+        indirect["CVSS"] = {"nvd": {"V3Vector": "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:C/C:H/I:H/A:L"}}
+        report_indirect = self.trivy_fs_report([indirect], self.base_packages())
+        self.assertEqual(report_indirect["findings"][0]["metadata"]["cvss_v3"], 9.0)
+        self.assertEqual(len(report_indirect["blocking"]), 1)
+
+    def test_cvss_malformed_missing_and_unsupported_versions_fail_closed(self) -> None:
+        for vector in [
+            "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H",  # missing A
+            "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/C:H/I:H/A:H",  # missing S
+            "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H/AV:N",  # duplicate
+            "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H/X:Y",  # unknown metric
+            "CVSS:3.1/AV:X/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H",  # invalid value
+            "CVSS:2.0/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H",  # unsupported version
+            "CVSS:4.0/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H",  # unsupported version
+            "not-a-vector",
+        ]:
+            self.assertIsNone(common.parse_cvss_v3_vector(vector), vector)
+
+    def test_poc_vectors_scores_unchanged(self) -> None:
+        data = json.loads((REPO_ROOT / "poc/vectors.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(data["findings"]), 13)
+        for finding in data["findings"]:
+            self.assertEqual(common.parse_cvss_v3_vector(finding["vector"]), float(finding["score"]), finding["id"])
+
     def test_trivy_fs_requires_relationship_evidence(self) -> None:
         report = self.trivy_fs_report([], [])
         self.assertFalse(report["complete"])

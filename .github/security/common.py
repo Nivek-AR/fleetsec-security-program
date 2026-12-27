@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -245,56 +246,95 @@ def find_common_root(paths: list[str]) -> str:
     return "/".join(prefix)
 
 
+CVSS_BASE_METRICS = ("AV", "AC", "PR", "UI", "S", "C", "I", "A")
+CVSS_WEIGHTS = {
+    "AV": {"N": (85, 100), "A": (62, 100), "L": (55, 100), "P": (20, 100)},
+    "AC": {"L": (77, 100), "H": (44, 100)},
+    "UI": {"N": (85, 100), "R": (62, 100)},
+    "CIA": {"H": (56, 100), "L": (22, 100), "N": (0, 1)},
+    "PR_U": {"N": (85, 100), "L": (62, 100), "H": (27, 100)},
+    "PR_C": {"N": (85, 100), "L": (68, 100), "H": (50, 100)},
+}
+
+
+def _fraction_pair(pair: tuple[int, int]) -> Fraction:
+    return Fraction(pair[0], pair[1])
+
+
+def _round_nearest_int(value) -> int:
+    """Round a non-negative Fraction to the nearest integer (ties upward)."""
+    quotient, remainder = divmod(value.numerator, value.denominator)
+    if remainder * 2 >= value.denominator:
+        quotient += 1
+    return quotient
+
+
+def _roundup_tenths(value: Fraction) -> int:
+    """FIRST CVSS v3.1 Roundup using integer arithmetic; returns score*10."""
+    scaled = value * 100000
+    int_input = _round_nearest_int(scaled)
+    if int_input % 10000 == 0:
+        return int_input // 10000
+    return int_input // 10000 + 1
+
+
+def _round_nearest_tenths_legacy(value: Fraction) -> int:
+    """CVSS v3.0 rounding behavior preserved: nearest tenth, ties to even."""
+    scaled = value * 10
+    quotient, remainder = divmod(scaled.numerator, scaled.denominator)
+    if remainder * 2 > scaled.denominator or (remainder * 2 == scaled.denominator and quotient % 2 == 1):
+        quotient += 1
+    return quotient
+
+
 def parse_cvss_v3_vector(vector: str) -> float | None:
-    """Return CVSS v3.x base score for a vector, or None if malformed."""
+    """Return CVSS v3.x base score for a vector, or None if malformed/missing metrics."""
     if not isinstance(vector, str):
         return None
-    values: dict[str, str] = {}
     parts = vector.split("/")
-    if not parts or parts[0] not in ("CVSS:3.0", "CVSS:3.1"):
+    if len(parts) < 2 or parts[0] not in ("CVSS:3.0", "CVSS:3.1"):
         return None
+    version = parts[0]
+    values: dict[str, str] = {}
     for metric in parts[1:]:
-        if ":" not in metric:
+        if not metric or ":" not in metric:
             return None
         key, value = metric.split(":", 1)
+        if not key or not value or key in values:
+            return None
         values[key] = value
-    weights = {
-        "AV": {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2},
-        "AC": {"L": 0.77, "H": 0.44},
-        "UI": {"N": 0.85, "R": 0.62},
-        "C": {"H": 0.56, "L": 0.22, "N": 0.0},
-        "I": {"H": 0.56, "L": 0.22, "N": 0.0},
-        "A": {"H": 0.56, "L": 0.22, "N": 0.0},
-    }
+    if set(values) != set(CVSS_BASE_METRICS):
+        return None
     try:
-        av = weights["AV"][values["AV"]]
-        ac = weights["AC"][values["AC"]]
-        ui = weights["UI"][values["UI"]]
-        scope = values.get("S", "U")
+        av = _fraction_pair(CVSS_WEIGHTS["AV"][values["AV"]])
+        ac = _fraction_pair(CVSS_WEIGHTS["AC"][values["AC"]])
+        ui = _fraction_pair(CVSS_WEIGHTS["UI"][values["UI"]])
+        scope = values["S"]
         if scope not in ("U", "C"):
             return None
-        if scope == "U":
-            pr = {"N": 0.85, "L": 0.62, "H": 0.27}[values["PR"]]
-        else:
-            pr = {"N": 0.85, "L": 0.68, "H": 0.5}[values["PR"]]
-        c = weights["C"][values["C"]]
-        i = weights["I"][values["I"]]
-        a = weights["A"][values["A"]]
+        pr = _fraction_pair(CVSS_WEIGHTS["PR_U" if scope == "U" else "PR_C"][values["PR"]])
+        c = _fraction_pair(CVSS_WEIGHTS["CIA"][values["C"]])
+        i = _fraction_pair(CVSS_WEIGHTS["CIA"][values["I"]])
+        a = _fraction_pair(CVSS_WEIGHTS["CIA"][values["A"]])
     except KeyError:
         return None
     iss = 1 - (1 - c) * (1 - i) * (1 - a)
     if scope == "U":
-        impact = 6.42 * iss
+        impact = Fraction(642, 100) * iss
     else:
-        impact = 7.52 * (iss - 0.029) - 3.25 * ((iss - 0.02) ** 15)
-    exploitability = 8.22 * av * ac * pr * ui
+        impact = Fraction(752, 100) * (iss - Fraction(29, 1000)) - Fraction(325, 100) * (iss - Fraction(2, 100)) ** 15
+    exploitability = Fraction(822, 100) * av * ac * pr * ui
     if impact <= 0:
         return 0.0
-    if scope == "U":
-        score = min(impact + exploitability, 10)
+    raw = impact + exploitability
+    if scope == "C":
+        raw = raw * Fraction(108, 100)
+    score = min(raw, Fraction(10, 1))
+    if version == "CVSS:3.1":
+        tenths = _roundup_tenths(score)
     else:
-        score = min(1.08 * (impact + exploitability), 10)
-    return round(score + 1e-9, 1)
+        tenths = _round_nearest_tenths_legacy(score)
+    return tenths / 10.0
 
 
 def max_cvss_v3(vulnerability: dict[str, Any]) -> tuple[float | None, list[str]]:
