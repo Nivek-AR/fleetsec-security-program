@@ -597,11 +597,18 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   detecciones en Vulnerable y 0 en Secure. Semgrep diferencial en PR con `--baseline-commit` salvo
   cambios de reglas/supresiones/configuración.
 - **SCA:** Trivy 0.77.0 filesystem con umbrales directa >= 8.0 / indirecta >= 9.0, mayor CVSS v3
-  entre fuentes, relación desconocida o sin CVSS v3 bloquea; la salida real de NuGet confirma
-  `Relationship: direct`/`indirect`. SBOM CycloneDX JSON en el artefacto `sbom` de cada build
-  exitoso. La única excepción de Gitleaks sigue siendo V-10 exacta.
-- **Contenedores/IaC/secretos:** Trivy image bloquea CRITICAL; `image-pin-check` rechaza `:latest`,
-  imágenes externas sin digest y acciones sin SHA de 40 hex; Checkov 3.4.17 sobre fixtures Terraform
+  entre fuentes con Roundup exacto de CVSS 3.1 sin flotantes, vectores malformados/métricas ausentes
+  o versión no soportada fallan cerrado, relación desconocida o sin CVSS v3 bloquea; la salida real
+  de NuGet confirma `Relationship: direct`/`indirect`. Se registra el código de salida original de
+  Trivy filesystem, Trivy image y la generación del SBOM: un fallo de herramienta bloquea siempre y
+  un archivo parcial o viejo no se acepta. SBOM CycloneDX JSON en el artefacto `sbom` solo si la
+  generación salió 0 y su inventario corresponde a los `packages.lock.json` con grafo de
+  dependencias íntegro. La única excepción de Gitleaks sigue siendo V-10 exacta.
+- **Contenedores/IaC/secretos:** Trivy image bloquea CRITICAL (un fallo de la herramienta bloquea
+  siempre); `image-pin-check` recorre el inventario versionado de Git (Dockerfiles, Containerfiles,
+  variantes compose y YAML con parser estructurado), resuelve FROM multilínea, `--platform`, etapas
+  internas y `ARG`, y rechaza `:latest`, imágenes externas sin digest o sin resolver y acciones sin
+  SHA de 40 hex; Checkov 3.4.17 sobre fixtures Terraform
   bloquea SG 0.0.0.0/0 o ::/0 en 22/3389 (IPv4 e IPv6) y deja pasar el SG restringido; el Terraform
   real queda **DEFERRED** hasta el bloque 4 (si aparece un `.tf` real se escanea y no cuenta como
   éxito por ausencia); Gitleaks 8.30.1 en pre-commit local (`.pre-commit-config.yaml`, configuración
@@ -609,12 +616,13 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
 - **DAST:** ZAP 2.17.1 (imagen fijada por digest) contra staging efímero en el runner con Secure del
   mismo commit, DynamoDB Local, inicializador y JWT generado por corrida verificado contra
   `/api/v1/auth/me`; Bearer en el entorno del proceso ZAP como `ZAP_AUTH_HEADER_VALUE` (nunca en `env` del plan); OpenAPI import,
-  spider, requestor autenticado y activeScan; cobertura >= 80% de operaciones protegidas medida sobre
-  mensajes reales con Bearer válido y respuesta distinta de 401/403; exclusiones explícitas para
-  login/health/docs/redirect; operación nueva sin clasificar falla; reportes saneados sin usuarios,
-  JWT ni cabeceras. Mapeo ZAP: riskcode 3 High -> HIGH bloquea; 2 Medium -> MEDIUM crea/actualiza
-  Issue `security/medium`; 1 -> LOW; 0 -> INFORMATIONAL. El staging no prueba ALB, WAF, TLS público
-  ni perímetro AWS (bloque 5).
+  spider, requestor autenticado y activeScan; cobertura >= 80% de operaciones protegidas contando
+  solo mensajes con Bearer válido y respuesta 2xx o 4xx esperada autorizada/justificada por
+  operación en la política (nunca 401/404/5xx), con reporte aparte de solicitudes autenticadas no
+  contadas; exclusiones explícitas para login/health/docs/redirect; operación nueva sin clasificar
+  falla; reportes saneados sin usuarios, JWT ni cabeceras. Mapeo ZAP: riskcode 3 High -> HIGH
+  bloquea; 2 Medium -> MEDIUM crea/actualiza/reabre Issue `security/medium`; 1 -> LOW; 0 ->
+  INFORMATIONAL. El staging no prueba ALB, WAF, TLS público ni perímetro AWS (bloque 5).
 - **Política y break-glass:** único requisito de seguridad `security-policy`, publicado solo desde
   `main`; el publicador consulta jobs y reportes reales, recalcula blocking con la política de `main`
   y bloquea ante failure/cancelled/timed_out/skipped/informe ausente; `build-and-test` en rojo nunca
@@ -622,7 +630,11 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   ADR-0012), vida máxima 24 h, hallazgos exactos, Issue CRITICAL abierto que los referencia, dos
   aprobaciones vigentes sobre el `pull_request.head.sha` de `jeralingfree-alt` (id 373279215) y
   `jeralingpro-alt` (id 373278785), cuentas distintas con escritura, no autoras, dueñas CODEOWNERS;
-  una review `COMMENTED` no cambia el estado de la última revisión; forks sin break-glass.
+  una review `COMMENTED` no cambia el estado de la última revisión; forks sin break-glass; un PR de
+  fork se identifica por repositorio/rama de origen, SHA, repositorio destino y base `main` con un
+  único PR abierto (cero o varias coincidencias fallan cerrado) y un run viejo no publica sobre un
+  HEAD nuevo. Los publicadores MEDIUM/CRITICAL reabren y comentan Issues cerrados con hallazgo
+  recurrente activo, actualizan evidencia y serializan búsqueda/creación/actualización/reapertura.
   Reevaluación programada cada 15 minutos; ventana de detección del vencimiento hasta 15 minutos más
   retraso del scheduler.
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;

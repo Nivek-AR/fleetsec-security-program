@@ -21,14 +21,14 @@ push/esquemas usan grupos únicos y nunca se cancelan. Los publicadores tienen u
 |---|---|---|---|
 | `build-and-test` | .NET 10.0.401, Python 3.12 | `build-test-report` | Restore locked-mode de los 7 proyectos, build Secure/Vulnerable/tests, `dotnet test`, unitarias del pipeline. Nunca se salta. |
 | `semgrep` | Semgrep 1.190.0 | `semgrep-report` | 4 reglas C# propias; gate 0 HIGH/CRITICAL; diferencial con `--baseline-commit` en PR salvo cambios de configuración de seguridad; supresiones exactas por regla+ruta con razón/fecha/responsable/referencia. |
-| `trivy-fs` | Trivy 0.77.0 | `trivy-fs-report` | CVSS v3 mayor entre fuentes; directa >= 8.0 bloquea, indirecta >= 9.0 bloquea, relación desconocida o sin CVSS v3 bloquea; confirma `Relationship` direct/indirect de NuGet. |
-| `sbom` | Trivy 0.77.0 CycloneDX | `sbom-report` + `sbom` | Publica `sbom.cdx.json` con componentes y relaciones sin filtrar. |
-| `image-pin-check` | script Python | `image-pin-report` | Rechaza `:latest`, imágenes externas sin `@sha256:` y acciones sin SHA de 40 hex. |
-| `trivy-image` | Trivy 0.77.0 | `trivy-image-report` | Construye la imagen Secure del commit y bloquea CRITICAL. |
+| `trivy-fs` | Trivy 0.77.0 | `trivy-fs-report` | CVSS v3 mayor entre fuentes con Roundup exacto de CVSS 3.1 por aritmética entera; directa >= 8.0 bloquea, indirecta >= 9.0 bloquea, relación desconocida, vector malformado o sin CVSS v3 bloquea; confirma `Relationship` direct/indirect de NuGet; registra el código de salida original y un fallo de herramienta bloquea siempre. |
+| `sbom` | Trivy 0.77.0 CycloneDX | `sbom-report` + `sbom` | Publica `sbom.cdx.json` con componentes y relaciones sin filtrar; exige código de salida 0, inventario equivalente a los `packages.lock.json` y grafo de dependencias íntegro/reachable; un fallo o archivo parcial nunca se acepta. |
+| `image-pin-check` | script Python | `image-pin-report` | Inventario de archivos versionados de Git: Dockerfiles/Containerfiles y YAML recursivos leídos con parser estructurado; resuelve FROM multilínea, `--platform`, etapas internas y `ARG`; rechaza `:latest`, imágenes externas sin `@sha256:` o sin resolver y acciones sin SHA de 40 hex; excluye solo fixtures declarados. |
+| `trivy-image` | Trivy 0.77.0 | `trivy-image-report` | Construye la imagen Secure del commit y bloquea CRITICAL; registra el código de salida original y un fallo de herramienta bloquea siempre. |
 | `checkov` | Checkov 3.4.17 | `checkov-report` | Fixtures SG 22/3389 IPv4 e IPv6 (`CKV_AWS_24`/`CKV_AWS_25`) bloquean y SG restringido pasa; Terraform real DEFERRED hasta bloque 4 (si aparece `.tf` real se escanea). |
 | `gitleaks` | Gitleaks 8.30.1 | `gitleaks-report` | Gate con `.gitleaks.toml` (única excepción exacta V-10); reporte saneado sin secreto. |
 | `expected-detection` | Semgrep 1.190.0 + Gitleaks 8.30.1 | `expected-detection-report` | Exige las 4 reglas en Vulnerable y 0 en Secure, y Gitleaks sin excepción V-10 detectando la credencial. |
-| `dast-zap` | ZAP 2.17.1 (digest fijo) | `zap-report` (+ `zap-coverage`) | Staging efímero Secure + DynamoDB Local + inicializador, JWT verificado en `/auth/me`, Bearer por entorno del proceso ZAP, OpenAPI import + spider + requestor autenticado + activeScan, cobertura ≥ 80% de protegidas. |
+| `dast-zap` | ZAP 2.17.1 (digest fijo) | `zap-report` (+ `zap-coverage`) | Staging efímero Secure + DynamoDB Local + inicializador, JWT verificado en `/auth/me`, Bearer por entorno del proceso ZAP, OpenAPI import + spider + requestor autenticado + activeScan, cobertura ≥ 80% de protegidas contando solo 2xx o 4xx esperadas autorizadas/justificadas por operación en la política (nunca 401/404/5xx); reporta aparte las solicitudes autenticadas no contadas. |
 | `policy-evaluator` | script Python | `policy-evaluator-report` | Evaluador interno no requerido; calcula resultado desde artefactos. |
 
 ### Mapeo de severidades ZAP
@@ -56,6 +56,11 @@ JWT, Bearer ni cabeceras Authorization.
   repositorio destino y base `main`, exigiendo un único PR abierto; cero o varias coincidencias
   fallan cerrado. El SHA del run se compara con el HEAD actual antes de procesar y antes de publicar;
   si el PR avanzó, el resultado viejo no publica sobre el HEAD nuevo.
+- Las reviews `COMMENTED` no cambian el estado de la última revisión (solo `APPROVED`,
+  `CHANGES_REQUESTED` y `DISMISSED`); los publicadores de Issues MEDIUM/CRITICAL reabren y comentan
+  un Issue cerrado cuando el hallazgo sigue activo en el resultado vigente, actualizan su evidencia
+  y serializan búsqueda, creación, actualización y reapertura; un informe viejo no reabre un hallazgo
+  inactivo.
 - El ruleset preparado está en `.github/security/ruleset-main.json` (NO aplicado antes del merge):
   PR obligatorio, **1 aprobación de CODEOWNERS** para un PR normal, descarte de aprobaciones viejas,
   aprobación posterior al último push, checks requeridos `security-policy` y `build-and-test`
