@@ -208,7 +208,17 @@
         "reference": "D2 / OpenAPI security: []"
       }
     ],
-    "expected_4xx_operations": []
+    "expected_4xx_operations": [
+      {
+        "method": "GET",
+        "path": "/api/v1/diagnostics/fetch",
+        "statuses": [
+          400
+        ],
+        "reason": "Staging targets a non-public host so the protected diagnostics endpoint is expected to reject it with 400 after authentication (SSRF allowlist).",
+        "reference": "ADR-0011 / protected operation coverage"
+      }
+    ]
   },
   "break_glass": {
     "file": ".security/break-glass.json",
