@@ -2,5 +2,5 @@
 # command: EVIDENCE_RUN_LABEL=run-1 bash scripts/run-evidence.sh
 # date_utc: 2026-12-26T22:49:18Z
 # commit: 1ccf754
-# scenario_f: PASS replica1=401,401 replica2=429 retry_after=10 degraded=[0, 0] store_errors=[0, 0]
+# scenario_f: two replicas share the IP+account rate-limit state through DynamoDB LocalPASS      replica1=401,401 replica2=429 retry_after=10 degraded=[0, 0] store_errors=[0, 0]
 # exit_code: 0

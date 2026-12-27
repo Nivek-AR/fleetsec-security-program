@@ -58,7 +58,7 @@ volúmenes e imágenes del proyecto `fleetsec` (sin `docker system/volume/networ
 tocar recursos de otros proyectos), se levantó el compose con `--build` y se ejecutó
 `scripts/run-evidence.sh` con su propia etiqueta de corrida. Cada carpeta en `evidence/runs/run-N/`
 contiene las salidas completas de esa corrida y `summary.txt` con commit, fecha UTC, resultado del
-escenario F y código de salida. La raíz de `evidence/` corresponde a la última corrida (`run-3`).
+escenario F y código de salida. La raíz de `evidence/` corresponde a la última corrida (`run-4`).
 
 | Corrida | Fecha UTC | Commit | Resultado escenario F | Exit |
 |---|---|---|---|---|
@@ -67,8 +67,8 @@ escenario F y código de salida. La raíz de `evidence/` corresponde a la últim
 | `run-3` | 2026-12-26T23:16:16Z | `1ccf754` | PASS `replica1=401,401 replica2=429 degraded=[0,0] store_errors=[0,0]` | 0 |
 | `run-4` | 2026-12-27T00:14:49Z | `62fc34f` | PASS `replica1=401,401 replica2=429 degraded=[0,0] store_errors=[0,0]` | 0 |
 
-`summary.txt` usa desde `run-4` el resultado estructurado del JSON de V-07 (`PASS`/`FAIL` seguido
-del detalle, sin pegar el nombre del escenario); los summaries históricos `run-1..run-3` se
-normalizaron al mismo formato. La corrida `run-4` se ejecutó desde cero en frío y terminó con exit 0
-a la primera.
+`summary.txt` de `run-1` a `run-3` conserva su formato original; el formato nuevo (resultado
+estructurado del JSON de V-07: `PASS`/`FAIL` seguido del detalle, sin pegar el nombre del escenario)
+aplica desde `run-4`. La corrida `run-4` es la corrida vigente: se ejecutó desde cero en frío y
+terminó con exit 0 a la primera. La evidencia no se modifica después de producida.
 
