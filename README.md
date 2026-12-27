@@ -6,8 +6,10 @@ Todos los datos, usuarios y credenciales del repositorio son **ficticios**.
 Estado de avance: **bloques 1 y 2 ejecutados en local** (base documental + aplicación con V-01..V-13,
 PoC, remediación y rondas de revisión, incluido el cierre de revisión del PR #1: aislamiento del
 anfitrión, cadena del certificado cliente contra la CA del broker, privilegios mínimos de
-contenedores y corrección de V-07 para degradación controlada ante fallas de DynamoDB). Bloques 3 a 9
-pendientes (ver "Próximos pasos").
+contenedores y corrección de V-07 para degradación controlada ante fallas de DynamoDB) y **bloque 3
+(Pipeline DevSecOps) implementado en la rama del PR**, pendiente de las verificaciones que requieren
+el workflow en `main` y las aprobaciones de Kevin (ver §10 y `docs/security-pipeline.md`). Bloques 4
+a 9 pendientes (ver "Próximos pasos").
 
 ## 1. Qué hay en este repositorio
 
@@ -17,7 +19,8 @@ pendientes (ver "Próximos pasos").
 | `src/FleetSec.Api.Secure/` | La misma API con las 13 remediaciones y el flujo legítimo intacto |
 | `docs/openapi/fleetsec-openapi-v1.yaml` | Contrato OpenAPI v1 versionado (lo sirven ambas APIs en `GET /api/v1/openapi.yaml`) |
 | `docs/threat-model.md` | Modelo de amenazas (activos, STRIDE, controles) |
-| `docs/adr/` | ADRs de la arquitectura congelada: 0001 .NET 10, 0002 OIDC, 0003 cuenta única sin Organizations, 0004 endpoints sin NAT, 0005 buckets separados, 0006 break-glass, 0007 entrega de imagen al laboratorio, 0008 rate limiting y IP del cliente, 0009 aislamiento del laboratorio, proxies de borde y CA del broker |
+| `docs/adr/` | ADRs de la arquitectura congelada: 0001 .NET 10, 0002 OIDC, 0003 cuenta única sin Organizations, 0004 endpoints sin NAT, 0005 buckets separados, 0006 break-glass, 0007 entrega de imagen al laboratorio, 0008 rate limiting y IP del cliente, 0009 aislamiento del laboratorio/proxies/CA del broker, 0010-0015 pipeline DevSecOps (alcance y Vulnerable, DAST efímero, política/publicadores/break-glass, Trivy/CVSS, tiempos/cachés, forks/bootstrap) |
+| `.github/workflows/`, `.github/security/` | Pipeline DevSecOps del bloque 3: escaneos SAST/SCA/SBOM/IaC/secretos/imagen/DAST, publicadores confiables, CODEOWNERS, reglas y supresiones; ver `docs/security-pipeline.md` |
 | `docs/secrets-policy.md` | Política de secretos y la única excepción de Gitleaks |
 | `docs/findings.md` | Fichas V-01..V-13: CVSS v3.1 **independiente**, PoC, remediación y doble prueba |
 | `docs/traceability-matrix.md` | Matriz de trazabilidad por requisito |
@@ -563,6 +566,85 @@ eso se prueba ejecutando, no leyendo la salida del modelo.
 Ver `docs/adr/`. La arquitectura está congelada; cualquier cambio requiere evidencia de que algo no
 funciona o no está permitido y queda registrado en el archivo local del plan.
 
+## 10. Pipeline DevSecOps (bloque 3)
+
+Implementado en `.github/workflows/` y documentado en `docs/security-pipeline.md` y ADR-0010 a
+ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
+
+### Triggers y estructura
+
+- `security-scan.yml`: `pull_request` a `main`, `push` a `main` (escaneo completo), `schedule` semanal
+  (lunes 03:00 UTC) y `workflow_dispatch` (medición). Jobs visibles e independientes con
+  `permissions: contents: read`: `build-and-test`, `semgrep`, `trivy-fs`, `sbom`,
+  `image-pin-check`, `trivy-image`, `checkov`, `gitleaks`, `expected-detection`, `dast-zap` y el
+  evaluador interno no requerido `policy-evaluator`.
+- `security-policy.yml`: `workflow_run` de Security Scan, `pull_request_review`
+  (submitted/edited/dismissed), `schedule` cada 15 minutos (vencimiento de break-glass) y
+  `workflow_dispatch`. Publica el estado de commit `security-policy` desde `main` con
+  `statuses: write`.
+- `security-medium-issues.yml` y `security-critical-issues.yml`: `workflow_run` de Security Scan,
+  código solo de `main`, `issues: write` acotado, concurrencia serializada; publican los Issues
+  `security/medium` (id estable) y el Issue CRITICAL automático.
+- Concurrencia: por PR cancelando corridas viejas del mismo PR; push/esquema con grupos únicos que
+  nunca se cancelan; publicadores con grupo global serial.
+
+### Controles
+
+- **SAST:** Semgrep 1.190.0 con 4 reglas C# propias ligadas a fallas reales (V-10 credencial, V-02
+  `alg:none`, V-01 SQL concatenado, V-04 XML con entidades externas), gate 0 HIGH/CRITICAL y
+  supresiones exactas por regla+ruta en `.github/security/suppressions.json` (razón, fecha,
+  responsable, referencia). Vulnerable permanece escaneado; el job `expected-detection` exige las 4
+  detecciones en Vulnerable y 0 en Secure. Semgrep diferencial en PR con `--baseline-commit` salvo
+  cambios de reglas/supresiones/configuración.
+- **SCA:** Trivy 0.77.0 filesystem con umbrales directa >= 8.0 / indirecta >= 9.0, mayor CVSS v3
+  entre fuentes, relación desconocida o sin CVSS v3 bloquea; la salida real de NuGet confirma
+  `Relationship: direct`/`indirect`. SBOM CycloneDX JSON en el artefacto `sbom` de cada build
+  exitoso. La única excepción de Gitleaks sigue siendo V-10 exacta.
+- **Contenedores/IaC/secretos:** Trivy image bloquea CRITICAL; `image-pin-check` rechaza `:latest`,
+  imágenes externas sin digest y acciones sin SHA de 40 hex; Checkov 3.4.17 sobre fixtures Terraform
+  bloquea SG 0.0.0.0/0 o ::/0 en 22/3389 (IPv4 e IPv6) y deja pasar el SG restringido; el Terraform
+  real queda **DEFERRED** hasta el bloque 4 (si aparece un `.tf` real se escanea y no cuenta como
+  éxito por ausencia); Gitleaks 8.30.1 en pre-commit local (`.pre-commit-config.yaml`, configuración
+  solo del repo) y como gate del pipeline con `.gitleaks.toml`.
+- **DAST:** ZAP 2.17.1 (imagen fijada por digest) contra staging efímero en el runner con Secure del
+  mismo commit, DynamoDB Local, inicializador y JWT generado por corrida verificado contra
+  `/api/v1/auth/me`; Bearer en el entorno del proceso ZAP como `ZAP_AUTH_HEADER_VALUE` (nunca en `env` del plan); OpenAPI import,
+  spider, requestor autenticado y activeScan; cobertura >= 80% de operaciones protegidas medida sobre
+  mensajes reales con Bearer válido y respuesta distinta de 401/403; exclusiones explícitas para
+  login/health/docs/redirect; operación nueva sin clasificar falla; reportes saneados sin usuarios,
+  JWT ni cabeceras. Mapeo ZAP: riskcode 3 High -> HIGH bloquea; 2 Medium -> MEDIUM crea/actualiza
+  Issue `security/medium`; 1 -> LOW; 0 -> INFORMATIONAL. El staging no prueba ALB, WAF, TLS público
+  ni perímetro AWS (bloque 5).
+- **Política y break-glass:** único requisito de seguridad `security-policy`, publicado solo desde
+  `main`; el publicador consulta jobs y reportes reales, recalcula blocking con la política de `main`
+  y bloquea ante failure/cancelled/timed_out/skipped/informe ausente; `build-and-test` en rojo nunca
+  se salta. Excepción `.security/break-glass.json` (esquema `fleetsec.break-glass.v1`, ejemplo en
+  ADR-0012), vida máxima 24 h, hallazgos exactos, Issue CRITICAL abierto que los referencia, dos
+  aprobaciones vigentes sobre el `pull_request.head.sha` de `jeralingfree-alt` (id 373279215) y
+  `jeralingpro-alt` (id 373278785), cuentas distintas con escritura, no autoras, dueñas CODEOWNERS;
+  forks sin break-glass. Reevaluación programada cada 15 minutos; ventana de detección del
+  vencimiento hasta 15 minutos más retraso del scheduler.
+- **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
+  demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
+  Kevin con esas cuentas; no se usan sus credenciales.
+- **Ruleset preparado (no aplicado antes del merge):** `.github/security/ruleset-main.json` con PR
+  obligatorio, 2 aprobaciones, CODEOWNERS, descarte de aprobaciones viejas, aprobación posterior al
+  último push, checks requeridos `security-policy` y `build-and-test`, sin force push, sin borrado y
+  sin bypass administrativo. El estado `security-policy` debe aceptarse solo desde GitHub Actions
+  (verificar por API qué aplicación lo crea antes de aplicar).
+- **Bootstrap:** `main` no tenía `.github/` al iniciar el bloque. Antes del merge se ejecutan scans,
+  unitarias, regresión, fixtures y negativos independientes; quedan para después del merge la
+  activación/verificación real del ruleset, del estado `security-policy`, de los Issues MEDIUM y
+  CRITICAL y del break-glass/vencimiento. No se hace push directo a `main`.
+
+### Tiempos y cachés
+
+Cachés fijadas por SHA con claves por lockfile, versión de herramienta y plataforma; la base de
+vulnerabilidades de Trivy no se cachea. Duración punta a punta objetivo <= 15 minutos, medida con
+`.github/security/measure_duration.py` en corrida fría (sin caché) y corrida con caché; el resultado
+medido se publica en el reporte del bloque 3.
+
+
 ## 9. Desafíos y próximos pasos
 
 Desafíos encontrados en la revisión: las capas de rate limit necesitan estado compartido y expirar
@@ -585,11 +667,12 @@ laboratorio local no puede usar `169.254.169.254`, por lo que el recurso interno
 `metadata-sim`, y la red del lab usa `203.0.113.0/24` (TEST-NET-3 de documentación, red sintética, no
 internet público).
 
-Próximos pasos (bloques 3-9):
+Próximos pasos (bloques 4-9):
 
-1. Pipeline DevSecOps en GitHub Actions: Semgrep con reglas propias, Trivy SCA/imagen, SBOM CycloneDX,
-   Checkov, Gitleaks, ZAP autenticado con cobertura OpenAPI >= 80%, break-glass por PR, canary y <= 15
-   minutos.
-2. Preflight de AWS (pendiente de conectar la cuenta) y módulo `modules/security-baseline`.
-3. Despliegue por fases, VAPT en PDF con pandoc, reglas Sigma, playbook IR, MITRE ATT&CK, resumen CEO,
-   video de sustentación.
+1. Bloque 4: verificación post-merge del pipeline (ruleset, estado real `security-policy`, Issues
+   MEDIUM/CRITICAL, break-glass con las dos cuentas y vencimiento), preflight de AWS (pendiente de
+   conectar la cuenta) y módulo `modules/security-baseline` con Checkov sobre el Terraform real.
+2. Bloque 5: despliegue por fases y staging AWS para el mismo plan ZAP; el bloque 3 no prueba ALB,
+   WAF, TLS público ni perímetro AWS.
+3. Bloques 6-9: VAPT en PDF con pandoc, reglas Sigma, playbook IR, MITRE ATT&CK, resumen CEO, video de
+   sustentación.
