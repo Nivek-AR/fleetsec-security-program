@@ -103,6 +103,19 @@ permisos de escritura.
      `success`; si la confirmación falta o la corrida ya no está activa publica
      `blocked: break-glass watchdog not confirmed` sobre el SHA exacto. Un error en un PR no impide
      armar el vigilante de otro ni publicar su estado.
+   - **Aislamiento y visibilidad de errores:** el plan por PR no hace fallar el job `evaluate`
+     por errores de un PR: el modo `plan` devuelve 0, emite anotaciones/summary con los errores y
+     publica el plan; un PR identificable con error recibe una decisión `failure` sobre su SHA
+     exacto (`blocked: policy evaluation failed (...)`) y los demás PR se despachan y publican
+     normalmente. `dispatch-watchdog` y `publish-status` usan `always()` sin depender de
+     `needs.evaluate.result == 'success'`; si el plan falta por un fallo total de `evaluate`, el job
+     de publicación falla visible en lugar de quedar skipped. El job de publicación incluye los
+     errores del plan y termina con exit 1 después de publicar lo publicable, de modo que el error
+     queda visible en la corrida sin bloquear el resto. Si la consulta de vigilantes existentes
+     falla, `dispatch_and_confirm_watchdog` no despacha y ese PR no recibe verde (failure
+     verificable); solo una ausencia confirmada despacha y un vigilante existente se reutiliza.
+     En el supervisor, `run_unreadable`/`pr_unreadable` devuelven acción `error` y el job termina
+     con exit 1 (corrida fallida visible), nunca `skipped` con exit 0.
    - **Watchdog:** `break-glass-watchdog.yml` usa `workflow_dispatch` y jobs con permisos separados:
      `watch` (solo lectura) espera en chunks de hasta 330 min (máximo 5) y relee PR, HEAD, excepción,
      Issue, hallazgos, reviews y decisión; `publish-status` (`statuses: write`) publica el fallo;
@@ -129,7 +142,10 @@ permisos de escritura.
      escribe sobre el SHA viejo; si existe otro watcher activo para la misma clave no contradice ni
      duplica; repetir el evento es idempotente (`only_if_changed`, sin duplicar ni contradecir) y
      una conclusión `success` no escribe. La prueba real del supervisor con `workflow_run` queda
-     pendiente hasta el merge. El cron `*/15 * * * *` permanece solo como respaldo best-effort. El
+     pendiente hasta el merge. Prueba post-merge de BG-5: verificar que el supervisor
+   (`workflow_run` `completed`) se dispara tanto con un vigilante lanzado por el pipeline mediante
+   `GITHUB_TOKEN` + `workflow_dispatch` como con un tramo encadenado por el propio watchdog,
+   considerando el límite de encadenamiento de `workflow_run` de GitHub. El cron `*/15 * * * *` permanece solo como respaldo best-effort. El
      riesgo residual es únicamente de plataforma: que GitHub no ejecute el supervisor o rechace la
      escritura del estado. MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas
      completadas no procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados
