@@ -22,6 +22,7 @@ import parse_trivy_fs as trivy_fs  # noqa: E402
 import run_gitleaks  # noqa: E402
 import check_image_pins  # noqa: E402
 import run_checkov  # noqa: E402
+import validate_sbom  # noqa: E402
 
 
 class PipelineTests(unittest.TestCase):
@@ -301,6 +302,123 @@ class PipelineTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
             _, _, unclassified = dast_stage.load_operations(path, self.policy)
             self.assertTrue(any("/api/v1/new-unclassified" in item for item in unclassified))
+
+    def _sbom_fixture(self) -> dict:
+        return {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.7",
+            "metadata": {"component": {"bom-ref": "root", "type": "application", "name": "."}},
+            "components": [
+                {
+                    "bom-ref": "pkg-ref",
+                    "type": "library",
+                    "name": "Pkg",
+                    "version": "1.0.0",
+                    "purl": "pkg:nuget/Pkg@1.0.0",
+                }
+            ],
+            "dependencies": [
+                {"ref": "root", "dependsOn": ["pkg-ref"]},
+                {"ref": "pkg-ref", "dependsOn": []},
+            ],
+        }
+
+    def test_trivy_tool_failures_block_and_record_exit_code(self) -> None:
+        fs_raw = {
+            "Trivy": {"Version": "0.77.0"},
+            "Results": [
+                {
+                    "Target": "src/packages.lock.json",
+                    "Packages": self.base_packages(),
+                    "Vulnerabilities": [self.vuln("Direct.Pkg", 1.0)],
+                }
+            ],
+        }
+        fs_report = trivy_fs.evaluate(fs_raw, self.policy, "a" * 40, tool_exit_code=2)
+        self.assertFalse(fs_report["complete"])
+        self.assertEqual(fs_report["metadata"]["tool_exit_code"], 2)
+        self.assertEqual(fs_report["metadata"]["tool_status"], "failed")
+        self.assertTrue(any("code 2" in err for err in fs_report["errors"]))
+
+        image_raw = {"Trivy": {"Version": "0.77.0"}, "Results": [{"Target": "image", "Vulnerabilities": []}]}
+        image_report = trivy_image.evaluate(image_raw, self.policy, "b" * 40, tool_exit_code=3)
+        self.assertFalse(image_report["complete"])
+        self.assertEqual(image_report["metadata"]["tool_exit_code"], 3)
+        self.assertEqual(image_report["metadata"]["tool_status"], "failed")
+
+        tampered = dict(fs_report)
+        tampered["complete"] = True
+        tampered["errors"] = []
+        job_policy = next(j for j in self.policy["required_jobs"] if j["name"] == "trivy-fs")
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(job_policy, tampered, "a" * 40, self.policy)
+
+    def test_sbom_failed_generation_partial_and_inventory_graph_blocks(self) -> None:
+        lock = {
+            "version": 1,
+            "dependencies": {
+                "net10.0": {
+                    "Pkg": {"type": "Direct", "resolved": "1.0.0", "contentHash": "x"},
+                    "Project": {"type": "Project"},
+                }
+            },
+        }
+        tmp = tempfile.TemporaryDirectory()
+        repo = Path(tmp.name)
+        try:
+            (repo / "src/app").mkdir(parents=True)
+            (repo / "src/app/packages.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+            sbom_path = repo / "sbom.cdx.json"
+            sbom_path.write_text(json.dumps(self._sbom_fixture()), encoding="utf-8")
+            valid = validate_sbom.validate_sbom(sbom_path, repo, "a" * 40, 0)
+            self.assertTrue(valid["complete"], valid["errors"])
+            self.assertEqual(valid["metadata"]["tool_status"], "ok_no_blocking")
+            self.assertEqual(len(valid["metadata"]["sbom_sha256"]), 64)
+
+            failed = validate_sbom.validate_sbom(sbom_path, repo, "a" * 40, 1)
+            self.assertFalse(failed["complete"])
+            self.assertEqual(failed["metadata"]["tool_exit_code"], 1)
+            self.assertEqual(failed["metadata"]["tool_status"], "failed")
+            self.assertTrue(any("exited with code 1" in err for err in failed["errors"]))
+
+            partial_path = repo / "partial.cdx.json"
+            partial_path.write_text('{"bomFormat": "CycloneDX", "components": [', encoding="utf-8")
+            partial = validate_sbom.validate_sbom(partial_path, repo, "a" * 40, 0)
+            self.assertFalse(partial["complete"])
+
+            bad_graph = self._sbom_fixture()
+            bad_graph["dependencies"][0]["dependsOn"] = ["missing-ref"]
+            sbom_path.write_text(json.dumps(bad_graph), encoding="utf-8")
+            graph_report = validate_sbom.validate_sbom(sbom_path, repo, "a" * 40, 0)
+            self.assertFalse(graph_report["complete"])
+            self.assertTrue(any("dangling" in err for err in graph_report["errors"]))
+
+            bad_inventory = self._sbom_fixture()
+            bad_inventory["components"][0]["version"] = "2.0.0"
+            bad_inventory["components"][0]["purl"] = "pkg:nuget/Pkg@2.0.0"
+            sbom_path.write_text(json.dumps(bad_inventory), encoding="utf-8")
+            inventory_report = validate_sbom.validate_sbom(sbom_path, repo, "a" * 40, 0)
+            self.assertFalse(inventory_report["complete"])
+            self.assertTrue(any("does not match packages.lock.json" in err for err in inventory_report["errors"]))
+        finally:
+            tmp.cleanup()
+
+    def test_image_pin_rules(self) -> None:
+        self.assertIsNone(check_image_pins.check_image_ref("repo/image@sha256:" + "a" * 64))
+        self.assertIsNotNone(check_image_pins.check_image_ref("repo/image:latest"))
+        self.assertIsNotNone(check_image_pins.check_image_ref("repo/image:1.2.3"))
+        self.assertIsNotNone(check_image_pins.check_image_ref("repo/image@sha256:1234"))
+
+    def _git_repo(self, files: dict[str, str]):
+        tmp = tempfile.TemporaryDirectory()
+        repo = Path(tmp.name)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        for rel, content in files.items():
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        return tmp, repo
 
     def test_image_pin_recursive_dockerfile_outside_docker_blocks_latest(self) -> None:
         tmp, repo = self._git_repo({"services/api/Dockerfile": "FROM alpine:latest\n"})

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -36,6 +38,7 @@ def main() -> int:
     blockers: set[str] = set()
     issues: list[dict] = []
     checked_jobs: list[dict] = []
+    validated_reports: dict[str, dict] = {}
     for job_policy in policy["required_jobs"]:
         name = job_policy["name"]
         if name == "policy-evaluator":
@@ -52,6 +55,7 @@ def main() -> int:
         try:
             report = load_json(report_path, max_bytes=int(policy["report"]["max_bytes"]))
             validate_trusted_report(job_policy, report, args.commit, policy)
+            validated_reports[name] = report
             for item in report.get("blocking", []):
                 blockers.add(str(item))
             entry["status"] = "ok"
@@ -72,9 +76,15 @@ def main() -> int:
                 issues.append({"artifact": "sbom", "error": "missing"})
             else:
                 try:
-                    data = load_json(sbom_path, max_bytes=50 * 1024 * 1024)
+                    raw_sbom = sbom_path.read_bytes()
+                    if len(raw_sbom) > 50 * 1024 * 1024:
+                        raise PipelineError("SBOM file exceeds size limit")
+                    data = json.loads(raw_sbom.decode("utf-8"))
                     if data.get("bomFormat") != "CycloneDX" or not data.get("components") or not data.get("dependencies"):
                         raise PipelineError("SBOM inventory incomplete")
+                    expected_hash = ((validated_reports.get("sbom") or {}).get("metadata") or {}).get("sbom_sha256")
+                    if not isinstance(expected_hash, str) or not expected_hash or expected_hash != hashlib.sha256(raw_sbom).hexdigest():
+                        raise PipelineError("SBOM artifact does not match validated current-run inventory")
                 except Exception as exc:  # noqa: BLE001
                     blockers.add("pipeline:invalid-artifact:sbom")
                     issues.append({"artifact": "sbom", "error": type(exc).__name__})

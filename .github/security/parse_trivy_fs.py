@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, atomic_write_json, load_json, load_policy, make_finding, make_report, max_cvss_v3, normalize_path  # noqa: E402
 
 
-def evaluate(raw: dict, policy: dict, commit: str) -> dict:
+def evaluate(raw: dict, policy: dict, commit: str, tool_exit_code: int = 0) -> dict:
     cfg = policy["trivy_fs"]
     direct_threshold = float(cfg["direct_threshold"])
     indirect_threshold = float(cfg["indirect_threshold"])
@@ -108,7 +108,9 @@ def evaluate(raw: dict, policy: dict, commit: str) -> dict:
         )
     if not results:
         errors.append("Trivy filesystem scan returned no results")
-
+    if tool_exit_code != 0:
+        errors.insert(0, f"trivy filesystem scan exited with code {tool_exit_code}")
+    tool_status = "failed" if tool_exit_code != 0 or errors else ("ok_blocking" if blocking else "ok_no_blocking")
     return make_report(
         tool="trivy-fs",
         tool_version=str((raw.get("Trivy") or {}).get("Version", "unknown")) if isinstance(raw, dict) else "unknown",
@@ -126,6 +128,8 @@ def evaluate(raw: dict, policy: dict, commit: str) -> dict:
             },
             "thresholds": {"direct": direct_threshold, "indirect": indirect_threshold},
             "cvss_selection": "highest usable CVSS v3 score across sources; missing v3 blocks",
+            "tool_exit_code": int(tool_exit_code),
+            "tool_status": tool_status,
         },
     )
 
@@ -136,6 +140,7 @@ def main() -> int:
     parser.add_argument("--security-dir", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--tool-exit-code", required=True, type=int)
     args = parser.parse_args()
     security_dir = Path(args.security_dir)
     if not security_dir.is_absolute():
@@ -147,7 +152,7 @@ def main() -> int:
     policy = load_policy(security_dir)
     try:
         raw = load_json(Path(args.input), max_bytes=50 * 1024 * 1024)
-        report = evaluate(raw, policy, args.commit)
+        report = evaluate(raw, policy, args.commit, tool_exit_code=args.tool_exit_code)
     except Exception as exc:  # noqa: BLE001
         report = make_report(
             tool="trivy-fs",
@@ -156,7 +161,11 @@ def main() -> int:
             findings=[],
             blocking=[],
             complete=False,
-            errors=[f"trivy filesystem evaluation failed: {type(exc).__name__}"],
+            errors=[
+                f"trivy filesystem evaluation failed: {type(exc).__name__}",
+                f"trivy filesystem scan exited with code {args.tool_exit_code}",
+            ],
+            metadata={"tool_exit_code": int(args.tool_exit_code), "tool_status": "failed"},
         )
     atomic_write_json(output_dir / "report.json", report)
     print(

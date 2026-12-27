@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, atomic_write_json, load_json, load_policy, make_finding, make_report, normalize_path  # noqa: E402
 
 
-def evaluate(raw: dict, policy: dict, commit: str) -> dict:
+def evaluate(raw: dict, policy: dict, commit: str, tool_exit_code: int = 0) -> dict:
     blocked_severities = {str(s).upper() for s in policy["trivy_image"].get("blocked_severities", ["CRITICAL"])}
     findings: list[dict] = []
     blocking: list[str] = []
@@ -50,6 +50,9 @@ def evaluate(raw: dict, policy: dict, commit: str) -> dict:
             if blocked:
                 blocking.append(finding["id"])
     metadata = raw.get("Metadata") or {}
+    if tool_exit_code != 0:
+        errors.insert(0, f"trivy image scan exited with code {tool_exit_code}")
+    tool_status = "failed" if tool_exit_code != 0 or errors else ("ok_blocking" if blocking else "ok_no_blocking")
     return make_report(
         tool="trivy-image",
         tool_version=str((raw.get("Trivy") or {}).get("Version", "unknown")),
@@ -63,6 +66,8 @@ def evaluate(raw: dict, policy: dict, commit: str) -> dict:
             "image_id": str(metadata.get("ImageID") or "")[:80],
             "blocked_severities": sorted(blocked_severities),
             "os": str(metadata.get("OS") or ""),
+            "tool_exit_code": int(tool_exit_code),
+            "tool_status": tool_status,
         },
     )
 
@@ -73,6 +78,7 @@ def main() -> int:
     parser.add_argument("--security-dir", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--tool-exit-code", required=True, type=int)
     args = parser.parse_args()
     security_dir = Path(args.security_dir)
     if not security_dir.is_absolute():
@@ -84,7 +90,7 @@ def main() -> int:
     policy = load_policy(security_dir)
     try:
         raw = load_json(Path(args.input), max_bytes=50 * 1024 * 1024)
-        report = evaluate(raw, policy, args.commit)
+        report = evaluate(raw, policy, args.commit, tool_exit_code=args.tool_exit_code)
     except Exception as exc:  # noqa: BLE001
         report = make_report(
             tool="trivy-image",
@@ -93,7 +99,11 @@ def main() -> int:
             findings=[],
             blocking=[],
             complete=False,
-            errors=[f"trivy image evaluation failed: {type(exc).__name__}"],
+            errors=[
+                f"trivy image evaluation failed: {type(exc).__name__}",
+                f"trivy image scan exited with code {args.tool_exit_code}",
+            ],
+            metadata={"tool_exit_code": int(args.tool_exit_code), "tool_status": "failed"},
         )
     atomic_write_json(output_dir / "report.json", report)
     print(f"trivy-image findings={len(report['findings'])} blocking={len(report['blocking'])} complete={report['complete']}")

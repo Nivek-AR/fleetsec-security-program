@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -195,6 +196,10 @@ def evaluate_source_run(
                     sbom = json.loads(raw.decode("utf-8"))
                     if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components") or not sbom.get("dependencies"):
                         raise PipelineError("SBOM inventory incomplete")
+                    expected_hash = ((reports.get("sbom") or {}).get("metadata") or {}).get("sbom_sha256")
+                    actual_hash = hashlib.sha256(raw).hexdigest()
+                    if not isinstance(expected_hash, str) or not expected_hash or expected_hash != actual_hash:
+                        raise PipelineError("SBOM artifact does not match validated current-run inventory")
                 except Exception as exc:  # noqa: BLE001
                     hard_failures.append(f"invalid sbom artifact: {type(exc).__name__}")
 

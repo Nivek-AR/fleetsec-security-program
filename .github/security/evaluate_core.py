@@ -86,6 +86,14 @@ def validate_trusted_report(
         raise PipelineError(f"{tool} report incomplete")
     if report.get("errors"):
         raise PipelineError(f"{tool} report contains errors")
+    metadata = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
+    if tool in ("trivy-fs", "trivy-image", "sbom"):
+        exit_code = metadata.get("tool_exit_code")
+        if exit_code != 0:
+            raise PipelineError(f"{tool} tool exit code is not zero")
+        allowed_statuses = {"ok_no_blocking", "ok_blocking"} if tool != "sbom" else {"ok_no_blocking"}
+        if metadata.get("tool_status") not in allowed_statuses:
+            raise PipelineError(f"{tool} tool status is not successful")
     recomputed, _ = recompute_blocking(tool, report, policy)
     declared = sorted(set(str(x) for x in report.get("blocking", [])))
     if sorted(set(recomputed)) != declared:
