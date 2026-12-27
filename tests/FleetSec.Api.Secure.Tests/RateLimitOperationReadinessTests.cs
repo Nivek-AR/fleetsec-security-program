@@ -577,6 +577,73 @@ public class RateLimitOperationReadinessTests
     }
 
     [Fact]
+    public async Task Transient_outage_degrades_and_real_traffic_recovery_restores_ready_with_single_event_and_counters()
+    {
+        var harness = CreateHarness();
+        var rule = Rule(limit: 3);
+        const string key = "acct:current";
+        await harness.Monitor.RunInitialChecksAsync();
+        Assert.Equal(RateLimitReadiness.Ready(), harness.Store.GetReadiness());
+        var healthyReadEventsBefore = CountReadinessEvents(harness.Logger, "read", "healthy");
+
+        // Two real hits leave current counters stored in DynamoDB before the outage.
+        Assert.True((await harness.Store.HitAsync(key, rule)).Allowed);
+        Assert.True((await harness.Store.HitAsync(key, rule)).Allowed);
+        var storedBefore = new Dictionary<string, AttributeValue>(harness.Fake.Items[key], StringComparer.Ordinal);
+        Assert.Equal("2", storedBefore["count"].N);
+
+        // A real transient GetItem failure opens the circuit and marks only read as degraded.
+        harness.Fake.ReadFailure = new HttpRequestException("dynamo down");
+        Assert.True((await harness.Store.HitAsync(key, rule)).Allowed);
+        Assert.True(harness.Store.IsDegraded);
+        Assert.Equal(RateLimitReadiness.Degraded(), harness.Store.GetReadiness());
+        Assert.Equal(1, CountReadinessEvents(harness.Logger, "read", "transient"));
+        Assert.Equal(0, CountReadinessEvents(harness.Logger, "write", "transient"));
+        Assert.Equal(0, CountReadinessEvents(harness.Logger, "delete", "transient"));
+        Assert.Equal(1, harness.Logger.Messages.Count(message =>
+            message.Contains("auth.rate_limit.degraded", StringComparison.Ordinal)));
+        Assert.Equal(storedBefore["count"].N, harness.Fake.Items[key]["count"].N);
+
+        // While the circuit is open, real traffic uses local memory and never calls DynamoDB.
+        harness.Fake.ReadFailure = null;
+        harness.Time.Advance(TimeSpan.FromSeconds(5));
+        var primaryCallsWhileOpen = harness.Fake.Calls.Count;
+        Assert.True((await harness.Store.HitAsync(key, rule)).Allowed);
+        Assert.True((await harness.Store.HitAsync(key, rule)).Allowed);
+        Assert.False((await harness.Store.HitAsync(key, rule)).Allowed);
+        Assert.Equal(primaryCallsWhileOpen, harness.Fake.Calls.Count);
+        Assert.Equal(1, harness.Logger.Messages.Count(message =>
+            message.Contains("auth.rate_limit.degraded", StringComparison.Ordinal)));
+        Assert.Equal(0, harness.Logger.Messages.Count(message =>
+            message.Contains("auth.rate_limit.recovered", StringComparison.Ordinal)));
+
+        // After the controlled clock passes the breaker cooldown, the monitor does not globally reset
+        // a transient state; the next real call probes DynamoDB and recovers the operation.
+        harness.Time.Advance(TimeSpan.FromSeconds(26));
+        await harness.Monitor.RunRecoveryPassAsync();
+        Assert.Equal(RateLimitReadiness.Degraded(), harness.Store.GetReadiness());
+        Assert.Equal(0, harness.Logger.Messages.Count(message =>
+            message.Contains("auth.rate_limit.recovered", StringComparison.Ordinal)));
+
+        var recoveredDecision = await harness.Store.HitAsync(key, rule);
+
+        Assert.False(recoveredDecision.Allowed);
+        Assert.Equal(RateLimitReadiness.Ready(), harness.Store.GetReadiness());
+        Assert.False(harness.Store.IsDegraded);
+        Assert.Equal("3", harness.Fake.Items[key]["count"].N);
+        Assert.Equal(healthyReadEventsBefore + 1, CountReadinessEvents(harness.Logger, "read", "healthy"));
+        Assert.Equal(1, CountReadinessEvents(harness.Logger, "read", "transient"));
+        Assert.Equal(1, harness.Logger.Messages.Count(message =>
+            message.Contains("auth.rate_limit.recovered", StringComparison.Ordinal)));
+
+        await harness.Store.PeekAsync(key, rule);
+        Assert.Equal(RateLimitReadiness.Ready(), harness.Store.GetReadiness());
+        Assert.Equal(healthyReadEventsBefore + 1, CountReadinessEvents(harness.Logger, "read", "healthy"));
+        Assert.Equal(1, harness.Logger.Messages.Count(message =>
+            message.Contains("auth.rate_limit.recovered", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task Concurrent_and_stale_results_cannot_override_newer_operation_state()
     {
         var harness = CreateHarness();
