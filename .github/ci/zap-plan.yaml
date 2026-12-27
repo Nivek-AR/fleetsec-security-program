@@ -74,10 +74,9 @@ jobs:
   - type: activeScan
     parameters:
       context: fleetsec
+      policy: "API Minimal"
       maxScanDurationInMins: 2
       maxRuleDurationInMins: 1
-      defaultStrength: Low
-      defaultThreshold: Medium
       threadPerHost: 2
       delayInMs: 0
 

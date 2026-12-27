@@ -463,7 +463,12 @@ def main() -> int:
         metadata["jwt_verified"] = True
 
         workdir = Path(tempfile.mkdtemp(prefix="fleetsec-dast-wrk-"))
+        try:
+            workdir.chmod(0o777)
+        except OSError:
+            pass
         state["workdir"] = str(workdir)
+        print(f"dast stage: staging ready at {int(time.time())}", flush=True)
         zap_env = {
             "ZAP_AUTH_HEADER_VALUE": f"Bearer {token}",
             "ZAP_AUTH_HEADER": "Authorization",
@@ -533,9 +538,12 @@ def main() -> int:
                 break
             time.sleep(2)
         if not zap_ready:
-            logs = docker("logs", "--tail", "80", names["zap"], timeout=30)
+            logs = docker("logs", "--tail", "120", names["zap"], timeout=30)
             detail = (logs.stdout or "") + (logs.stderr or "")
-            raise PipelineError("ZAP API did not become ready: " + __import__("common").sanitize_text(detail, 500))
+            for line in detail.splitlines()[-120:]:
+                print("zap-log:", __import__("common").sanitize_text(line, 400), flush=True)
+            raise PipelineError("ZAP API did not become ready")
+        print(f"dast stage: ZAP daemon ready at {int(time.time())}", flush=True)
 
         raw_report_path = workdir / "zap-report.json"
         plan_proc = docker(
@@ -549,9 +557,11 @@ def main() -> int:
             timeout=320,
         )
         if plan_proc.returncode != 0:
-            logs = docker("logs", "--tail", "80", names["zap"], timeout=30)
-            detail = (plan_proc.stdout or "") + (plan_proc.stderr or "") + (logs.stdout or "")
-            raise PipelineError("ZAP runPlan failed: " + __import__("common").sanitize_text(detail, 500))
+            logs = docker("logs", "--tail", "120", names["zap"], timeout=30)
+            detail = (plan_proc.stdout or "") + (plan_proc.stderr or "") + (logs.stdout or "") + (logs.stderr or "")
+            for line in detail.splitlines()[-120:]:
+                print("zap-log:", __import__("common").sanitize_text(line, 400), flush=True)
+            raise PipelineError("ZAP runPlan failed")
         plan_response = None
         try:
             plan_response = json.loads(plan_proc.stdout) if plan_proc.stdout.strip() else None
@@ -563,9 +573,11 @@ def main() -> int:
                 break
             time.sleep(2)
         if not raw_report_path.is_file():
-            logs = docker("logs", "--tail", "80", names["zap"], timeout=30)
+            logs = docker("logs", "--tail", "120", names["zap"], timeout=30)
             detail = (logs.stdout or "") + (logs.stderr or "")
-            raise PipelineError("ZAP automation plan did not produce report: " + __import__("common").sanitize_text(detail, 500))
+            for line in detail.splitlines()[-120:]:
+                print("zap-log:", __import__("common").sanitize_text(line, 400), flush=True)
+            raise PipelineError("ZAP automation plan did not produce report")
         state["report_path"] = str(raw_report_path)
 
         coverage = coverage_from_zap(names["zap"], token, protected, excluded, unclassified, policy)

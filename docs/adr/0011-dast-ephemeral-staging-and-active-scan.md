@@ -26,7 +26,7 @@ filtrar credenciales en reportes o logs. El repositorio es público y no tiene A
    plan no contiene la sección `env` con el token ni la cabecera.
 3. **Exploración y escaneo activo:** el plan importa el OpenAPI versionado (`openapi` job), ejecuta
    `spider`, envía peticiones autenticadas a las operaciones protegidas (`requestor`), espera el
-   escaneo pasivo y ejecuta `activeScan` con presupuesto máximo de 2 minutos. El plan se lee de la
+   escaneo pasivo y ejecuta `activeScan` con la política integrada `API Minimal` y presupuesto máximo de 2 minutos. El plan se lee de la
    configuración confiable de la rama base cuando existe.
 4. **Cobertura ≥ 80% de operaciones protegidas:** las operaciones se clasifican desde OpenAPI:
    protegidas (seguridad Bearer), excluidas explícitamente (login, health, docs y redirect público

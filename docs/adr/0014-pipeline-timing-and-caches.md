@@ -14,7 +14,7 @@ son el único cómputo disponible (costo cero, sin AWS/OIDC).
 
 1. **Paralelismo:** los jobs de escaneo no dependen entre sí y corren en paralelo; `policy-evaluator`
    espera a todos con `if: always()`. `dast-zap` es el job más largo y tiene su propio presupuesto de
-   `activeScan` de 2 minutos y timeout de job de 13 minutos. Todos los jobs tienen `timeout-minutes`.
+   `activeScan` con política `API Minimal` de 2 minutos y timeout de job de 13 minutos. Todos los jobs tienen `timeout-minutes`.
 2. **Cachés:** se usa `actions/cache/restore`/`save` fijadas por SHA con claves por lockfile,
    versión de herramienta, versión de Python y plataforma:
    - NuGet: hash de `**/packages.lock.json` y `global.json`.
