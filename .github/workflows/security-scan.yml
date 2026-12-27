@@ -397,7 +397,7 @@ jobs:
       - name: Run Gitleaks gate
         run: python .github/security/run_gitleaks.py --mode gate --security-dir .security-config/.github/security --output-dir gitleaks-report --commit "$SCAN_COMMIT" --gitleaks-bin gitleaks
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: ${{ false }}
         with:
           name: gitleaks-report
           path: gitleaks-report/report.json
