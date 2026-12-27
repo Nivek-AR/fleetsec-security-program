@@ -534,10 +534,10 @@ def run_supervise(
             break
         except Exception:  # noqa: BLE001
             if attempt >= attempts - 1:
-                return {"action": "skipped", "reason": "run_unreadable"}
+                return {"action": "error", "reason": "run_unreadable"}
             sleep_fn(delay)
     if not isinstance(run, dict):
-        return {"action": "skipped", "reason": "run_unreadable"}
+        return {"action": "error", "reason": "run_unreadable"}
     cfg = _watchdog_config(policy)
     workflow_path = f".github/workflows/{cfg['workflow_file']}"
     if str(run.get("name") or "") != str(cfg["workflow_name"]):
@@ -568,10 +568,10 @@ def run_supervise(
             break
         except Exception:  # noqa: BLE001
             if attempt >= attempts - 1:
-                return {"action": "skipped", "reason": "pr_unreadable"}
+                return {"action": "error", "reason": "pr_unreadable"}
             sleep_fn(delay)
     if not isinstance(pr, dict):
-        return {"action": "skipped", "reason": "pr_unreadable"}
+        return {"action": "error", "reason": "pr_unreadable"}
     if pr.get("state") != "open":
         return {"action": "skipped", "reason": "pr_not_open"}
     head = pr.get("head") or {}
@@ -726,13 +726,13 @@ def main(
     client = client or GitHubClient()
 
     if args.mode == "supervise":
-        event_name, event = load_event()
+        event_name, event = load_event(active_env)
         result = run_supervise(client, policy, event_name=event_name, event=event, now_fn=now_fn, sleep_fn=sleep_fn)
         if args.output_path:
             atomic_write_json(Path(args.output_path), result)
         _write_github_output(active_env, result)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-        return 0
+        return 1 if result.get("action") == "error" else 0
 
     try:
         inputs = validate_inputs(active_env, max_chunks)

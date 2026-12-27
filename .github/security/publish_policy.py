@@ -35,12 +35,13 @@ from evaluate_core import (  # noqa: E402
 )
 
 
-def load_event() -> tuple[str, dict]:
-    path = os.environ.get("GITHUB_EVENT_PATH", "")
+def load_event(env: dict | None = None) -> tuple[str, dict]:
+    source = os.environ if env is None else env
+    path = source.get("GITHUB_EVENT_PATH", "")
     if not path or not Path(path).is_file():
         raise PipelineError("GITHUB_EVENT_PATH missing")
     event = json.loads(Path(path).read_text(encoding="utf-8"))
-    name = os.environ.get("EVENT_NAME") or os.environ.get("GITHUB_EVENT_NAME") or ""
+    name = source.get("EVENT_NAME") or source.get("GITHUB_EVENT_NAME") or ""
     if not name:
         raise PipelineError("EVENT_NAME missing")
     return name, event
@@ -768,9 +769,21 @@ def dispatch_and_confirm_watchdog(
         "run_id": None,
     }
     if allow_existing:
-        existing_run, _error = find_active_watchdog_run(
-            client, policy, desc["pr_number"], desc["head_sha"], desc["watchdog_key"]
-        )
+        verify_attempts = max(1, int(cfg.get("verify_attempts", 3)))
+        verify_delay = float(cfg.get("verify_delay_seconds", 2))
+        existing_run = None
+        lookup_error = None
+        for attempt in range(verify_attempts):
+            existing_run, lookup_error = find_active_watchdog_run(
+                client, policy, desc["pr_number"], desc["head_sha"], desc["watchdog_key"]
+            )
+            if lookup_error is None:
+                break
+            if attempt < verify_attempts - 1:
+                sleep_fn(verify_delay)
+        if lookup_error is not None:
+            result["error"] = f"active_lookup_failed: {sanitize_description(lookup_error)}"
+            return result
         if existing_run is not None:
             result.update(
                 confirmed=True,
@@ -960,6 +973,32 @@ def _make_pr_item(
     }
 
 
+def _policy_failure_item(
+    client: GitHubClient,
+    event_name: str,
+    pr: dict,
+    error_type: str,
+    *,
+    only_if_changed: bool,
+) -> dict | None:
+    head = pr.get("head") or {}
+    sha = str(head.get("sha") or "")
+    if not sha or pr.get("state") != "open":
+        return None
+    return {
+        "kind": "decision",
+        "event": event_name,
+        "pr": int(pr["number"]),
+        "sha": sha,
+        "state": "failure",
+        "description": f"blocked: policy evaluation failed ({error_type})",
+        "target_url": f"https://github.com/{client.repo}/pull/{pr['number']}",
+        "break_glass": False,
+        "descriptor": None,
+        "only_if_changed": bool(only_if_changed),
+    }
+
+
 def _evaluate_pr_item(
     client: GitHubClient,
     policy: dict,
@@ -1050,6 +1089,7 @@ def build_plan(
         except Exception as exc:  # noqa: BLE001
             errors.append(f"workflow_run handler failed: {type(exc).__name__}: {sanitize_description(str(exc))}")
     elif event_name == "pull_request_review":
+        pr = None
         try:
             pr_payload = event.get("pull_request") or {}
             pr = get_pr(client, int(pr_payload["number"]))
@@ -1069,7 +1109,13 @@ def build_plan(
                     )
                 )
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"pull_request_review handler failed: {type(exc).__name__}: {sanitize_description(str(exc))[:160]}")
+            error_text = f"{type(exc).__name__}: {sanitize_description(str(exc))[:160]}"
+            errors.append(f"pull_request_review handler failed: {error_text}")
+            failure_item = _policy_failure_item(
+                client, event_name, pr, type(exc).__name__, only_if_changed=False
+            ) if isinstance(pr, dict) else None
+            if failure_item is not None:
+                items.append(failure_item)
     elif event_name == "schedule":
         try:
             pulls = client.paginate(
@@ -1082,6 +1128,7 @@ def build_plan(
             if not isinstance(item, dict) or "number" not in item:
                 continue
             pr_number = int(item["number"])
+            pr = None
             try:
                 pr = get_pr(client, pr_number)
                 if pr.get("state") != "open":
@@ -1099,17 +1146,26 @@ def build_plan(
                     )
                 )
             except Exception as exc:  # noqa: BLE001
-                items.append(
-                    {
-                        "kind": "info",
-                        "event": event_name,
-                        "pr": pr_number,
-                        "publish": "error",
-                        "error": f"{type(exc).__name__}: {sanitize_description(str(exc))[:160]}",
-                    }
-                )
+                error_text = f"{type(exc).__name__}: {sanitize_description(str(exc))[:160]}"
+                errors.append(f"schedule pr {pr_number} handler failed: {error_text}")
+                failure_item = _policy_failure_item(
+                    client, event_name, pr, type(exc).__name__, only_if_changed=True
+                ) if isinstance(pr, dict) else None
+                if failure_item is not None:
+                    items.append(failure_item)
+                else:
+                    items.append(
+                        {
+                            "kind": "info",
+                            "event": event_name,
+                            "pr": pr_number,
+                            "publish": "error",
+                            "error": error_text,
+                        }
+                    )
                 continue
     elif event_name == "workflow_dispatch":
+        pr = None
         try:
             inputs = event.get("inputs") or {}
             pr_number = inputs.get("pr_number")
@@ -1133,7 +1189,13 @@ def build_plan(
             else:
                 items.append({"kind": "info", "event": event_name, "publish": "no_pr_number_provided"})
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"workflow_dispatch handler failed: {type(exc).__name__}: {sanitize_description(str(exc))[:160]}")
+            error_text = f"{type(exc).__name__}: {sanitize_description(str(exc))[:160]}"
+            errors.append(f"workflow_dispatch handler failed: {error_text}")
+            failure_item = _policy_failure_item(
+                client, event_name, pr, type(exc).__name__, only_if_changed=True
+            ) if isinstance(pr, dict) else None
+            if failure_item is not None:
+                items.append(failure_item)
     else:
         errors.append(f"unsupported event: {event_name}")
     return plan
@@ -1271,6 +1333,19 @@ def _load_plan(args) -> tuple[dict | None, list[str]]:
     return plan, []
 
 
+def _confirmation_errors(confirmations: list[dict] | None) -> list[str]:
+    errors: list[str] = []
+    for item in confirmations or []:
+        if not isinstance(item, dict):
+            errors.append("watchdog confirmation entry invalid")
+            continue
+        if item.get("confirmed") is not True:
+            pr_number = item.get("pr_number")
+            detail = sanitize_description(str(item.get("error") or "not confirmed"))
+            errors.append(f"watchdog confirmation failed for PR {pr_number}: {detail}")
+    return errors
+
+
 def _load_confirmations(args) -> tuple[list[dict], list[str]]:
     raw = os.environ.get("POLICY_CONFIRMATIONS", "")
     if getattr(args, "confirmations_file", None):
@@ -1286,6 +1361,22 @@ def _load_confirmations(args) -> tuple[list[dict], list[str]]:
     if not isinstance(data, list):
         return [], ["policy confirmations must be a JSON list"]
     return data, []
+
+
+def _emit_plan_errors(errors: list[str]) -> None:
+    if not errors:
+        return
+    for error in errors:
+        print(f"::warning title=Security policy plan error::{sanitize_description(str(error))}")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if summary_path:
+        try:
+            with open(summary_path, "a", encoding="utf-8") as handle:
+                handle.write("## Security policy plan errors\n\n")
+                for error in errors:
+                    handle.write(f"- {sanitize_description(str(error))}\n")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _write_github_output(path: str | None, values: dict[str, str]) -> None:
@@ -1347,7 +1438,13 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None, slee
             print(json.dumps(result, ensure_ascii=False))
             return 1
         published = publish_plan(client, policy, plan, confirmations)
-        errors = list(load_errors) + list(confirmation_errors) + list(published["errors"])
+        errors = (
+            list(plan.get("errors", []))
+            + list(load_errors)
+            + list(confirmation_errors)
+            + _confirmation_errors(confirmations)
+            + list(published["errors"])
+        )
         result = {
             "schema": "fleetsec.policy-publish.v1",
             "event": plan.get("event"),
@@ -1389,12 +1486,13 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None, slee
                 "has_watchdog": "true" if descriptors else "false",
             },
         )
+        _emit_plan_errors(list(plan.get("errors", [])))
         print(json.dumps({"event": event_name, "items": len(plan["items"]), "errors": plan["errors"], "watchdog_descriptors": len(descriptors)}, ensure_ascii=False))
-        return 1 if plan["errors"] else 0
+        return 0
 
     confirmations = dispatch_plan_confirmations(client, policy, plan, sleep_fn=sleep_fn)
     published = publish_plan(client, policy, plan, confirmations)
-    errors = list(plan.get("errors", [])) + list(published["errors"])
+    errors = list(plan.get("errors", [])) + _confirmation_errors(confirmations) + list(published["errors"])
     output = {
         "schema": "fleetsec.policy-publish.v1",
         "event": event_name,

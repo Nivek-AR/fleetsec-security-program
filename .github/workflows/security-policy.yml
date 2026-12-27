@@ -55,7 +55,7 @@ jobs:
   dispatch-watchdog:
     name: dispatch-watchdog
     needs: evaluate
-    if: needs.evaluate.result == 'success' && needs.evaluate.outputs.has_watchdog == 'true'
+    if: always() && needs.evaluate.outputs.policy_plan != '' && needs.evaluate.outputs.has_watchdog == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -82,7 +82,7 @@ jobs:
   publish-status:
     name: publish-status
     needs: [evaluate, dispatch-watchdog]
-    if: always() && needs.evaluate.result == 'success' && needs.evaluate.outputs.policy_plan != ''
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:

@@ -605,6 +605,59 @@ class WatchdogDispatchandFinalizeTests(WatchdogTestCase):
         self.assertEqual(self.api.statuses[-1]["sha"], HEAD)
         self.assertEqual(self.api.statuses[-1]["state"], "failure")
 
+    def test_dispatch_distinguishes_existing_absence_and_lookup_error(self):
+        with self.subTest("existing_reused"):
+            self.api = FakeGitHubAPI(self.policy)
+            self.clock = FakeClock(self.start_now)
+            _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+            descriptor = {k: inputs[k] for k in ("pr_number", "head_sha", "expires_at", "watchdog_key", "chunk")}
+            self.api.add_watchdog_run(
+                inputs["pr_number"], inputs["head_sha"], inputs["watchdog_key"], 2,
+                status="queued", conclusion=None, run_id=800,
+            )
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                self.api, self.policy, descriptor, sleep_fn=lambda _s: None
+            )
+            self.assertTrue(result["confirmed"])
+            self.assertTrue(result["existing"])
+            self.assertEqual(result["run_id"], 800)
+            self.assertEqual(self.api.workflow_dispatches, [])
+            self.assertEqual(len(self.api.watchdog_runs), 1)
+        with self.subTest("confirmed_absence_dispatches"):
+            self.api = FakeGitHubAPI(self.policy)
+            self.clock = FakeClock(self.start_now)
+            _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+            descriptor = {k: inputs[k] for k in ("pr_number", "head_sha", "expires_at", "watchdog_key", "chunk")}
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                self.api, self.policy, descriptor, sleep_fn=lambda _s: None
+            )
+            self.assertTrue(result["confirmed"])
+            self.assertFalse(result["existing"])
+            self.assertEqual(len(self.api.workflow_dispatches), 1)
+            self.assertEqual(len(self.api.watchdog_runs), 1)
+            inputs_sent = self.api.workflow_dispatches[0]["inputs"]
+            self.assertEqual(inputs_sent["pr_number"], "17")
+            self.assertEqual(inputs_sent["head_sha"], HEAD)
+            self.assertEqual(inputs_sent["watchdog_key"], inputs["watchdog_key"])
+            self.assertEqual(inputs_sent["chunk"], "1")
+        with self.subTest("lookup_error_blocks_dispatch"):
+            self.api = FakeGitHubAPI(self.policy)
+            self.clock = FakeClock(self.start_now)
+            _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+            descriptor = {k: inputs[k] for k in ("pr_number", "head_sha", "expires_at", "watchdog_key", "chunk")}
+            self.api.fail("GET", "break-glass-watchdog.yml/runs")
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                self.api, self.policy, descriptor, sleep_fn=lambda _s: None
+            )
+            self.assertFalse(result["confirmed"])
+            self.assertIn("active_lookup_failed", result["error"])
+            self.assertEqual(self.api.workflow_dispatches, [])
+            self.assertEqual(self.api.watchdog_runs, [])
+            self.assertGreaterEqual(
+                sum(1 for method, path in self.api.calls if method == "GET" and "break-glass-watchdog.yml/runs" in path),
+                int(self.policy["break_glass"]["watchdog"]["verify_attempts"]),
+            )
+
     def test_finalize_safe_states_do_not_write(self):
         cases = [
             ("success", "skipped", "success", "chain", "still_valid"),
@@ -846,6 +899,63 @@ class WatchdogSupervisorTests(WatchdogTestCase):
         self.assertEqual(result["action"], "skipped")
         self.assertEqual(result["reason"], "active_watcher_exists")
         self.assertEqual(self.api.statuses, [])
+
+    def test_supervisor_unreadable_run_and_pr_fail_visible(self):
+        with self.subTest("run_unreadable"):
+            self.api = FakeGitHubAPI(self.policy)
+            self.clock = FakeClock(self.start_now)
+            self.api.fail("GET", "/actions/runs/777")
+            result = self.run_supervise(777)
+            self.assertEqual(result["action"], "error")
+            self.assertEqual(result["reason"], "run_unreadable")
+            self.assertEqual(self.api.statuses, [])
+            with tempfile.TemporaryDirectory() as tmp:
+                event_path = Path(tmp) / "event.json"
+                event_path.write_text(json.dumps({"workflow_run": {"id": 777}}), encoding="utf-8")
+                env = {"GITHUB_EVENT_PATH": str(event_path), "EVENT_NAME": "workflow_run"}
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    rc = break_glass_watchdog.main(
+                        ["--mode", "supervise", "--security-dir", str(SECURITY_DIR)],
+                        client=self.api,
+                        now_fn=self.clock.now_fn,
+                        sleep_fn=lambda _s: None,
+                        env=env,
+                    )
+                self.assertEqual(rc, 1)
+                payload = json.loads(stdout.getvalue())
+                self.assertEqual(payload["action"], "error")
+                self.assertEqual(payload["reason"], "run_unreadable")
+        with self.subTest("pr_unreadable"):
+            self.api = FakeGitHubAPI(self.policy)
+            self.clock = FakeClock(self.start_now)
+            _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+            run = self.api.add_watchdog_run(
+                inputs["pr_number"], inputs["head_sha"], inputs["watchdog_key"], inputs["chunk"],
+                status="completed", conclusion="failure", run_id=778,
+            )
+            self.api.fail("GET", "/pulls/17")
+            result = self.run_supervise(run["id"])
+            self.assertEqual(result["action"], "error")
+            self.assertEqual(result["reason"], "pr_unreadable")
+            self.assertEqual(self.api.statuses, [])
+            with tempfile.TemporaryDirectory() as tmp:
+                event_path = Path(tmp) / "event.json"
+                event_path.write_text(json.dumps({"workflow_run": {"id": 778}}), encoding="utf-8")
+                env = {"GITHUB_EVENT_PATH": str(event_path), "EVENT_NAME": "workflow_run"}
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    rc = break_glass_watchdog.main(
+                        ["--mode", "supervise", "--security-dir", str(SECURITY_DIR)],
+                        client=self.api,
+                        now_fn=self.clock.now_fn,
+                        sleep_fn=lambda _s: None,
+                        env=env,
+                    )
+                self.assertEqual(rc, 1)
+                payload = json.loads(stdout.getvalue())
+                self.assertEqual(payload["action"], "error")
+                self.assertEqual(payload["reason"], "pr_unreadable")
 
     def test_supervisor_exception_read_failures(self):
         with self.subTest("temporary"):

@@ -305,9 +305,10 @@ class PublishPolicyMainTests(PublisherMainCase):
         rc, out, err, result = self.call_main(
             publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
         )
-        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(rc, 1, out + err)
         self.assertEqual(result["results"][0]["state"], "failure")
         self.assertEqual(result["results"][0]["watchdog"], "not_confirmed")
+        self.assertTrue(any("watchdog confirmation failed" in e for e in result["errors"]))
         self.assertIn("break-glass watchdog not confirmed", self.api.statuses[-1]["description"])
         self.assertEqual(self.api.statuses[-1]["state"], "failure")
         self.assertEqual(self.api.statuses[-1]["sha"], HEAD)
@@ -405,7 +406,8 @@ class PublishPolicyMainTests(PublisherMainCase):
         key18 = publish_policy.break_glass_watchdog_key(18, other_head, ex18["expires_at"], ex18)
         self.api.dispatch_fail_keys.add(key17)
         rc, out, err, result = self.call_main(publish_policy, "schedule", {})
-        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(rc, 1, out + err)
+        self.assertTrue(any("watchdog confirmation failed for PR 17" in e for e in result["errors"]))
         states = {entry.get("pr"): entry["state"] for entry in result["results"] if entry.get("pr") is not None}
         self.assertEqual(states[17], "failure")
         self.assertEqual(states[18], "success")
@@ -423,14 +425,139 @@ class PublishPolicyMainTests(PublisherMainCase):
         self.add_valid_break_glass(pr_number=18, run_id=2000, issue_number=501)
         self.api.fail("GET", "/pulls/17")
         rc, out, err, result = self.call_main(publish_policy, "schedule", {})
-        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(rc, 1, out + err)
         error_entries = [e for e in result["results"] if e.get("publish") == "error"]
         self.assertTrue(any(e.get("pr") == 17 for e in error_entries))
+        self.assertTrue(any("schedule pr 17 handler failed" in e for e in result["errors"]))
         successes = [s for s in self.api.statuses if s["state"] == "success"]
         self.assertEqual(len(successes), 1)
         self.assertEqual(successes[0]["sha"], HEAD)
         self.assertEqual(len(self.api.workflow_dispatches), 1)
         self.assertEqual(self.api.workflow_dispatches[0]["inputs"]["pr_number"], "18")
+
+    def test_plan_error_for_one_pr_returns_zero_and_other_pr_dispatches_and_publishes(self):
+        other_head = "d" * 40
+        self.add_valid_break_glass(pr_number=17, run_id=1000, issue_number=500)
+        ex18 = self.add_valid_break_glass(pr_number=18, sha=other_head, run_id=2000, issue_number=501)
+        real_find = publish_policy.find_latest_scan_run
+
+        def flaky_find(client, policy, pr):
+            if int(pr["number"]) == 17:
+                raise RuntimeError("simulated evaluation boom")
+            return real_find(client, policy, pr)
+
+        plan_path = Path(self.tmp.name) / "plan.json"
+        gh_plan = Path(self.tmp.name) / "gh-plan.txt"
+        summary_path = Path(self.tmp.name) / "summary.md"
+        with mock.patch.object(publish_policy, "find_latest_scan_run", side_effect=flaky_find):
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_path)}):
+                rc, out, err, _ = self.call_main(
+                    publish_policy,
+                    "schedule",
+                    {},
+                    extra_args=["--mode", "plan", "--output-path", str(plan_path), "--github-output", str(gh_plan)],
+                )
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("::warning title=Security policy plan error::", out)
+        self.assertIn("Security policy plan errors", summary_path.read_text(encoding="utf-8"))
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        self.assertTrue(any("schedule pr 17 handler failed" in e for e in plan["errors"]))
+        items = plan["items"]
+        failure_item = next(i for i in items if i.get("kind") == "decision" and i.get("pr") == 17)
+        self.assertEqual(failure_item["state"], "failure")
+        self.assertEqual(failure_item["sha"], HEAD)
+        self.assertIn("policy evaluation failed", failure_item["description"])
+        success_item = next(i for i in items if i.get("kind") == "decision" and i.get("pr") == 18)
+        self.assertEqual(success_item["state"], "success")
+        self.assertEqual(success_item["descriptor"]["watchdog_key"],
+                         publish_policy.break_glass_watchdog_key(18, other_head, ex18["expires_at"], ex18))
+
+        confirmations_path = Path(self.tmp.name) / "confirmations.json"
+        rc, out, err, _ = self.call_main(
+            publish_policy,
+            "schedule",
+            {},
+            extra_args=[
+                "--mode", "dispatch", "--plan-file", str(plan_path),
+                "--output-path", str(confirmations_path),
+            ],
+        )
+        self.assertEqual(rc, 0, out + err)
+        confirmations = json.loads(confirmations_path.read_text(encoding="utf-8"))["confirmations"]
+        self.assertEqual(len(confirmations), 1)
+        self.assertTrue(confirmations[0]["confirmed"])
+        self.assertEqual(len(self.api.workflow_dispatches), 1)
+        self.assertEqual(self.api.workflow_dispatches[0]["inputs"]["pr_number"], "18")
+        self.assertEqual(self.api.statuses, [])
+
+        result_path = Path(self.tmp.name) / "publish.json"
+        rc, out, err, _ = self.call_main(
+            publish_policy,
+            "schedule",
+            {},
+            extra_args=[
+                "--mode", "publish", "--plan-file", str(plan_path),
+                "--confirmations-file", str(confirmations_path),
+                "--output-path", str(result_path),
+            ],
+        )
+        self.assertEqual(rc, 1, out + err)
+        published = json.loads(result_path.read_text(encoding="utf-8"))
+        self.assertTrue(any("schedule pr 17 handler failed" in e for e in published["errors"]))
+        states = {entry.get("pr"): entry for entry in published["results"] if entry.get("pr") is not None}
+        self.assertEqual(states[17]["state"], "failure")
+        self.assertEqual(states[17]["publish"], "published")
+        self.assertEqual(states[18]["state"], "success")
+        self.assertEqual(states[18]["publish"], "published")
+        failure_statuses = [s for s in self.api.statuses if s["state"] == "failure"]
+        success_statuses = [s for s in self.api.statuses if s["state"] == "success"]
+        self.assertEqual(failure_statuses[-1]["sha"], HEAD)
+        self.assertIn("policy evaluation failed", failure_statuses[-1]["description"])
+        self.assertEqual(success_statuses[-1]["sha"], other_head)
+
+    def test_publish_stage_missing_plan_fails_visible(self):
+        result_path = Path(self.tmp.name) / "publish.json"
+        rc, out, err, _ = self.call_main(
+            publish_policy,
+            "pull_request_review",
+            {"pull_request": {"number": 17}},
+            extra_args=["--mode", "publish", "--output-path", str(result_path)],
+        )
+        self.assertEqual(rc, 1)
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+        self.assertTrue(any("policy plan missing" in e for e in result["errors"]))
+        self.assertEqual(self.api.statuses, [])
+
+    def test_plan_mode_unsupported_event_returns_zero_with_visible_errors(self):
+        plan_path = Path(self.tmp.name) / "plan.json"
+        summary_path = Path(self.tmp.name) / "summary.md"
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_path)}):
+            rc, out, err, _ = self.call_main(
+                publish_policy,
+                "push",
+                {},
+                extra_args=["--mode", "plan", "--output-path", str(plan_path)],
+            )
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("unsupported event: push", out)
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        self.assertIn("unsupported event: push", plan["errors"])
+        self.assertIn("unsupported event: push", summary_path.read_text(encoding="utf-8"))
+
+    def test_watchdog_lookup_error_prevents_dispatch_and_green(self):
+        self.add_valid_break_glass()
+        self.api.fail("GET", "break-glass-watchdog.yml/runs")
+        rc, out, err, result = self.call_main(
+            publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(result["results"][0]["state"], "failure")
+        self.assertIn("break-glass watchdog not confirmed", self.api.statuses[-1]["description"])
+        self.assertEqual(self.api.statuses[-1]["state"], "failure")
+        self.assertEqual(self.api.statuses[-1]["sha"], HEAD)
+        self.assertEqual(self.api.workflow_dispatches, [])
+        self.assertFalse(any(s["state"] == "success" for s in self.api.statuses))
+        self.assertTrue(any("active_lookup_failed" in e for e in result["errors"]))
 
     def test_closed_pr_or_moved_head_never_writes_old_sha(self):
         with self.subTest("closed"):
