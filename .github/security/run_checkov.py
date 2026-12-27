@@ -156,6 +156,7 @@ def main() -> int:
                 rel = path.relative_to(repo).as_posix()
                 if (
                     rel.startswith(".github/security/fixtures/")
+                    or rel.startswith(".security-config/")
                     or rel.startswith("local/")
                     or rel.startswith("Prueba/")
                     or rel.startswith(".git/")
