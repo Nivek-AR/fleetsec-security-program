@@ -688,16 +688,75 @@ def watchdog_workflow_path(policy: dict) -> str:
     return f".github/workflows/{policy['break_glass']['watchdog']['workflow_file']}"
 
 
-def watchdog_run_identity(policy: dict, run: object, *, repo: str | None = None) -> dict | None:
-    """Return exact pr/sha/key/chunk correlation for a complete watchdog run identity."""
+def resolve_watchdog_workflow_id(client: GitHubClient, policy: dict) -> tuple[int | None, str | None]:
+    """Resolve the watchdog workflow id from the trusted path; unresolvable fails closed."""
+    workflow_file = str(policy["break_glass"]["watchdog"]["workflow_file"])
+    try:
+        data = client.request("GET", f"/repos/{client.repo}/actions/workflows/{workflow_file}")
+    except Exception as exc:  # noqa: BLE001
+        return None, f"workflow_unresolvable: {type(exc).__name__}"
+    if not isinstance(data, dict):
+        return None, "workflow_unresolvable: invalid_response"
+    workflow_id = data.get("id")
+    if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id <= 0:
+        return None, "workflow_unresolvable: invalid_id"
+    if str(data.get("path") or "") != watchdog_workflow_path(policy):
+        return None, "workflow_unresolvable: path_mismatch"
+    return workflow_id, None
+
+
+def watchdog_run_record_complete(run: object) -> bool:
+    """True when the API entry has the complete structural fields required to classify it."""
+    if not isinstance(run, dict):
+        return False
+    run_id = run.get("id")
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+        return False
+    status = run.get("status")
+    if not isinstance(status, str) or status not in WATCHDOG_RUN_STATUSES:
+        return False
+    conclusion = run.get("conclusion")
+    if conclusion is not None and not isinstance(conclusion, str):
+        return False
+    workflow_id = run.get("workflow_id")
+    if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id <= 0:
+        return False
+    for field in ("path", "event", "display_title"):
+        if not isinstance(run.get(field), str) or not run.get(field):
+            return False
+    if "head_branch" not in run:
+        return False
+    head_branch = run.get("head_branch")
+    if head_branch is not None and not isinstance(head_branch, str):
+        return False
+    repository = run.get("repository")
+    if not isinstance(repository, dict):
+        return False
+    full_name = repository.get("full_name")
+    if not isinstance(full_name, str) or not full_name:
+        return False
+    return True
+
+
+def watchdog_run_identity(
+    policy: dict,
+    run: object,
+    *,
+    workflow_id: int,
+    repo: str | None = None,
+) -> dict | None:
+    """Return exact pr/sha/key/chunk correlation for a watchdog run identity."""
     if not isinstance(run, dict):
         return None
-    cfg = policy["break_glass"]["watchdog"]
-    expected_workflow_id = cfg.get("workflow_id")
-    if isinstance(expected_workflow_id, bool) or not isinstance(expected_workflow_id, int) or expected_workflow_id <= 0:
+    if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id <= 0:
         return None
-    workflow_id = run.get("workflow_id")
-    if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id != expected_workflow_id:
+    cfg = policy["break_glass"]["watchdog"]
+    run_workflow_id = run.get("workflow_id")
+    if (
+        isinstance(run_workflow_id, bool)
+        or not isinstance(run_workflow_id, int)
+        or run_workflow_id != workflow_id
+    ):
         return None
     if str(run.get("path") or "") != watchdog_workflow_path(policy):
         return None
@@ -740,17 +799,28 @@ def watchdog_run_handled(run: dict) -> bool:
     return status in ACTIVE_WATCHDOG_STATUSES or (status == "completed" and conclusion == "success")
 
 
-def list_validated_watchdog_runs(client: GitHubClient, policy: dict) -> tuple[list[dict], str | None]:
-    """Return identity-checked watchdog runs; incomplete/inconsistent entries fail closed."""
+def list_validated_watchdog_runs(
+    client: GitHubClient,
+    policy: dict,
+    *,
+    workflow_id: int | None = None,
+) -> tuple[list[dict], str | None]:
+    """Return our watchdog runs; damaged API entries fail closed, complete foreign runs are ignored."""
+    if workflow_id is None:
+        workflow_id, resolve_error = resolve_watchdog_workflow_id(client, policy)
+        if resolve_error is not None:
+            return [], resolve_error
     try:
         runs = list_watchdog_runs(client, policy, raise_errors=True)
     except Exception as exc:  # noqa: BLE001
         return [], f"runs_unreadable: {type(exc).__name__}"
     entries: list[dict] = []
     for run in runs:
-        identity = watchdog_run_identity(policy, run, repo=client.repo)
-        if identity is None or not watchdog_run_visible(run):
+        if not watchdog_run_record_complete(run):
             return [], "run_identity_incomplete"
+        identity = watchdog_run_identity(policy, run, workflow_id=workflow_id, repo=client.repo)
+        if identity is None:
+            continue
         entries.append({"run": run, "identity": identity})
     return entries, None
 
@@ -763,9 +833,10 @@ def find_active_watchdog_run(
     watchdog_key: str,
     *,
     chunk: int | None = None,
+    workflow_id: int | None = None,
     raise_errors: bool = False,
 ) -> tuple[dict | None, str | None]:
-    entries, error = list_validated_watchdog_runs(client, policy)
+    entries, error = list_validated_watchdog_runs(client, policy, workflow_id=workflow_id)
     if error is not None:
         if raise_errors:
             raise PipelineError(error)
@@ -797,9 +868,10 @@ def find_handled_watchdog_run(
     watchdog_key: str,
     chunk: int,
     *,
+    workflow_id: int | None = None,
     raise_errors: bool = False,
 ) -> tuple[dict | None, str | None]:
-    entries, error = list_validated_watchdog_runs(client, policy)
+    entries, error = list_validated_watchdog_runs(client, policy, workflow_id=workflow_id)
     if error is not None:
         if raise_errors:
             raise PipelineError(error)
@@ -857,6 +929,10 @@ def dispatch_and_confirm_watchdog(
         "existing": False,
         "run_id": None,
     }
+    workflow_id, workflow_error = resolve_watchdog_workflow_id(client, policy)
+    if workflow_error is not None:
+        result["error"] = workflow_error
+        return result
     if require_current_identity:
         if isinstance(current_run_id, bool) or not isinstance(current_run_id, int) or current_run_id <= 0:
             result["error"] = "current_run_unverified"
@@ -874,7 +950,9 @@ def dispatch_and_confirm_watchdog(
         if current_error is not None:
             result["error"] = current_error
             return result
-        current_identity = watchdog_run_identity(policy, current_run, repo=client.repo)
+        current_identity = watchdog_run_identity(
+            policy, current_run, workflow_id=workflow_id, repo=client.repo
+        )
         if not watchdog_run_visible(current_run) or current_identity is None:
             result["error"] = "current_run_unverified"
             return result
@@ -891,7 +969,12 @@ def dispatch_and_confirm_watchdog(
         lookup_error = None
         for attempt in range(verify_attempts):
             existing_run, lookup_error = find_active_watchdog_run(
-                client, policy, desc["pr_number"], desc["head_sha"], desc["watchdog_key"]
+                client,
+                policy,
+                desc["pr_number"],
+                desc["head_sha"],
+                desc["watchdog_key"],
+                workflow_id=workflow_id,
             )
             if lookup_error is None:
                 break
@@ -919,6 +1002,7 @@ def dispatch_and_confirm_watchdog(
                 desc["head_sha"],
                 desc["watchdog_key"],
                 desc["chunk"],
+                workflow_id=workflow_id,
             )
             if lookup_error is None:
                 break
@@ -935,6 +1019,22 @@ def dispatch_and_confirm_watchdog(
                 title=str(existing_next.get("display_title") or result["title"]),
             )
             return result
+    entries, snapshot_error = list_validated_watchdog_runs(
+        client, policy, workflow_id=workflow_id
+    )
+    if snapshot_error is not None:
+        result["error"] = f"existing_snapshot_failed: {sanitize_description(snapshot_error)}"
+        return result
+    existing_ids = {
+        int(entry["run"]["id"])
+        for entry in entries
+        if (
+            entry["identity"]["pr_number"] == desc["pr_number"]
+            and entry["identity"]["head_sha"] == desc["head_sha"]
+            and entry["identity"]["watchdog_key"] == desc["watchdog_key"]
+            and entry["identity"]["chunk"] == desc["chunk"]
+        )
+    }
     payload = {
         "ref": default_branch,
         "inputs": {
@@ -957,13 +1057,16 @@ def dispatch_and_confirm_watchdog(
         return result
     last_error = "watchdog_run_not_visible"
     for attempt in range(max(1, confirm_attempts)):
-        entries, lookup_error = list_validated_watchdog_runs(client, policy)
+        entries, lookup_error = list_validated_watchdog_runs(
+            client, policy, workflow_id=workflow_id
+        )
         if lookup_error is not None:
-            last_error = (
-                "watchdog_runs_unverifiable"
-                if lookup_error == "run_identity_incomplete"
-                else "watchdog_runs_unreadable"
-            )
+            if lookup_error.startswith("workflow_unresolvable"):
+                last_error = "watchdog_workflow_unresolvable"
+            elif lookup_error == "run_identity_incomplete":
+                last_error = "watchdog_runs_unverifiable"
+            else:
+                last_error = "watchdog_runs_unreadable"
         else:
             for entry in entries:
                 run = entry["run"]
@@ -975,10 +1078,14 @@ def dispatch_and_confirm_watchdog(
                     or parsed["chunk"] != desc["chunk"]
                 ):
                     continue
+                if int(run["id"]) in existing_ids:
+                    continue
+                if not watchdog_run_handled(run):
+                    continue
                 result.update(
                     confirmed=True,
                     existing=False,
-                    run_id=int(run.get("id") or 0),
+                    run_id=int(run["id"]),
                 )
                 return result
         if attempt < max(1, confirm_attempts) - 1:

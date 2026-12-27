@@ -36,6 +36,7 @@ from publish_policy import (  # noqa: E402
     list_validated_watchdog_runs,
     load_event,
     publish_status,
+    resolve_watchdog_workflow_id,
     watchdog_run_handled,
     watchdog_run_identity,
     watchdog_run_visible,
@@ -498,7 +499,12 @@ def run_supervise(
     )
     if event_repo and event_repo != client.repo:
         return {"action": "skipped", "reason": "invalid_event"}
-    event_identity = watchdog_run_identity(policy, workflow_event, repo=None)
+    workflow_id, workflow_error = resolve_watchdog_workflow_id(client, policy)
+    if workflow_error is not None:
+        return {"action": "error", "reason": workflow_error}
+    event_identity = watchdog_run_identity(
+        policy, workflow_event, workflow_id=workflow_id, repo=None
+    )
     event_head_sha = str(workflow_event.get("head_sha") or "")
     if event_identity is None or not event_head_sha:
         return {"action": "skipped", "reason": "invalid_event"}
@@ -517,7 +523,7 @@ def run_supervise(
         return {"action": "error", "reason": "run_unreadable"}
     if not watchdog_run_visible(run):
         return {"action": "skipped", "reason": "unverified_run"}
-    correlation = watchdog_run_identity(policy, run, repo=client.repo)
+    correlation = watchdog_run_identity(policy, run, workflow_id=workflow_id, repo=client.repo)
     if correlation is None or correlation != event_identity:
         return {"action": "skipped", "reason": "unverified_run"}
     if (
@@ -603,6 +609,7 @@ def run_supervise(
         correlation["pr_number"],
         correlation["head_sha"],
         correlation["watchdog_key"],
+        workflow_id=workflow_id,
     )
     if active_run is not None and int(active_run.get("id") or 0) != run_id:
         return {"action": "skipped", "reason": "active_watcher_exists"}

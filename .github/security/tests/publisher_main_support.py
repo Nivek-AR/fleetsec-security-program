@@ -13,6 +13,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 import common
 
 REPO = "Nivek-AR/fleetsec-security-program"
+WATCHDOG_WORKFLOW_ID = 470627720
+_UNSET = object()
 
 
 def _zip_bytes(files: dict[str, bytes]) -> bytes:
@@ -49,10 +51,18 @@ class FakeGitHubAPI:
         self.calls: list[tuple[str, str]] = []
         self.api_errors: list[str] = []
         self.watchdog_runs: list[dict] = []
+        self.watchdog_runs_response: object = _UNSET
+        self.workflow_lookup_id = WATCHDOG_WORKFLOW_ID
+        self.workflow_lookup_path: str | None = None
+        self.workflow_lookup_response: object = _UNSET
+        self.workflow_lookup_failure = False
         self.run_response_overrides: dict[int, dict] = {}
         self.workflow_dispatches: list[dict] = []
         self.next_run_id = 9000
         self.dispatch_creates_run = True
+        self.dispatch_run_status = "queued"
+        self.dispatch_run_conclusion: str | None = None
+        self.dispatch_run_id: int | None = None
         self.dispatch_fail_keys: set[str] = set()
         self.fail_then_pass: list[list] = []
         self.file_read_failures: dict[tuple[str, str], int] = {}
@@ -89,7 +99,7 @@ class FakeGitHubAPI:
             run_id = self.next_run_id
             self.next_run_id += 1
         if workflow_id is None:
-            workflow_id = int(self.policy["break_glass"]["watchdog"]["workflow_id"])
+            workflow_id = WATCHDOG_WORKFLOW_ID
         title = display_title if display_title is not None else (
             f"Break-glass watchdog pr={pr_number} sha={head_sha} key={watchdog_key} chunk={chunk}"
         )
@@ -383,7 +393,24 @@ class FakeGitHubAPI:
                         continue
                     runs.append(copy.deepcopy(run))
                 return {"workflow_runs": runs}
-            if p.startswith(f"/repos/{self.repo}/actions/workflows/") and p.endswith("/runs"):
+            workflow_prefix = f"/repos/{self.repo}/actions/workflows/"
+            if p.startswith(workflow_prefix) and "/" not in p[len(workflow_prefix):]:
+                if self.workflow_lookup_failure:
+                    raise common.PipelineError("simulated workflow lookup failure")
+                if self.workflow_lookup_response is not _UNSET:
+                    response = self.workflow_lookup_response
+                    return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
+                workflow_file = unquote(p[len(workflow_prefix):])
+                return {
+                    "id": self.workflow_lookup_id,
+                    "path": self.workflow_lookup_path or f".github/workflows/{workflow_file}",
+                    "name": "Break-glass Watchdog",
+                    "state": "active",
+                }
+            if p.startswith(workflow_prefix) and p.endswith("/runs"):
+                if self.watchdog_runs_response is not _UNSET:
+                    response = self.watchdog_runs_response
+                    return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
                 return {"workflow_runs": [copy.deepcopy(run) for run in self.watchdog_runs]}
             if p.startswith(f"/repos/{self.repo}/branches/"):
                 branch = unquote(p.rsplit("/", 1)[-1])
@@ -441,8 +468,9 @@ class FakeGitHubAPI:
                         str(inputs.get("head_sha") or ""),
                         key,
                         int(chunk or "1"),
-                        status="queued",
-                        conclusion=None,
+                        status=self.dispatch_run_status,
+                        conclusion=self.dispatch_run_conclusion,
+                        run_id=self.dispatch_run_id,
                     )
                 return None
             if p.startswith(f"/repos/{self.repo}/statuses/"):

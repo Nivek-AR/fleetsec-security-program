@@ -315,6 +315,78 @@ class PublishPolicyMainTests(PublisherMainCase):
         self.assertEqual(len(self.api.workflow_dispatches), 1)
         self.assertFalse(any(s["state"] == "success" for s in self.api.statuses))
 
+    def test_initial_dispatch_does_not_confirm_old_failed_or_cancelled_run(self):
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.api = FakeGitHubAPI(self.policy)
+                exception = self.add_valid_break_glass()
+                key = publish_policy.break_glass_watchdog_key(
+                    17, HEAD, exception["expires_at"], exception
+                )
+                self.api.add_watchdog_run(
+                    17,
+                    HEAD,
+                    key,
+                    1,
+                    status="completed",
+                    conclusion=conclusion,
+                    run_id=8100,
+                )
+                self.api.dispatch_creates_run = False
+                rc, out, err, result = self.call_main(
+                    publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
+                )
+                self.assertEqual(rc, 1, out + err)
+                self.assertEqual(result["results"][0]["state"], "failure")
+                self.assertEqual(result["results"][0]["watchdog"], "not_confirmed")
+                self.assertTrue(
+                    any(
+                        "watchdog confirmation failed" in e
+                        and "watchdog_run_not_visible" in e
+                        for e in result["errors"]
+                    )
+                )
+                self.assertEqual(len(self.api.workflow_dispatches), 1)
+                self.assertFalse(any(s["state"] == "success" for s in self.api.statuses))
+                self.assertEqual(self.api.statuses[-1]["state"], "failure")
+                self.assertEqual(self.api.statuses[-1]["sha"], HEAD)
+
+    def test_initial_dispatch_confirms_new_run_when_old_failed_or_cancelled_present(self):
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.api = FakeGitHubAPI(self.policy)
+                exception = self.add_valid_break_glass()
+                key = publish_policy.break_glass_watchdog_key(
+                    17, HEAD, exception["expires_at"], exception
+                )
+                self.api.add_watchdog_run(
+                    17,
+                    HEAD,
+                    key,
+                    1,
+                    status="completed",
+                    conclusion=conclusion,
+                    run_id=8100,
+                )
+                rc, out, err, result = self.call_main(
+                    publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
+                )
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(result["results"][0]["state"], "success")
+                self.assertEqual(result["results"][0]["watchdog"], "dispatch_required")
+                self.assertEqual(len(self.api.workflow_dispatches), 1)
+                new_runs = [
+                    run for run in self.api.watchdog_runs if int(run["id"]) != 8100
+                ]
+                self.assertEqual(len(new_runs), 1)
+                self.assertEqual(new_runs[0]["status"], "queued")
+                self.assertTrue(
+                    any(
+                        status["state"] == "success" and status["sha"] == HEAD
+                        for status in self.api.statuses
+                    )
+                )
+
     def test_staged_plan_dispatch_confirm_publish_order_and_exact_sha(self):
         exception = self.add_valid_break_glass()
         plan_path = Path(self.tmp.name) / "plan.json"
