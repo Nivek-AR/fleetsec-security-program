@@ -236,7 +236,11 @@
       "workflow_file": "break-glass-watchdog.yml",
       "workflow_name": "Break-glass Watchdog",
       "max_chunk_minutes": 330,
-      "max_chunks": 5
+      "max_chunks": 5,
+      "confirm_attempts": 10,
+      "confirm_delay_seconds": 2,
+      "verify_attempts": 3,
+      "verify_delay_seconds": 2
     },
     "max_json_bytes": 65536,
     "codeowners_file": ".github/CODEOWNERS",

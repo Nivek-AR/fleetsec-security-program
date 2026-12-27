@@ -1,0 +1,39 @@
+name: Break-glass Watchdog Supervisor
+
+on:
+  workflow_run:
+    workflows: ["Break-glass Watchdog"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: break-glass-watchdog-supervisor-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  supervise:
+    name: supervise
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      issues: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Supervise completed watchdog run
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: python .github/security/break_glass_watchdog.py --mode supervise --security-dir .github/security

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Break-glass expiry watchdog: waits in bounded chunks and requests failure publication."""
+"""Break-glass expiry watchdog, chain dispatcher, closeout and independent supervisor."""
 
 from __future__ import annotations
 
@@ -21,28 +21,52 @@ from common import (  # noqa: E402
     iso_now,
     load_policy,
     parse_iso,
+    sanitize_text,
     utcnow,
 )
 from publish_policy import (  # noqa: E402
+    ACTIVE_WATCHDOG_STATUSES,
     StaleRunError,
     break_glass_watchdog_key,
+    dispatch_and_confirm_watchdog,
     evaluate_pr_decision,
     fetch_exception,
+    find_active_watchdog_run,
     find_latest_scan_run,
     get_pr,
     list_watchdog_runs,
+    load_event,
+    parse_watchdog_run_title,
     publish_status,
     watchdog_run_title,
 )
 
-ACTIVE_RUN_STATUSES = {"queued", "in_progress", "waiting", "pending", "requested", "action_required"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEY_RE = re.compile(r"^[0-9a-f]{32}$")
 DIGITS_RE = re.compile(r"^[0-9]+$")
+ABNORMAL_SUPERVISOR_CONCLUSIONS = {"failure", "cancelled", "timed_out", "startup_failure"}
+SAFE_STOP_REASONS = {"pr_not_open", "head_moved", "not_same_repo"}
+RETRYABLE_FAILURE_MARKERS = (
+    "unverifiable",
+    "policy evaluation failed",
+    "invalid break-glass file",
+    "CODEOWNERS unreadable",
+)
 
 
 def _watchdog_config(policy: dict) -> dict:
     return policy["break_glass"]["watchdog"]
+
+
+def _int_attempts(policy: dict, key: str, default: int) -> int:
+    return max(1, int(_watchdog_config(policy).get(key, default)))
+
+
+def _delay_seconds(policy: dict, key: str, default: float) -> float:
+    try:
+        return max(0.0, float(_watchdog_config(policy).get(key, default)))
+    except (TypeError, ValueError):
+        return float(default)
 
 
 def collect_input_errors(env: dict, max_chunks: int) -> list[str]:
@@ -96,75 +120,200 @@ def _base_result(inputs: dict, action: str, reason: str, sleep_seconds: int = 0,
     return result
 
 
-def _active_duplicate(client: GitHubClient, policy: dict, inputs: dict, current_run_id: int | None) -> bool:
-    title = watchdog_run_title(inputs["watchdog_key"], inputs["chunk"])
-    try:
-        runs = list_watchdog_runs(client, policy)
-    except Exception:  # noqa: BLE001
-        return False
-    for run in runs:
-        if not isinstance(run, dict):
-            continue
-        if str(run.get("display_title") or "") != title:
-            continue
-        status = str(run.get("status") or "")
-        conclusion = str(run.get("conclusion") or "")
-        already_handled = status in ACTIVE_RUN_STATUSES or (status == "completed" and conclusion == "success")
-        if not already_handled:
-            continue
-        if current_run_id is not None:
-            try:
-                run_id = int(run.get("id") or 0)
-            except (TypeError, ValueError):
-                continue
-            if run_id >= int(current_run_id):
-                continue
-        return True
-    return False
+def _run_correlation(policy: dict, run: object) -> dict | None:
+    if not isinstance(run, dict):
+        return None
+    cfg = _watchdog_config(policy)
+    if str(run.get("name") or "") != str(cfg["workflow_name"]):
+        return None
+    if str(run.get("event") or "") != "workflow_dispatch":
+        return None
+    if str(run.get("head_branch") or "") != str(policy.get("default_branch") or "main"):
+        return None
+    parsed = parse_watchdog_run_title(run.get("display_title"))
+    if parsed is None:
+        return None
+    if parsed["chunk"] < 1 or parsed["chunk"] > int(cfg["max_chunks"]):
+        return None
+    return parsed
 
 
-def _reload_state(client: GitHubClient, policy: dict, inputs: dict) -> tuple[dict | None, str | None]:
-    pr = get_pr(client, inputs["pr_number"])
-    if pr.get("state") != "open":
-        return None, "pr_not_open"
-    head = pr.get("head") or {}
-    if str(head.get("sha") or "") != inputs["head_sha"]:
-        return None, "head_moved"
-    if str((head.get("repo") or {}).get("full_name") or "") != client.repo:
-        return None, "not_same_repo"
-    has_exception, exception, exception_errors = fetch_exception(client, policy, pr)
-    if not has_exception or exception_errors or not isinstance(exception, dict):
-        return None, "exception_changed"
-    if str(exception.get("expires_at") or "") != inputs["expires_at"]:
-        return None, "exception_changed"
-    try:
-        parse_iso(inputs["expires_at"])
-    except PipelineError:
-        return None, "exception_changed"
-    expected_key = break_glass_watchdog_key(
-        inputs["pr_number"], inputs["head_sha"], inputs["expires_at"], exception
-    )
-    if expected_key != inputs["watchdog_key"]:
-        return None, "exception_changed"
-    return pr, None
-
-
-def _evaluate(
+def _active_duplicate(
     client: GitHubClient,
     policy: dict,
-    pr: dict,
-    now_fn,
-) -> tuple[str | None, str | None, dict | None, str | None]:
-    run = find_latest_scan_run(client, policy, pr)
-    if run is None:
-        return None, None, None, "missing_scan_run"
-    try:
-        state, description, _target_url, meta = evaluate_pr_decision(
-            client, policy, pr, int(run["id"]), iso_now(), now=now_fn()
+    inputs: dict,
+    current_run_id: int | None,
+    *,
+    sleep_fn,
+) -> str:
+    """Return duplicate | none | error. API errors are never treated as 'no duplicate'."""
+    title = watchdog_run_title(
+        inputs["pr_number"], inputs["head_sha"], inputs["watchdog_key"], inputs["chunk"]
+    )
+    attempts = _int_attempts(policy, "verify_attempts", 3)
+    delay = _delay_seconds(policy, "verify_delay_seconds", 2)
+    last_error = False
+    for attempt in range(attempts):
+        try:
+            runs = list_watchdog_runs(client, policy, raise_errors=True)
+        except Exception:  # noqa: BLE001
+            last_error = True
+            if attempt < attempts - 1:
+                sleep_fn(delay)
+            continue
+        last_error = False
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            if str(run.get("display_title") or "") != title:
+                continue
+            parsed = _run_correlation(policy, run)
+            if parsed is None:
+                continue
+            if (
+                parsed["pr_number"] != inputs["pr_number"]
+                or parsed["head_sha"] != inputs["head_sha"]
+                or parsed["watchdog_key"] != inputs["watchdog_key"]
+                or parsed["chunk"] != inputs["chunk"]
+            ):
+                continue
+            status = str(run.get("status") or "")
+            conclusion = str(run.get("conclusion") or "")
+            handled = status in ACTIVE_WATCHDOG_STATUSES or (status == "completed" and conclusion == "success")
+            if not handled:
+                continue
+            if current_run_id is not None:
+                try:
+                    run_id = int(run.get("id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if run_id >= int(current_run_id):
+                    continue
+            return "duplicate"
+        return "none"
+    return "error" if last_error else "none"
+
+
+def _reload_basic(client: GitHubClient, policy: dict, inputs: dict, sleep_fn) -> tuple[dict | None, dict | None, str]:
+    """Return (pr, exception, status). status ok | pr_not_open | head_moved | not_same_repo | verification_failed."""
+    attempts = _int_attempts(policy, "verify_attempts", 3)
+    delay = _delay_seconds(policy, "verify_delay_seconds", 2)
+    for attempt in range(attempts):
+        last_attempt = attempt >= attempts - 1
+        try:
+            pr = get_pr(client, inputs["pr_number"])
+        except Exception:  # noqa: BLE001
+            if last_attempt:
+                return None, None, "verification_failed"
+            sleep_fn(delay)
+            continue
+        if pr.get("state") != "open":
+            return None, None, "pr_not_open"
+        head = pr.get("head") or {}
+        if str(head.get("sha") or "") != inputs["head_sha"]:
+            return None, None, "head_moved"
+        if str((head.get("repo") or {}).get("full_name") or "") != client.repo:
+            return None, None, "not_same_repo"
+        try:
+            has_exception, exception, exception_errors = fetch_exception(client, policy, pr)
+        except Exception:  # noqa: BLE001
+            if last_attempt:
+                return None, None, "verification_failed"
+            sleep_fn(delay)
+            continue
+        if exception_errors:
+            transient = any("unreadable" in str(err).lower() for err in exception_errors)
+            if transient and not last_attempt:
+                sleep_fn(delay)
+                continue
+            return None, None, "verification_failed"
+        if not has_exception or not isinstance(exception, dict):
+            if last_attempt:
+                return None, None, "verification_failed"
+            sleep_fn(delay)
+            continue
+        expires = str(exception.get("expires_at") or "")
+        try:
+            parse_iso(expires)
+        except PipelineError:
+            if last_attempt:
+                return None, None, "verification_failed"
+            sleep_fn(delay)
+            continue
+        if expires != inputs["expires_at"]:
+            if last_attempt:
+                return None, None, "verification_failed"
+            sleep_fn(delay)
+            continue
+        expected_key = break_glass_watchdog_key(
+            inputs["pr_number"], inputs["head_sha"], expires, exception
         )
-    except StaleRunError:
-        return None, None, None, "stale_head"
-    return state, description, meta, None
+        if expected_key != inputs["watchdog_key"]:
+            if last_attempt:
+                return None, None, "verification_failed"
+            sleep_fn(delay)
+            continue
+        return pr, exception, "ok"
+    return None, None, "verification_failed"
+
+
+def _failure_is_retryable(description: str) -> bool:
+    lowered = str(description or "").lower()
+    return any(marker.lower() in lowered for marker in RETRYABLE_FAILURE_MARKERS)
+
+
+def _evaluate_with_retries(client: GitHubClient, policy: dict, pr: dict, now_fn, sleep_fn) -> dict:
+    attempts = _int_attempts(policy, "verify_attempts", 3)
+    delay = _delay_seconds(policy, "verify_delay_seconds", 2)
+    last: dict | None = None
+    for attempt in range(attempts):
+        last_attempt = attempt >= attempts - 1
+        try:
+            run = find_latest_scan_run(client, policy, pr)
+        except Exception:  # noqa: BLE001
+            run = None
+        if run is None:
+            return {
+                "state": "failure",
+                "description": "blocked: missing Security Scan run for head",
+                "target_url": f"https://github.com/{client.repo}/pull/{pr['number']}",
+                "meta": None,
+            }
+        try:
+            state, description, target_url, meta = evaluate_pr_decision(
+                client, policy, pr, int(run["id"]), iso_now(), now=now_fn()
+            )
+        except StaleRunError:
+            if last_attempt:
+                return {
+                    "state": "failure",
+                    "description": "blocked: policy evaluation failed (StaleRunError)",
+                    "target_url": f"https://github.com/{client.repo}/pull/{pr['number']}",
+                    "meta": None,
+                }
+            sleep_fn(delay)
+            continue
+        except Exception as exc:  # noqa: BLE001
+            if last_attempt:
+                return {
+                    "state": "failure",
+                    "description": f"blocked: policy evaluation failed ({type(exc).__name__})",
+                    "target_url": f"https://github.com/{client.repo}/actions/runs/{run['id']}",
+                    "meta": None,
+                }
+            sleep_fn(delay)
+            continue
+        last = {"state": state, "description": description, "target_url": target_url, "meta": meta}
+        if state == "failure" and _failure_is_retryable(description) and not last_attempt:
+            sleep_fn(delay)
+            continue
+        return last
+    return last or {
+        "state": "failure",
+        "description": "blocked: policy evaluation failed (PipelineError)",
+        "target_url": f"https://github.com/{client.repo}/pull/{pr['number']}",
+        "meta": None,
+    }
 
 
 def run_watch(
@@ -176,22 +325,23 @@ def run_watch(
     sleep_fn,
     current_run_id: int | None = None,
 ) -> dict:
-    if _active_duplicate(client, policy, inputs, current_run_id):
+    duplicate = _active_duplicate(client, policy, inputs, current_run_id, sleep_fn=sleep_fn)
+    if duplicate == "duplicate":
         return _base_result(inputs, "duplicate", "duplicate")
+    if duplicate == "error":
+        return _base_result(inputs, "publish_failure", "duplicate_check_failed")
 
-    pr, stop = _reload_state(client, policy, inputs)
-    if stop is not None or pr is None:
-        return _base_result(inputs, "stop", stop or "pr_not_open")
+    pr, _exception, status = _reload_basic(client, policy, inputs, sleep_fn)
+    if status in SAFE_STOP_REASONS:
+        return _base_result(inputs, "stop", status)
+    if status == "verification_failed" or pr is None:
+        return _base_result(inputs, "publish_failure", "verification_failed")
 
-    state, description, meta, stop = _evaluate(client, policy, pr, now_fn)
-    if stop is not None:
-        if stop == "missing_scan_run":
-            return _base_result(inputs, "publish_failure", "missing_scan_run")
-        return _base_result(inputs, "stop", stop)
-    if state == "failure":
-        return _base_result(inputs, "publish_failure", description or "policy_failure")
-    if state != "success" or not isinstance(meta, dict):
-        return _base_result(inputs, "stop", "unexpected_decision")
+    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
+    if evaluation["state"] == "failure":
+        return _base_result(inputs, "publish_failure", evaluation["description"] or "policy_failure")
+    if evaluation["state"] != "success" or not isinstance(evaluation.get("meta"), dict):
+        return _base_result(inputs, "publish_failure", "verification_failed")
 
     expires = parse_iso(inputs["expires_at"])
     remaining = (expires - now_fn()).total_seconds()
@@ -200,50 +350,88 @@ def run_watch(
     if sleep_seconds > 0:
         sleep_fn(sleep_seconds)
 
-    pr, stop = _reload_state(client, policy, inputs)
-    if stop is not None or pr is None:
-        return _base_result(inputs, "stop", stop or "pr_not_open", sleep_seconds)
+    pr, _exception, status = _reload_basic(client, policy, inputs, sleep_fn)
+    if status in SAFE_STOP_REASONS:
+        return _base_result(inputs, "stop", status, sleep_seconds)
+    if status == "verification_failed" or pr is None:
+        return _base_result(inputs, "publish_failure", "verification_failed", sleep_seconds)
 
-    state, description, meta, stop = _evaluate(client, policy, pr, now_fn)
-    if stop is not None:
-        if stop == "missing_scan_run":
-            return _base_result(inputs, "publish_failure", "missing_scan_run", sleep_seconds)
-        return _base_result(inputs, "stop", stop, sleep_seconds)
-    if state == "failure":
-        return _base_result(inputs, "publish_failure", description or "policy_failure", sleep_seconds)
-    if state != "success" or not isinstance(meta, dict):
-        return _base_result(inputs, "stop", "unexpected_decision", sleep_seconds)
+    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
+    if evaluation["state"] == "failure":
+        return _base_result(inputs, "publish_failure", evaluation["description"] or "policy_failure", sleep_seconds)
+    if evaluation["state"] != "success" or not isinstance(evaluation.get("meta"), dict):
+        return _base_result(inputs, "publish_failure", "verification_failed", sleep_seconds)
 
     max_chunks = int(_watchdog_config(policy)["max_chunks"])
     if int(inputs["chunk"]) < max_chunks:
         return _base_result(inputs, "chain", "still_valid", sleep_seconds, next_chunk=int(inputs["chunk"]) + 1)
-    return _base_result(inputs, "stop", "chain_limit", sleep_seconds)
+    return _base_result(inputs, "publish_failure", "chain_limit", sleep_seconds)
 
 
-def run_publish(client: GitHubClient, policy: dict, inputs: dict, *, now_fn=None) -> dict:
+def _publish_failure_description(reason: str | None) -> str:
+    if reason == "chain_limit":
+        return "blocked: break-glass watchdog failed (chain_limit)"
+    if reason in ("verification_failed", "duplicate_check_failed"):
+        return "blocked: break-glass watchdog verification failed"
+    if isinstance(reason, str) and reason.startswith("blocked:"):
+        return sanitize_text(reason, 135)
+    if isinstance(reason, str) and reason:
+        return f"blocked: break-glass watchdog failure ({sanitize_text(reason, 60)})"
+    return "blocked: break-glass watchdog failure"
+
+
+def run_publish(
+    client: GitHubClient,
+    policy: dict,
+    inputs: dict,
+    *,
+    now_fn=None,
+    sleep_fn=None,
+    reason=None,
+) -> dict:
     now_fn = now_fn or utcnow
-    pr, stop = _reload_state(client, policy, inputs)
-    if stop is not None or pr is None:
-        return {"action": "skipped", "reason": stop or "pr_not_open"}
-    run = find_latest_scan_run(client, policy, pr)
-    if run is None:
-        state = "failure"
-        description = "blocked: missing Security Scan run for head"
+    sleep_fn = sleep_fn or time.sleep
+    pr, _exception, status = _reload_basic(client, policy, inputs, sleep_fn)
+    if status in SAFE_STOP_REASONS:
+        return {"action": "skipped", "reason": status}
+    if status == "verification_failed" or pr is None:
+        if reason is None:
+            return {"action": "skipped", "reason": "verification_failed"}
+        description = "blocked: break-glass watchdog verification failed"
         target_url = f"https://github.com/{client.repo}/pull/{inputs['pr_number']}"
+        outcome = publish_status(
+            client,
+            policy,
+            inputs["head_sha"],
+            "failure",
+            description,
+            target_url,
+            pr_number=inputs["pr_number"],
+            evaluation_started_at=iso_now(),
+            only_if_changed=True,
+        )
+        return {
+            "action": "published" if outcome == "published" else "skipped",
+            "outcome": outcome,
+            "state": "failure",
+            "description": description,
+        }
+    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
+    if evaluation["state"] == "failure":
+        state = "failure"
+        description = evaluation["description"]
+        target_url = evaluation["target_url"]
     else:
-        try:
-            state, description, target_url, _meta = evaluate_pr_decision(
-                client, policy, pr, int(run["id"]), iso_now(), now=now_fn()
-            )
-        except StaleRunError:
-            return {"action": "skipped", "reason": "stale"}
-    if state != "failure":
-        return {"action": "skipped", "reason": "not_failure"}
+        if reason is None:
+            return {"action": "skipped", "reason": "not_failure"}
+        state = "failure"
+        description = _publish_failure_description(reason)
+        target_url = evaluation.get("target_url") or f"https://github.com/{client.repo}/pull/{inputs['pr_number']}"
     outcome = publish_status(
         client,
         policy,
         inputs["head_sha"],
-        "failure",
+        state,
         description,
         target_url,
         pr_number=inputs["pr_number"],
@@ -258,11 +446,248 @@ def run_publish(client: GitHubClient, policy: dict, inputs: dict, *, now_fn=None
     }
 
 
+def _safe_finalize_state(
+    watch_result: str,
+    publish_result: str,
+    chain_result: str,
+    watch_action: str,
+    watch_reason: str,
+) -> bool:
+    if watch_result == "success":
+        if watch_action == "duplicate":
+            return True
+        if watch_action == "stop" and watch_reason in SAFE_STOP_REASONS:
+            return True
+        if watch_action == "chain" and chain_result == "success":
+            return True
+    return False
+
+
+def run_finalize(
+    client: GitHubClient,
+    policy: dict,
+    inputs: dict,
+    *,
+    watch_result: str,
+    publish_result: str,
+    chain_result: str,
+    watch_action: str,
+    watch_reason: str,
+    now_fn=None,
+    sleep_fn=None,
+) -> dict:
+    if _safe_finalize_state(watch_result, publish_result, chain_result, watch_action, watch_reason):
+        return {"action": "skipped", "reason": "safe_state"}
+    if watch_result == "success" and watch_action == "chain" and chain_result != "success":
+        reason = "chain_dispatch_failed"
+    elif watch_result == "success" and watch_action == "publish_failure":
+        reason = watch_reason or "publish_failure"
+    elif watch_result == "success":
+        reason = watch_reason or watch_action or "watchdog_interrupted"
+    else:
+        reason = f"watchdog_{watch_result or 'missing'}"
+    return run_publish(client, policy, inputs, now_fn=now_fn, sleep_fn=sleep_fn, reason=reason)
+
+
+def _supervisor_fetch_exception(client: GitHubClient, policy: dict, pr: dict, sleep_fn) -> tuple[bool, object, list[str]]:
+    attempts = _int_attempts(policy, "verify_attempts", 3)
+    delay = _delay_seconds(policy, "verify_delay_seconds", 2)
+    has_exception, exception, errors = False, None, ["read_failed"]
+    for attempt in range(attempts):
+        has_exception, exception, errors = fetch_exception(client, policy, pr)
+        transient = bool(errors) and any("unreadable" in str(err).lower() for err in errors)
+        if not transient:
+            return has_exception, exception, errors
+        if attempt < attempts - 1:
+            sleep_fn(delay)
+    return has_exception, exception, errors
+
+
+def run_supervise(
+    client: GitHubClient,
+    policy: dict,
+    *,
+    event_name: str,
+    event: dict,
+    now_fn=None,
+    sleep_fn=None,
+) -> dict:
+    now_fn = now_fn or utcnow
+    sleep_fn = sleep_fn or time.sleep
+    if event_name != "workflow_run":
+        return {"action": "skipped", "reason": "unsupported_event"}
+    workflow_event = event.get("workflow_run") if isinstance(event, dict) else None
+    if not isinstance(workflow_event, dict):
+        return {"action": "skipped", "reason": "invalid_event"}
+    try:
+        run_id = int(workflow_event.get("id") or 0)
+    except (TypeError, ValueError):
+        run_id = 0
+    if run_id <= 0:
+        return {"action": "skipped", "reason": "invalid_event"}
+    attempts = _int_attempts(policy, "verify_attempts", 3)
+    delay = _delay_seconds(policy, "verify_delay_seconds", 2)
+    run: object = None
+    for attempt in range(attempts):
+        try:
+            run = client.request("GET", f"/repos/{client.repo}/actions/runs/{run_id}")
+            break
+        except Exception:  # noqa: BLE001
+            if attempt >= attempts - 1:
+                return {"action": "skipped", "reason": "run_unreadable"}
+            sleep_fn(delay)
+    if not isinstance(run, dict):
+        return {"action": "skipped", "reason": "run_unreadable"}
+    cfg = _watchdog_config(policy)
+    workflow_path = f".github/workflows/{cfg['workflow_file']}"
+    if str(run.get("name") or "") != str(cfg["workflow_name"]):
+        return {"action": "skipped", "reason": "unverified_run"}
+    if str(run.get("path") or "") != workflow_path:
+        return {"action": "skipped", "reason": "unverified_run"}
+    if str(run.get("event") or "") != "workflow_dispatch":
+        return {"action": "skipped", "reason": "unverified_run"}
+    if str((run.get("repository") or {}).get("full_name") or "") != client.repo:
+        return {"action": "skipped", "reason": "unverified_run"}
+    if str(run.get("status") or "") != "completed":
+        return {"action": "skipped", "reason": "run_not_completed"}
+    if str(run.get("head_branch") or "") != str(policy.get("default_branch") or "main"):
+        return {"action": "skipped", "reason": "unverified_run"}
+    correlation = parse_watchdog_run_title(run.get("display_title"))
+    if correlation is None:
+        return {"action": "skipped", "reason": "invalid_correlation"}
+    if correlation["chunk"] < 1 or correlation["chunk"] > int(cfg["max_chunks"]):
+        return {"action": "skipped", "reason": "invalid_correlation"}
+    conclusion = str(run.get("conclusion") or "")
+    if conclusion not in ABNORMAL_SUPERVISOR_CONCLUSIONS:
+        return {"action": "skipped", "reason": f"conclusion_{conclusion or 'none'}"}
+
+    pr: dict | None = None
+    for attempt in range(attempts):
+        try:
+            pr = get_pr(client, correlation["pr_number"])
+            break
+        except Exception:  # noqa: BLE001
+            if attempt >= attempts - 1:
+                return {"action": "skipped", "reason": "pr_unreadable"}
+            sleep_fn(delay)
+    if not isinstance(pr, dict):
+        return {"action": "skipped", "reason": "pr_unreadable"}
+    if pr.get("state") != "open":
+        return {"action": "skipped", "reason": "pr_not_open"}
+    head = pr.get("head") or {}
+    if str(head.get("sha") or "") != correlation["head_sha"]:
+        return {"action": "skipped", "reason": "head_moved"}
+    if str(((pr.get("base") or {}).get("repo") or {}).get("full_name") or "") != client.repo:
+        return {"action": "skipped", "reason": "correlation_mismatch"}
+    if str((pr.get("base") or {}).get("ref") or "") != str(policy.get("default_branch") or "main"):
+        return {"action": "skipped", "reason": "correlation_mismatch"}
+    if str((head.get("repo") or {}).get("full_name") or "") != client.repo:
+        return {"action": "skipped", "reason": "not_same_repo"}
+    has_exception, exception, exception_errors = _supervisor_fetch_exception(client, policy, pr, sleep_fn)
+    if exception_errors:
+        transient = any("unreadable" in str(err).lower() for err in exception_errors)
+        if transient:
+            description = "blocked: break-glass watchdog verification failed"
+            outcome = publish_status(
+                client,
+                policy,
+                correlation["head_sha"],
+                "failure",
+                description,
+                f"https://github.com/{client.repo}/pull/{correlation['pr_number']}",
+                pr_number=correlation["pr_number"],
+                evaluation_started_at=iso_now(),
+                only_if_changed=True,
+            )
+            return {
+                "action": "published" if outcome == "published" else "skipped",
+                "outcome": outcome,
+                "state": "failure",
+                "description": description,
+                "reason": "correlation_unverifiable",
+                "run_id": run_id,
+            }
+        return {"action": "skipped", "reason": "correlation_mismatch"}
+    if not has_exception or not isinstance(exception, dict):
+        return {"action": "skipped", "reason": "correlation_mismatch"}
+    expires = str(exception.get("expires_at") or "")
+    try:
+        parse_iso(expires)
+    except PipelineError:
+        return {"action": "skipped", "reason": "correlation_mismatch"}
+    expected_key = break_glass_watchdog_key(
+        correlation["pr_number"], correlation["head_sha"], expires, exception
+    )
+    if expected_key != correlation["watchdog_key"]:
+        return {"action": "skipped", "reason": "correlation_mismatch"}
+
+    active_run, runs_error = find_active_watchdog_run(
+        client,
+        policy,
+        correlation["pr_number"],
+        correlation["head_sha"],
+        correlation["watchdog_key"],
+    )
+    if active_run is not None and int(active_run.get("id") or 0) != run_id:
+        return {"action": "skipped", "reason": "active_watcher_exists"}
+
+    inputs = {
+        "pr_number": correlation["pr_number"],
+        "head_sha": correlation["head_sha"],
+        "expires_at": expires,
+        "watchdog_key": correlation["watchdog_key"],
+        "chunk": correlation["chunk"],
+    }
+    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
+    if evaluation["state"] == "failure":
+        description = evaluation["description"]
+        target_url = evaluation["target_url"]
+    else:
+        description = f"blocked: break-glass watchdog ended without coverage ({conclusion})"
+        target_url = f"https://github.com/{client.repo}/pull/{correlation['pr_number']}"
+    if runs_error is not None:
+        description = "blocked: break-glass watchdog verification failed"
+        target_url = f"https://github.com/{client.repo}/pull/{correlation['pr_number']}"
+    outcome = publish_status(
+        client,
+        policy,
+        correlation["head_sha"],
+        "failure",
+        description,
+        target_url,
+        pr_number=correlation["pr_number"],
+        evaluation_started_at=iso_now(),
+        only_if_changed=True,
+    )
+    return {
+        "action": "published" if outcome == "published" else "skipped",
+        "outcome": outcome,
+        "state": "failure",
+        "description": description,
+        "conclusion": conclusion,
+        "reason": "watchdog_abnormal_conclusion",
+        "run_id": run_id,
+    }
+
+
 def _write_github_output(env: dict, result: dict) -> None:
     path = env.get("GITHUB_OUTPUT")
     if not path:
         return
-    keys = ("action", "reason", "pr_number", "head_sha", "expires_at", "watchdog_key", "chunk", "next_chunk")
+    keys = (
+        "action",
+        "reason",
+        "pr_number",
+        "head_sha",
+        "expires_at",
+        "watchdog_key",
+        "chunk",
+        "next_chunk",
+        "confirmed",
+        "run_id",
+        "outcome",
+        "error",
+    )
     with open(path, "a", encoding="utf-8") as handle:
         for key in keys:
             value = result.get(key)
@@ -280,7 +705,11 @@ def main(
     env: dict | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("watch", "publish"), default="watch")
+    parser.add_argument(
+        "--mode",
+        choices=("watch", "publish", "dispatch", "finalize", "supervise"),
+        default="watch",
+    )
     parser.add_argument("--security-dir", default=".github/security")
     parser.add_argument("--output-path", default=None)
     args = parser.parse_args(argv)
@@ -292,6 +721,18 @@ def main(
     policy = load_policy(security_dir)
     max_chunks = int(_watchdog_config(policy)["max_chunks"])
     active_env = os.environ if env is None else env
+    now_fn = now_fn or utcnow
+    sleep_fn = sleep_fn or time.sleep
+    client = client or GitHubClient()
+
+    if args.mode == "supervise":
+        event_name, event = load_event()
+        result = run_supervise(client, policy, event_name=event_name, event=event, now_fn=now_fn, sleep_fn=sleep_fn)
+        if args.output_path:
+            atomic_write_json(Path(args.output_path), result)
+        _write_github_output(active_env, result)
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+        return 0
 
     try:
         inputs = validate_inputs(active_env, max_chunks)
@@ -300,9 +741,6 @@ def main(
         print(json.dumps({"action": "invalid_input", "errors": errors}))
         return 2
 
-    now_fn = now_fn or utcnow
-    sleep_fn = sleep_fn or time.sleep
-    client = client or GitHubClient()
     current_run_id: int | None = None
     run_id_raw = str(active_env.get("WATCHDOG_RUN_ID") or "")
     if DIGITS_RE.match(run_id_raw):
@@ -317,14 +755,49 @@ def main(
             sleep_fn=sleep_fn,
             current_run_id=current_run_id,
         )
-    else:
-        result = run_publish(client, policy, inputs, now_fn=now_fn)
-
+        return_code = 0
+    elif args.mode == "publish":
+        result = run_publish(
+            client,
+            policy,
+            inputs,
+            now_fn=now_fn,
+            sleep_fn=sleep_fn,
+            reason=str(active_env.get("WATCHDOG_REASON") or "") or None,
+        )
+        return_code = 0
+    elif args.mode == "dispatch":
+        descriptor = {
+            "pr_number": inputs["pr_number"],
+            "head_sha": inputs["head_sha"],
+            "expires_at": inputs["expires_at"],
+            "watchdog_key": inputs["watchdog_key"],
+            "chunk": inputs["chunk"],
+        }
+        result = dispatch_and_confirm_watchdog(
+            client, policy, descriptor, sleep_fn=sleep_fn, allow_existing=False
+        )
+        result = {**result, "action": "dispatched" if result.get("confirmed") else "dispatch_failed"}
+        return_code = 0 if result.get("confirmed") else 1
+    else:  # finalize
+        result = run_finalize(
+            client,
+            policy,
+            inputs,
+            watch_result=str(active_env.get("WATCHDOG_WATCH_RESULT") or ""),
+            publish_result=str(active_env.get("WATCHDOG_PUBLISH_RESULT") or ""),
+            chain_result=str(active_env.get("WATCHDOG_CHAIN_RESULT") or ""),
+            watch_action=str(active_env.get("WATCHDOG_WATCH_ACTION") or ""),
+            watch_reason=str(active_env.get("WATCHDOG_WATCH_REASON") or ""),
+            now_fn=now_fn,
+            sleep_fn=sleep_fn,
+        )
+        return_code = 0
     if args.output_path:
         atomic_write_json(Path(args.output_path), result)
     _write_github_output(active_env, result)
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-    return 0
+    return return_code
 
 
 if __name__ == "__main__":
