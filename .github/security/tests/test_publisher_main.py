@@ -126,6 +126,20 @@ class PublishPolicyMainTests(PublisherMainCase):
         self.assertIn("workflow_run handler failed: PipelineError", result["errors"][0])
         self.assertEqual(self.api.statuses, [])
 
+    def test_workflow_run_missing_report_and_blocking_finding_publish_failure(self):
+        self.add_pr_and_run(1002, HEAD, event="pull_request", include_artifacts=False)
+        rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1002}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["state"], "failure")
+        self.assertTrue(self.api.statuses[-1]["description"].startswith("blocked:"))
+        api2 = FakeGitHubAPI(self.policy)
+        self.api = api2
+        self.add_pr_and_run(1003, HEAD, event="pull_request", high_findings=[HIGH_FINDING])
+        rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1003}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["state"], "failure")
+        self.assertIn("require break-glass", self.api.statuses[-1]["description"])
+
     def test_workflow_run_unsupported_source_event_and_event_name(self):
         self.api.register_scan_run(1008, HEAD, event="workflow_dispatch", head_branch="main")
         rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1008}})
@@ -254,6 +268,13 @@ class PublishMediumMainTests(PublisherMainCase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(self.api.issues, {})
 
+    def test_workflow_run_missing_zap_artifact_fails_visible(self):
+        self.add_pr_and_run(2005, HEAD, event="pull_request", medium_findings=[MEDIUM_FINDING], include_artifacts=False)
+        rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2005}})
+        self.assertEqual(rc, 1)
+        self.assertIn("medium publisher failed", err)
+        self.assertEqual(self.api.issues, {})
+
     def test_workflow_run_stale_pr_before_publish_and_api_failure(self):
         self.add_pr_and_run(2000, HEAD, event="pull_request", medium_findings=[MEDIUM_FINDING])
         self.api.pr_get_head_override[17] = [OLD_HEAD]
@@ -348,6 +369,13 @@ class PublishCriticalMainTests(PublisherMainCase):
         self.api.register_scan_run(3001, HEAD, event="pull_request", high_findings=[HIGH_FINDING])
         rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3001}})
         self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.api.issues, {})
+
+    def test_workflow_run_missing_zap_artifact_does_not_create_issue(self):
+        self.add_pr_and_run(3005, HEAD, event="pull_request", high_findings=[HIGH_FINDING], include_artifacts=False)
+        rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3005}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("no_blocking_findings", out)
         self.assertEqual(self.api.issues, {})
 
     def test_workflow_run_stale_pr_before_publish_and_api_failure(self):
