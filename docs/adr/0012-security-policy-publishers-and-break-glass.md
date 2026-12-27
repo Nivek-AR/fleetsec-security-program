@@ -94,25 +94,34 @@ permisos de escritura.
    cerró o el HEAD cambió.
    - **Identidad de corrida del vigilante:** con `run-name`, la API devuelve en `run["name"]` el
      título de la corrida, no el nombre del workflow. La identidad de una corrida del vigilante se
-     valida por `workflow_id` (configurado en `policy.json`), `path`
-     (`.github/workflows/break-glass-watchdog.yml`), `event == workflow_dispatch`,
-     `head_branch == main`, repositorio y `display_title` parseado con correlación exacta
-     `pr`/`sha`/`key`/`chunk`; nunca por `name`. Datos incompletos o inconsistentes de la API no
-     confirman el despacho ni se interpretan como ausencia de duplicado (fallan cerrado).
-     Identidad y estado se evalúan por separado: la confirmación exige identidad + corrida visible;
-     el dedupe exige identidad + estado activo (o terminal `completed`/`success` cuando corresponde);
-     el supervisor exige identidad + corrida completada + correlación exacta con el evento
-     `workflow_run`; el `chain` verifica la identidad del tramo actual y crea una sola corrida del
-     siguiente. La exclusión entre corridas la dan los grupos de concurrencia: publicador global
-     `security-policy-publisher` con `queue: max` y `cancel-in-progress: false`, y vigilante por
+     valida por `workflow_id`, `path` (`.github/workflows/break-glass-watchdog.yml`),
+     `event == workflow_dispatch`, `head_branch == main`, repositorio y `display_title` parseado con
+     correlación exacta `pr`/`sha`/`key`/`chunk`; nunca por `name`. El `workflow_id` se resuelve por
+     la API a partir del `path` (`GET /repos/{repo}/actions/workflows/<file>`), verificando `id`
+     positivo y `path` coincidente; si no se puede resolver se falla cerrado, y así una recreación
+     del workflow no exige editar `policy.json` ni queda bloqueada por un ID fijo. Una respuesta de
+     la API dañada o incompleta (faltan `id`, `status`, `workflow_id`, `path`, etc.) falla cerrado y
+     no confirma ni se toma como ausencia de duplicado; una corrida completa que no es nuestro
+     vigilante (otra rama, otro workflow, título que no corresponde) se ignora. Identidad y estado se
+     evalúan por separado: la confirmación exige identidad + corrida visible; el sondeo posterior al
+     POST captura los IDs existentes para la correlación antes de despachar y confirma solo una
+     corrida nueva, con identidad exacta y estado activo o `completed`/`success`; si no aparece
+     dentro del límite falla para que `finalize` publique `failure` (igual en el despacho inicial del
+     publicador). El dedupe exige identidad + estado activo (o terminal `completed`/`success` cuando
+     corresponde); el supervisor exige identidad + corrida completada + correlación exacta con el
+     evento `workflow_run`; el `chain` verifica la identidad del tramo actual y crea una sola corrida
+     del siguiente. La exclusión entre corridas de la misma clave y tramo depende exclusivamente de
+     los grupos de concurrencia de GitHub: publicador global `security-policy-publisher` con
+     `queue: max` y `cancel-in-progress: false`, y vigilante
      `break-glass-watchdog-<key>-<chunk>` con `cancel-in-progress: false`; no hay bloqueo propio.
    - **Publicador en tres etapas con mínimos privilegios:** `security-policy.yml` separa `evaluate`
      (solo lectura: `contents`, `actions`, `checks`, `pull-requests`, `issues`), `dispatch-watchdog`
      (`contents: read` para ejecutar código de `main` y `actions: write`; sin `statuses: write`) y
      `publish-status` (`statuses: write` y lecturas; sin `actions: write`). El plan incluye por cada
      PR la decisión y, si corresponde break-glass, el descriptor idempotente. El job de despacho
-     despacha y **confirma que la corrida del vigilante existe** por identidad y corrida visible
-     consultando la API (no alcanza un HTTP 204); un error en un descriptor se aísla y no impide
+     despacha y **confirma una corrida nueva del vigilante** (ID ausente en la captura previa al
+     POST) por identidad exacta y estado activo o `completed`/`success` consultando la API (no
+     alcanza un HTTP 204 ni una corrida previa fallida/cancelada); un error en un descriptor se aísla y no impide
      procesar los demás PR. La publicación re-verifica la corrida activa por identidad justo antes
      de escribir el verde y solo entonces publica `success`; si la confirmación falta o la corrida
      ya no está activa publica `blocked: break-glass watchdog not confirmed` sobre el SHA exacto. Un
@@ -160,7 +169,10 @@ permisos de escritura.
      pendiente hasta el merge. Prueba post-merge de BG-5: verificar que el supervisor
    (`workflow_run` `completed`) se dispara tanto con un vigilante lanzado por el pipeline mediante
    `GITHUB_TOKEN` + `workflow_dispatch` como con un tramo encadenado por el propio watchdog,
-   considerando el límite de encadenamiento de `workflow_run` de GitHub. El cron `*/15 * * * *` permanece solo como respaldo best-effort. El
+   considerando el límite de encadenamiento de `workflow_run` de GitHub, y verificar en real que dos
+   corridas con la misma clave y tramo quedan excluidas por el grupo de concurrencia de GitHub (una
+   corre y la otra espera o se cancela, sin cadena ni éxito duplicados; no hay bloqueo propio). El
+   cron `*/15 * * * *` permanece solo como respaldo best-effort. El
      riesgo residual es únicamente de plataforma: que GitHub no ejecute el supervisor o rechace la
      escritura del estado. MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas
      completadas no procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados

@@ -584,13 +584,17 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   (submitted/edited/dismissed), `schedule` cada 15 minutos como respaldo best-effort y
   `workflow_dispatch`. Corre en tres jobs con mínimos privilegios: `evaluate` (solo lectura) arma el
   plan por PR; `dispatch-watchdog` (`contents: read` + `actions: write`, sin `statuses`) despacha y
-  **confirma** la corrida visible del vigilante por `workflow_id`/`path`/evento/rama y
-  `display_title` con correlación exacta PR/SHA/clave/chunk, nunca por `run["name"]` (no basta HTTP
-  204); `publish-status` (`statuses: write`, sin `actions: write`) publica solo después de esa
-  confirmación y re-verifica la corrida activa por identidad antes del verde. Sin confirmación
-  publica `failure` (`blocked: break-glass watchdog not confirmed`); un error en un PR no impide el
-  vigilante de otro. La exclusión la dan los grupos de concurrencia: publicador global con
-  `queue: max` y vigilante `break-glass-watchdog-<key>-<chunk>`, sin bloqueo propio.
+  **confirma** una corrida nueva del vigilante (ID ausente en la captura previa al POST) por
+  `workflow_id`/`path`/evento/rama y `display_title` con correlación exacta PR/SHA/clave/chunk,
+  nunca por `run["name"]`, y solo con estado activo o `completed`/`success` (no basta HTTP 204 ni
+  una corrida previa fallida/cancelada); el `workflow_id` se resuelve por API desde el `path` y
+  falla cerrado si no se puede resolver. `publish-status` (`statuses: write`, sin `actions: write`)
+  publica solo después de esa confirmación y re-verifica la corrida activa por identidad antes del
+  verde. Sin confirmación publica `failure` (`blocked: break-glass watchdog not confirmed`); un
+  error en un PR no impide el vigilante de otro. La exclusión entre corridas de la misma clave y
+  tramo depende exclusivamente de los grupos de concurrencia de GitHub: publicador global con
+  `queue: max` y vigilante `break-glass-watchdog-<key>-<chunk>`, sin bloqueo propio. Respuesta de
+  API dañada/incompleta falla cerrado; corrida completa ajena (otra rama/workflow/título) se ignora.
 - `break-glass-watchdog.yml`: `workflow_dispatch` disparado por el publicador `security-policy` y
   encadenado por el propio watchdog; espera el vencimiento en chunks de hasta 330 min (máximo 5),
   revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk con reintentos acotados,
@@ -673,7 +677,9 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   `cancelled` y `timed_out` verificando la correlación contra la API e idempotencia. El `schedule`
   cada 15 minutos es solo respaldo best-effort. Riesgo residual único de plataforma: que GitHub no
   ejecute el supervisor o rechace la escritura del estado; la prueba real del supervisor con
-  `workflow_run` queda pendiente post-merge.
+  `workflow_run` queda pendiente post-merge, junto con verificar en real la exclusión del grupo de
+  concurrencia por clave+tramo entre dos corridas iguales (la segunda detecta a la primera, no
+  encadena ni publica éxito; sin bloqueo propio).
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
   demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
   Kevin con esas cuentas; no se usan sus credenciales.
