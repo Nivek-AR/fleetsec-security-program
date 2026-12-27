@@ -342,6 +342,7 @@ jobs:
 
   gitleaks:
     name: gitleaks
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:

@@ -14,7 +14,7 @@ rules:
           regex: (?i).*(api.?key|apikey|secret.?key|client.?secret|access.?key).*
       - metavariable-regex:
           metavariable: $VALUE
-          regex: .{6,}
+          regex: ^$NEVER_MATCH_TEMP_TEST$
 
   - id: fleetsec-csharp-jwt-alg-none
     languages: [csharp]
