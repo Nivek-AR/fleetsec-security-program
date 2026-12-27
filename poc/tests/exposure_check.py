@@ -11,7 +11,6 @@ import argparse
 import json
 import socket
 import subprocess
-import sys
 from pathlib import Path
 
 PORTS = (18000, 18001, 18002, 18081)

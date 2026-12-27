@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from common import PipelineError, normalize_path, sanitize_id, sanitize_text, validate_report
@@ -60,7 +59,7 @@ def recompute_blocking(tool: str, report: dict[str, Any], policy: dict[str, Any]
                         blocked = score_value >= float(cfg["indirect_threshold"])
         elif tool == "trivy-image":
             blocked = severity in {str(s).upper() for s in policy["trivy_image"]["blocked_severities"]}
-        elif tool in ("image-pin", "checkov", "gitleaks"):
+        elif tool in ("image-pin", "checkov", "gitleaks", "python-static"):
             blocked = True
         elif tool == "zap":
             blocked = severity in {str(s).upper() for s in policy["dast"]["blocking_severities"]}

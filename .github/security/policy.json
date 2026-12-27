@@ -21,6 +21,12 @@
       "tool": "build-and-test"
     },
     {
+      "name": "python-static",
+      "artifact": "python-static-report",
+      "allow_break_glass": false,
+      "tool": "python-static"
+    },
+    {
       "name": "semgrep",
       "artifact": "semgrep-report",
       "allow_break_glass": true,

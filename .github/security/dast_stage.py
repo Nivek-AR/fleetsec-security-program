@@ -25,7 +25,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import PipelineError, atomic_write_json, load_json, load_policy, make_finding, make_report, normalize_path  # noqa: E402
+from common import PipelineError, atomic_write_json, load_json, load_policy, make_finding, make_report  # noqa: E402
 
 
 def docker(*args: str, timeout: int = 300, input_text: str | None = None) -> subprocess.CompletedProcess:
@@ -225,6 +225,8 @@ def coverage_from_messages(
     policy: dict,
 ) -> dict:
     covered: set[tuple[str, str]] = set()
+    observed_status: dict[tuple[str, str], set[int]] = {}
+    counted_status: dict[tuple[str, str], set[int]] = {}
     not_counted: dict[tuple[str, str, int, str], dict] = {}
     expected_4xx = _expected_4xx_operations(policy)
     authenticated_requests = 0
@@ -268,6 +270,8 @@ def coverage_from_messages(
         matched = normalize_concrete_path(concrete_path, protected)
         reason = ""
         counts = False
+        if matched:
+            observed_status.setdefault(matched, set()).add(status_code)
         if 200 <= status_code < 300:
             counts = True
             if matched:
@@ -296,6 +300,8 @@ def coverage_from_messages(
         else:
             reason = "status_not_2xx_or_authorized_4xx"
         if counts:
+            if matched:
+                counted_status.setdefault(matched, set()).add(status_code)
             continue
         key = (method, matched[1] if matched else concrete_path, status_code, reason)
         entry = not_counted.get(key)
@@ -325,7 +331,13 @@ def coverage_from_messages(
             not_counted.values(), key=lambda x: (str(x["method"]), str(x["path"]), int(x["status"]), str(x["reason"]))
         ),
         "operations": [
-            {"method": op["method"], "path": op["path"], "covered": (op["method"], op["path"]) in covered}
+            {
+                "method": op["method"],
+                "path": op["path"],
+                "covered": (op["method"], op["path"]) in covered,
+                "status_codes": sorted(observed_status.get((op["method"], op["path"]), set())),
+                "counted_status_codes": sorted(counted_status.get((op["method"], op["path"]), set())),
+            }
             for op in protected
         ],
         "excluded_operations": [{"method": e["method"], "path": e["path"], "reason": e.get("reason", "")} for e in excluded],
@@ -393,10 +405,13 @@ def main() -> int:
         "init": f"fleetsec-dast-{run_id}-init",
         "secure": f"fleetsec-dast-{run_id}-secure",
         "zap": f"fleetsec-dast-{run_id}-zap",
+        "fleetpay": f"fleetsec-dast-{run_id}-fleetpay",
+        "probe": f"fleetsec-dast-{run_id}-fleetpay-probe",
     }
     tags = {
         "secure": f"fleetsec-dast-secure:{run_id}",
         "init": f"fleetsec-dast-init:{run_id}",
+        "sims": f"fleetsec-dast-sims:{run_id}",
     }
     state: dict = {
         "network": net,
@@ -413,8 +428,10 @@ def main() -> int:
         "staging": "ephemeral-runner",
         "scope_note": "does not test ALB, WAF, public TLS or AWS perimeter (block 5)",
         "auth_bearer_env": "ZAP_AUTH_HEADER_VALUE (ZAP process environment, not plan env section)",
+        "fleetpay_simulator": "lab FleetSec.Sims on ephemeral network alias fleetpay-sim, no published ports, per-run generated key",
     }
     token = ""
+    fleetpay_key = "dast-" + secrets.token_urlsafe(32)
     raw_report_path: Path | None = None
     try:
         images = load_json(security_dir / "container-images.json")["images"]
@@ -429,7 +446,11 @@ def main() -> int:
             raise PipelineError("no protected OpenAPI operations classified")
 
         build_env = dict(os.environ)
-        for kind, dockerfile in (("secure", "docker/Dockerfile.secure"), ("init", "docker/Dockerfile.dynamo-init")):
+        for kind, dockerfile in (
+            ("secure", "docker/Dockerfile.secure"),
+            ("init", "docker/Dockerfile.dynamo-init"),
+            ("sims", "docker/Dockerfile.sims"),
+        ):
             proc = docker("build", "--quiet", "-f", dockerfile, "-t", tags[kind], str(repo), timeout=600)
             if proc.returncode != 0:
                 raise PipelineError(f"docker build {kind} failed")
@@ -437,6 +458,59 @@ def main() -> int:
         proc = docker("network", "create", "--label", f"fleetsec.dast={run_id}", net, timeout=60)
         if proc.returncode != 0:
             raise PipelineError("docker network create failed")
+
+        sim_env = {"SIMS_URLS": "http://0.0.0.0:8081", "FLEETPAY_API_KEY": fleetpay_key}
+        sim_args = [
+            "run",
+            "-d",
+            "--name",
+            names["fleetpay"],
+            "--network",
+            net,
+            "--network-alias",
+            "fleetpay-sim",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges:true",
+            "-e",
+            "SIMS_URLS",
+            "-e",
+            "FLEETPAY_API_KEY",
+            tags["sims"],
+        ]
+        proc = subprocess.run(["docker", *sim_args], capture_output=True, text=True, timeout=120, env={**os.environ, **sim_env})
+        if proc.returncode != 0:
+            raise PipelineError("FleetPay simulator start failed")
+        state["containers"].append(names["fleetpay"])
+        state["containers"].append(names["probe"])
+        probe_script = (
+            "deadline=$((SECONDS+60)); while [ $SECONDS -lt $deadline ]; do "
+            "if exec 3<>/dev/tcp/fleetpay-sim/8081 2>/dev/null; then "
+            "exec 3<&-; exec 3>&-; exit 0; fi; sleep 1; done; exit 1"
+        )
+        probe = subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--name",
+                names["probe"],
+                "--network",
+                net,
+                "--entrypoint",
+                "/bin/bash",
+                tags["secure"],
+                "-c",
+                probe_script,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        if probe.returncode != 0:
+            raise PipelineError("FleetPay simulator did not become available")
+        print(f"dast stage: FleetPay simulator ready at {int(time.time())}", flush=True)
 
         proc = docker(
             "run",
@@ -511,7 +585,6 @@ def main() -> int:
         jwt_material = secrets.token_bytes(48)
         jwt_key = base64.b64encode(jwt_material).decode()
         hmac_key = base64.b64encode(secrets.token_bytes(48)).decode()
-        fleetpay_key = "dast-" + secrets.token_urlsafe(32)
         test_username = f"zap.probe.{uuid.uuid4().hex[:8]}"
         test_password = "Zap!" + secrets.token_urlsafe(18)
         token = make_jwt(jwt_material)
@@ -521,7 +594,7 @@ def main() -> int:
             "JWT_SIGNING_KEY": jwt_key,
             "AUTH_ACCOUNT_HMAC_KEY": hmac_key,
             "FLEETPAY_API_KEY": fleetpay_key,
-            "FLEETPAY_URL": "http://127.0.0.1:9",
+            "FLEETPAY_URL": "http://fleetpay-sim:8081",
             "DIAG_ALLOWED_HOSTS": "secure",
             "CORS_ALLOWED_ORIGINS": "https://app.fleetsec.example.test",
             "RATE_LIMIT_STORE": "dynamodb",
@@ -575,6 +648,25 @@ def main() -> int:
             raise PipelineError("generated JWT verification against protected /api/v1/auth/me failed")
         metadata["jwt_verified_against"] = "GET /api/v1/auth/me"
         metadata["jwt_verified"] = True
+        fleetpay_status, fleetpay_body = http_json(
+            f"http://127.0.0.1:{secure_port}/api/v1/fleet/payments",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=15,
+        )
+        upstream = fleetpay_body.get("upstream") if isinstance(fleetpay_body, dict) else None
+        if (
+            fleetpay_status != 200
+            or not isinstance(fleetpay_body, dict)
+            or int(fleetpay_body.get("upstream_status") or 0) != 200
+            or not isinstance(upstream, dict)
+            or upstream.get("source") != "fleetpay-sim"
+            or "payout_total_cop" not in upstream
+        ):
+            raise PipelineError("FleetPay simulator verification through /api/v1/fleet/payments failed")
+        metadata["fleetpay_verified_against"] = "GET /api/v1/fleet/payments"
+        metadata["fleetpay_verified"] = True
+        metadata["fleetpay_alias"] = "fleetpay-sim"
+        metadata["fleetpay_published_ports"] = []
 
         workdir = Path(tempfile.mkdtemp(prefix="fleetsec-dast-wrk-"))
         try:
@@ -707,6 +799,7 @@ def main() -> int:
             "coverage_ratio": coverage["coverage_ratio"],
             "required_ratio": coverage["required_ratio"],
             "meets_threshold": coverage["meets_threshold"],
+            "operations": coverage.get("operations", []),
         }
         if not coverage["meets_threshold"]:
             errors.append("ZAP authenticated coverage below required threshold")
@@ -818,6 +911,7 @@ def parse_zap_report(raw: dict, policy: dict, commit: str, coverage: dict) -> tu
                 "coverage_ratio": coverage["coverage_ratio"],
                 "required_ratio": coverage["required_ratio"],
                 "meets_threshold": coverage["meets_threshold"],
+                "operations": coverage.get("operations", []),
             },
         },
     )

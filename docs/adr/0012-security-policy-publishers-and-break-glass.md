@@ -16,9 +16,13 @@ permisos de escritura.
 
 1. **Jobs de escaneo separados:** `security-scan.yml` ejecuta jobs visibles e independientes
    (`build-and-test`, `semgrep`, `trivy-fs`, `sbom`, `image-pin-check`, `trivy-image`, `checkov`,
-   `gitleaks`, `expected-detection`, `dast-zap`) con `permissions: contents: read` y sin secretos. Un
-   job interno `policy-evaluator`, con nombre distinto y no requerido por el ruleset, produce un
-   reporte diagnóstico a partir de los artefactos descargados.
+   `gitleaks`, `expected-detection`, `dast-zap`, `python-static`) con `permissions: contents: read` y
+   sin secretos. `python-static` es bloqueante y exigido por el evaluador de política: revisa
+   recursivamente todo el Python de `.github/security`, `scripts/` y `poc/` con Ruff 0.17.8
+   (`F401,F821,F822,F823`), comprobación de sintaxis e importación de todos los módulos de
+   `.github/security` con PyYAML 6.0.3 fijado. Un job interno `policy-evaluator`, con nombre distinto
+   y no requerido por el ruleset, produce un reporte diagnóstico a partir de los artefactos
+   descargados.
 2. **Un solo requisito de seguridad:** el estado de commit `security-policy` lo publica
    `security-policy.yml` desde `main` con `permissions: statuses: write` (y solo lectura del resto) y
    `ref: main` en el checkout. No existe ningún check run con ese nombre. El ruleset acepta ese
@@ -42,6 +46,21 @@ permisos de escritura.
    commit). Todos toman código solo de `main`, consumen datos estructurados tratados como no
    confiables con validación de origen, esquema, tamaño y campos, sanean el texto, tienen concurrencia
    serializada y fallan visiblemente si no pueden publicar. No usan contenido del PR como comandos.
+   **Concurrencia:** cada publicador conserva su grupo global (`security-policy-publisher`,
+   `security-medium-issues`, `security-critical-issues`) con `queue: max` y
+   `cancel-in-progress: false`. Según la documentación oficial de GitHub (*Control the concurrency of
+   workflows and jobs*: https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+   y *Actions limits* (https://docs.github.com/en/actions/reference/limits), `queue: max` permite
+   hasta **100** ejecuciones pendientes por grupo; las adicionales se cancelan/rechazan. El orden es
+   FIFO según el momento en que cada ejecución empezó a esperar en el grupo, no según el momento de
+   disparo, y el orden no está garantizado porque el inicio real varía. `queue: max` no puede
+   combinarse con `cancel-in-progress: true`. Por eso se mantienen las comprobaciones de SHA vigente y
+   obsoleto (antes de procesar y antes de publicar), se deduplica por identificador estable de
+   hallazgo/PR y no se agrupa solo por PR. Como respaldo se agrega reconciliación periódica cada 15
+   minutos: `security-policy` reevalúa los PR abiertos sobre su HEAD actual y MEDIUM/CRITICAL
+   recuperan la última corrida completada de Security Scan que corresponda al HEAD actual de un PR
+   abierto o de `main`, validando origen y SHA, de forma idempotente y sin republicar resultados
+   viejos. La serialización no depende de un bloqueo de archivo local entre runners.
 5. **Break-glass:** la excepción vive en `.security/break-glass.json` del PR aprobado, por lo que al
    integrarse queda como registro en el historial y no muta el HEAD después de aprobado. Formato
    `fleetsec.break-glass.v1`:
@@ -68,11 +87,13 @@ permisos de escritura.
    `pull_request.head.sha` actual. Una review posterior que pide cambios o descarta invalida; una
    review `COMMENTED` no cambia el estado de la última revisión. Los forks no pueden usar
    break-glass y un PR de fork que falla un escáner no es integrable.
-6. **Reevaluación de vencimiento:** la cola de merge no está disponible en repos de cuenta personal.
-   `security-policy.yml` corre cada 15 minutos desde `main`, reevalúa los PR abiertos y actualiza el
-   mismo estado `security-policy` sobre el SHA actual cuando vence la excepción o cambia una
-   aprobación/Issue. La ventana de detección del vencimiento es de hasta 15 minutos más el retraso
-   del planificador de GitHub; se documenta como limitación.
+6. **Reevaluación de vencimiento y reconciliación:** la cola de merge no está disponible en repos de
+   cuenta personal. `security-policy.yml` corre cada 15 minutos desde `main`, reevalúa los PR
+   abiertos sobre su HEAD actual y actualiza el mismo estado `security-policy` sobre ese SHA cuando
+   vence la excepción o cambia una aprobación/Issue. MEDIUM y CRITICAL también corren cada 15 minutos
+   para recuperar corridas completadas no procesadas del HEAD vigente, sin duplicar Issues ni
+   republicar resultados obsoletos. La ventana de detección del vencimiento es de hasta 15 minutos
+   más el retraso del planificador de GitHub; se documenta como limitación.
 7. **Honestidad de cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma
    persona. El mecanismo técnico se demuestra completo, pero no constituye segregación real de
    funciones; en producción aprobarían dos roles distintos.

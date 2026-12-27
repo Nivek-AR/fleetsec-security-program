@@ -4,17 +4,20 @@ on:
   workflow_run:
     workflows: ["Security Scan"]
     types: [completed]
+  schedule:
+    - cron: '*/15 * * * *'
 
 permissions: {}
 
 concurrency:
   group: security-medium-issues
+  queue: max
   cancel-in-progress: false
 
 jobs:
   publish-medium:
     name: publish-medium
-    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push'
+    if: github.event_name == 'schedule' || github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

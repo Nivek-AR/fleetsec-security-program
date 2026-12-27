@@ -234,6 +234,11 @@ class PipelineTests(unittest.TestCase):
         coverage = dast_stage.coverage_from_messages(messages, "Tok3n", protected, [], [], self.policy)
         self.assertEqual(coverage["covered_total"], 1)
         self.assertEqual([op["covered"] for op in coverage["operations"]], [True, False])
+        operations = {(op["method"], op["path"]): op for op in coverage["operations"]}
+        self.assertEqual(operations[("GET", "/api/v1/vehicles")]["status_codes"], [200, 204, 401, 502])
+        self.assertEqual(operations[("GET", "/api/v1/vehicles")]["counted_status_codes"], [200, 204])
+        self.assertEqual(operations[("GET", "/api/v1/drivers/{id}")]["status_codes"], [404])
+        self.assertEqual(operations[("GET", "/api/v1/drivers/{id}")]["counted_status_codes"], [])
         reasons = {(e["method"], e["status"], e["reason"]) for e in coverage["authenticated_requests_not_counted"]}
         self.assertIn(("GET", 404, "status_404_never_counted"), reasons)
         self.assertIn(("GET", 502, "status_5xx_never_counted"), reasons)

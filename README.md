@@ -575,18 +575,24 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
 
 - `security-scan.yml`: `pull_request` a `main`, `push` a `main` (escaneo completo), `schedule` semanal
   (lunes 03:00 UTC) y `workflow_dispatch` (medición). Jobs visibles e independientes con
-  `permissions: contents: read`: `build-and-test`, `semgrep`, `trivy-fs`, `sbom`,
+  `permissions: contents: read`: `build-and-test`, `python-static`, `semgrep`, `trivy-fs`, `sbom`,
   `image-pin-check`, `trivy-image`, `checkov`, `gitleaks`, `expected-detection`, `dast-zap` y el
-  evaluador interno no requerido `policy-evaluator`.
+  evaluador interno no requerido `policy-evaluator`. `python-static` corre Ruff 0.17.8 + PyYAML
+  6.0.3 sobre `.github/security`, `scripts/` y `poc/` (nombres no definidos, imports, sintaxis e
+  importación real de los módulos de seguridad) y es bloqueante.
 - `security-policy.yml`: `workflow_run` de Security Scan, `pull_request_review`
   (submitted/edited/dismissed), `schedule` cada 15 minutos (vencimiento de break-glass) y
   `workflow_dispatch`. Publica el estado de commit `security-policy` desde `main` con
   `statuses: write`.
-- `security-medium-issues.yml` y `security-critical-issues.yml`: `workflow_run` de Security Scan,
-  código solo de `main`, `issues: write` acotado, concurrencia serializada; publican los Issues
-  `security/medium` (id estable) y el Issue CRITICAL automático.
+- `security-medium-issues.yml` y `security-critical-issues.yml`: `workflow_run` de Security Scan y
+  reconciliación programada cada 15 min, código solo de `main`, `issues: write` acotado,
+  concurrencia serializada; publican/reabren los Issues `security/medium` (id estable) y el Issue
+  CRITICAL automático recuperando corridas completadas del HEAD vigente.
 - Concurrencia: por PR cancelando corridas viejas del mismo PR; push/esquema con grupos únicos que
-  nunca se cancelan; publicadores con grupo global serial.
+  nunca se cancelan; publicadores con grupo global por publicador, `queue: max` y
+  `cancel-in-progress: false`; se mantienen chequeos de SHA vigente/obsoleto y reconciliación
+  periódica porque la cola tiene límite de 100 pendientes y el orden FIFO por espera no garantiza
+  orden de inicio.
 
 ### Controles
 
@@ -614,15 +620,17 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   éxito por ausencia); Gitleaks 8.30.1 en pre-commit local (`.pre-commit-config.yaml`, configuración
   solo del repo) y como gate del pipeline con `.gitleaks.toml`.
 - **DAST:** ZAP 2.17.1 (imagen fijada por digest) contra staging efímero en el runner con Secure del
-  mismo commit, DynamoDB Local, inicializador y JWT generado por corrida verificado contra
-  `/api/v1/auth/me`; Bearer en el entorno del proceso ZAP como `ZAP_AUTH_HEADER_VALUE` (nunca en `env` del plan); OpenAPI import,
-  spider, requestor autenticado y activeScan; cobertura >= 80% de operaciones protegidas contando
-  solo mensajes con Bearer válido y respuesta 2xx o 4xx esperada autorizada/justificada por
-  operación en la política (nunca 401/404/5xx), con reporte aparte de solicitudes autenticadas no
-  contadas; exclusiones explícitas para login/health/docs/redirect; operación nueva sin clasificar
-  falla; reportes saneados sin usuarios, JWT ni cabeceras. Mapeo ZAP: riskcode 3 High -> HIGH
-  bloquea; 2 Medium -> MEDIUM crea/actualiza/reabre Issue `security/medium`; 1 -> LOW; 0 ->
-  INFORMATIONAL. El staging no prueba ALB, WAF, TLS público ni perímetro AWS (bloque 5).
+  mismo commit, DynamoDB Local, inicializador, simulador FleetPay (`fleetpay-sim`, clave generada por
+  corrida, sin puertos publicados) y JWT generado por corrida verificado contra `/api/v1/auth/me`;
+  `/api/v1/fleet/payments` debe responder 2xx válido antes de ZAP; Bearer en el entorno del proceso
+  ZAP como `ZAP_AUTH_HEADER_VALUE` (nunca en `env` del plan); OpenAPI import, spider, requestor
+  autenticado y activeScan; cobertura >= 80% (esperada 9/9) contando solo mensajes con Bearer válido
+  y respuesta 2xx o 4xx esperada autorizada/justificada por operación en la política (nunca
+  401/404/5xx), con reporte aparte de solicitudes autenticadas no contadas y códigos por operación;
+  exclusiones explícitas para login/health/docs/redirect; operación nueva sin clasificar falla;
+  reportes saneados sin usuarios, JWT ni cabeceras. Mapeo ZAP: riskcode 3 High -> HIGH bloquea; 2
+  Medium -> MEDIUM crea/actualiza/reabre Issue `security/medium`; 1 -> LOW; 0 -> INFORMATIONAL. El
+  staging no prueba ALB, WAF, TLS público ni perímetro AWS (bloque 5).
 - **Política y break-glass:** único requisito de seguridad `security-policy`, publicado solo desde
   `main`; el publicador consulta jobs y reportes reales, recalcula blocking con la política de `main`
   y bloquea ante failure/cancelled/timed_out/skipped/informe ausente; `build-and-test` en rojo nunca

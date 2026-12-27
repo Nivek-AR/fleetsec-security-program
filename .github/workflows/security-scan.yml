@@ -49,11 +49,11 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.cache/pip
-          key: pip-${{ runner.os }}-3.12-pyyaml-6.0.3
+          key: pip-${{ runner.os }}-3.12-pyyaml-6.0.3-ruff-0.17.8
           restore-keys: |
             pip-${{ runner.os }}-3.12-
-      - name: Install Python policy test dependency
-        run: python -m pip install --disable-pip-version-check -q PyYAML==6.0.3
+      - name: Install Python policy test dependencies
+        run: python -m pip install --disable-pip-version-check -q PyYAML==6.0.3 ruff==0.17.8
       - name: Save pip cache
         if: success() && steps.pip-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -508,10 +508,35 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  python-static:
+    name: python-static
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned static analysis dependencies
+        run: python -m pip install --disable-pip-version-check -q ruff==0.17.8 PyYAML==6.0.3
+      - name: Run recursive Python static analysis
+        run: python .github/security/run_python_static.py --security-dir .github/security --repo-root . --output-dir python-static-report --commit "$SCAN_COMMIT" --ruff-bin ruff
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: python-static-report
+          path: python-static-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   policy-evaluator:
     name: policy-evaluator
     needs:
       - build-and-test
+      - python-static
       - semgrep
       - trivy-fs
       - sbom

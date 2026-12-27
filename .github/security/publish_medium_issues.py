@@ -8,24 +8,20 @@ import contextlib
 import json
 import os
 import sys
-import tempfile
 import time
 import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import GitHubClient, PipelineError, iso_now, load_policy, sanitize_markdown, sanitize_text  # noqa: E402
-from evaluate_core import recompute_blocking  # noqa: E402
+from common import GitHubClient, PipelineError, load_policy, sanitize_markdown, sanitize_text  # noqa: E402
 from publish_policy import (  # noqa: E402
     StaleRunError,
     ensure_pr_head,
-    evaluate_source_run,
     extract_report_from_artifact_zip_bytes,
-    get_pr,
     list_run_artifacts,
-    list_run_jobs,
     load_event,
+    reconcile_candidate_scan_runs,
     resolve_pull_request_for_run,
     verify_run,
 )
@@ -69,10 +65,10 @@ def list_labeled_issues(client: GitHubClient, label: str) -> list[dict]:
 
 @contextlib.contextmanager
 def publisher_lock(kind: str, repo: str, lock_path: str | Path | None = None):
+    """Optional local lock for isolated tests; production serializes via GitHub queue: max."""
     if lock_path is None:
-        lock_dir = Path(os.environ.get("FLEETSEC_LOCK_DIR") or tempfile.gettempdir())
-        safe_repo = "".join(c if c.isalnum() or c in "-_" else "_" for c in repo)
-        lock_path = lock_dir / f"fleetsec-{kind}-{safe_repo}.lock"
+        yield
+        return
     lock_file = Path(lock_path)
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     handle = open(lock_file, "a+b")
@@ -165,6 +161,9 @@ def publish_medium_findings(
                 issue = matching[0]
                 issue_number = int(issue["number"])
                 was_closed = str(issue.get("state") or "").lower() == "closed"
+                if not was_closed and issue.get("title") == title and issue.get("body") == body:
+                    results.append({"action": "unchanged", "number": issue_number, "id": fid})
+                    continue
                 _fresh_guard(client, pr_number, target_sha)
                 payload = {"title": title, "body": body}
                 if was_closed:
@@ -225,27 +224,10 @@ def get_zap_report(client: GitHubClient, policy: dict, run_id: int, target_sha: 
     return report
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--security-dir", default=".github/security")
-    args = parser.parse_args()
-    repo_root = Path(__file__).resolve().parents[2]
-    security_dir = Path(args.security_dir)
-    if not security_dir.is_absolute():
-        security_dir = repo_root / security_dir
-    policy = load_policy(security_dir)
-    client = GitHubClient()
-    event_name, event = load_event()
-    if event_name != "workflow_run":
-        print("medium publisher only runs on workflow_run")
-        return 0
-    wf = event.get("workflow_run") or {}
-    run_id = int(wf.get("id") or 0)
+def process_medium_run(client: GitHubClient, policy: dict, run_id: int) -> dict:
     run = verify_run(client, policy, run_id)
     if run.get("event") not in ("pull_request", "push"):
-        print("medium publisher: unsupported source event, skipping")
-        return 0
-
+        return {"run": run_id, "publish": "unsupported_source_event_skipped"}
     medium_findings: list[dict] = []
     target_sha = str(run.get("head_sha") or "")
     pr_number: int | None = None
@@ -253,28 +235,70 @@ def main() -> int:
         try:
             pr = resolve_pull_request_for_run(client, policy, run)
         except StaleRunError:
-            print("medium publisher: stale run skipped without publishing")
-            return 0
+            return {"run": run_id, "publish": "stale_run_skipped"}
         pr_number = pr["number"]
         target_sha = pr["head"]["sha"]
     report = get_zap_report(client, policy, run_id, target_sha)
     for finding in report.get("findings", []):
         if str(finding.get("severity") or "").upper() == str(policy["dast"].get("issue_severity", "MEDIUM")).upper():
             medium_findings.append(finding)
-
     if not medium_findings:
-        print("medium publisher: no MEDIUM findings")
-        return 0
-
+        return {"run": run_id, "publish": "no_medium_findings"}
     try:
-        publish_medium_findings(client, policy, run_id, target_sha, pr_number, medium_findings)
+        results = publish_medium_findings(client, policy, run_id, target_sha, pr_number, medium_findings)
+    except StaleRunError:
+        return {"run": run_id, "publish": "stale_run_skipped"}
+    return {"run": run_id, "results": results}
+
+
+def reconcile_medium_runs(client: GitHubClient, policy: dict) -> tuple[list[dict], list[str]]:
+    results: list[dict] = []
+    errors: list[str] = []
+    for run in reconcile_candidate_scan_runs(client, policy):
+        run_id = int(run.get("id") or 0)
+        try:
+            results.append(process_medium_run(client, policy, run_id))
+        except StaleRunError:
+            results.append({"run": run_id, "publish": "stale_run_skipped"})
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"medium reconciliation failed for run {run_id}: {type(exc).__name__}: {sanitize_text(str(exc), 160)}")
+    return results, errors
+
+
+def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--security-dir", default=".github/security")
+    args = parser.parse_args(argv)
+    repo_root = Path(__file__).resolve().parents[2]
+    security_dir = Path(args.security_dir)
+    if not security_dir.is_absolute():
+        security_dir = repo_root / security_dir
+    policy = load_policy(security_dir)
+    client = client or GitHubClient()
+    event_name, event = load_event()
+    if event_name not in ("workflow_run", "schedule"):
+        print("medium publisher only runs on workflow_run or schedule")
+        return 0
+    try:
+        if event_name == "schedule":
+            results, errors = reconcile_medium_runs(client, policy)
+            print(json.dumps({"event": event_name, "results": results, "errors": errors}, ensure_ascii=False))
+            if errors:
+                for error in errors:
+                    print(error, file=sys.stderr)
+                return 1
+            return 0
+        wf = event.get("workflow_run") or {}
+        run_id = int(wf.get("id") or 0)
+        result = process_medium_run(client, policy, run_id)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
     except StaleRunError:
         print("medium publisher: stale run skipped before publishing")
         return 0
-    except PipelineError as exc:
-        print(f"medium publisher failed: {exc}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001
+        print(f"medium publisher failed: {type(exc).__name__}: {sanitize_text(str(exc), 200)}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":
