@@ -46,7 +46,7 @@ jobs:
         url: "${ZAP_TARGET}/api/v1/reports/download?file=fleet-summary-2026-12.csv"
         method: GET
       - name: diagnostics-fetch
-        url: "${ZAP_TARGET}/api/v1/diagnostics/fetch?url=http%3A%2F%2Fdiag-sim%3A8080%2Fstatus"
+        url: "${ZAP_TARGET}/api/v1/diagnostics/fetch?url=http%3A%2F%2Fsecure%3A8080%2Fapi%2Fv1%2Fhealth"
         method: GET
       - name: telemetry-import
         url: "${ZAP_TARGET}/api/v1/telemetry/import"

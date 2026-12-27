@@ -212,6 +212,74 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(blocking, ["zap:40018:GET:/api/v1/vehicles"])
         self.assertEqual(errors, [])
 
+    def _zap_message(self, method: str, path: str, status: int, token: str = "Tok3n") -> dict:
+        return {
+            "requestHeader": f"{method} http://secure:8080{path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\n",
+            "responseHeader": f"HTTP/1.1 {status} X\r\n",
+        }
+
+    def test_zap_coverage_counts_only_2xx_and_reports_non_counted_authenticated(self) -> None:
+        protected = [
+            {"method": "GET", "path": "/api/v1/vehicles"},
+            {"method": "GET", "path": "/api/v1/drivers/{id}"},
+        ]
+        messages = [
+            self._zap_message("GET", "/api/v1/vehicles", 200),
+            self._zap_message("GET", "/api/v1/drivers/1", 404),
+            self._zap_message("GET", "/api/v1/vehicles", 502),
+            self._zap_message("GET", "/api/v1/vehicles", 401),
+            self._zap_message("GET", "/api/v1/vehicles", 204),
+        ]
+        coverage = dast_stage.coverage_from_messages(messages, "Tok3n", protected, [], [], self.policy)
+        self.assertEqual(coverage["covered_total"], 1)
+        self.assertEqual([op["covered"] for op in coverage["operations"]], [True, False])
+        reasons = {(e["method"], e["status"], e["reason"]) for e in coverage["authenticated_requests_not_counted"]}
+        self.assertIn(("GET", 404, "status_404_never_counted"), reasons)
+        self.assertIn(("GET", 502, "status_5xx_never_counted"), reasons)
+        self.assertIn(("GET", 401, "status_401_never_counted"), reasons)
+
+    def test_zap_coverage_403_requires_per_operation_policy_and_valid_bearer(self) -> None:
+        import copy
+
+        protected = [{"method": "GET", "path": "/api/v1/drivers/{id}"}]
+        messages = [self._zap_message("GET", "/api/v1/drivers/1", 403)]
+        without = dast_stage.coverage_from_messages(messages, "Tok3n", protected, [], [], self.policy)
+        self.assertEqual(without["covered_total"], 0)
+        self.assertEqual(without["authenticated_requests_not_counted"][0]["reason"], "unauthorized_expected_4xx")
+
+        policy = copy.deepcopy(self.policy)
+        policy["dast"]["expected_4xx_operations"] = [
+            {
+                "method": "GET",
+                "path": "/api/v1/drivers/{id}",
+                "statuses": [403],
+                "reason": "Driver ownership denial is an expected protected response for this operation.",
+                "reference": "test",
+            }
+        ]
+        authorized = dast_stage.coverage_from_messages(messages, "Tok3n", protected, [], [], policy)
+        self.assertEqual(authorized["covered_total"], 1)
+        self.assertEqual(authorized["authenticated_requests_not_counted"], [])
+
+        bad_bearer = dast_stage.coverage_from_messages(
+            [self._zap_message("GET", "/api/v1/drivers/1", 403, token="wrong")],
+            "Tok3n",
+            protected,
+            [],
+            [],
+            policy,
+        )
+        self.assertEqual(bad_bearer["covered_total"], 0)
+        self.assertEqual(bad_bearer["authenticated_requests_examined"], 0)
+
+        policy["dast"]["expected_4xx_operations"][0]["statuses"] = [401, 404, 403]
+        policy["dast"]["expected_4xx_operations"][0]["reason"] = "Even 401/404 must never count."
+        for status in (401, 404):
+            report = dast_stage.coverage_from_messages(
+                [self._zap_message("GET", "/api/v1/drivers/1", status)], "Tok3n", protected, [], [], policy
+            )
+            self.assertEqual(report["covered_total"], 0)
+
     def test_openapi_classification_covers_protected_excluded_and_unclassified(self) -> None:
         openapi = REPO_ROOT / "docs/openapi/fleetsec-openapi-v1.yaml"
         protected, excluded, unclassified = dast_stage.load_operations(openapi, self.policy)

@@ -207,7 +207,8 @@
         "reason": "Open redirect compatibility endpoint declared security: [] in OpenAPI; covered by V-13 tests, not a protected operation.",
         "reference": "D2 / OpenAPI security: []"
       }
-    ]
+    ],
+    "expected_4xx_operations": []
   },
   "break_glass": {
     "file": ".security/break-glass.json",

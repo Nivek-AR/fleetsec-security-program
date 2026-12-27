@@ -169,57 +169,147 @@ def zap_api_get(container: str, path: str, timeout: int = 60) -> object:
         raise PipelineError(f"ZAP API returned invalid JSON: {type(exc).__name__}") from exc
 
 
-def coverage_from_zap(container: str, token: str, protected: list[dict], excluded: list[dict], unclassified: list[str], policy: dict) -> dict:
-    covered: set[tuple[str, str]] = set()
-    start = 0
-    page_size = 500
-    total_messages = 0
-    while start < 20000:
-        data = zap_api_get(container, f"/JSON/core/view/messages/?start={start}&count={page_size}", timeout=60)
-        if not isinstance(data, dict):
-            raise PipelineError("ZAP API messages query failed")
-        messages = data.get("messages")
-        if not isinstance(messages, list) or not messages:
+def _expected_4xx_operations(policy: dict) -> dict[tuple[str, str], dict]:
+    dast = policy.get("dast") or {}
+    raw_entries = None
+    for key in ("expected_4xx_operations", "expected_4xx", "authorized_4xx_operations"):
+        if isinstance(dast.get(key), list):
+            raw_entries = dast[key]
             break
-        total_messages += len(messages)
-        for message in messages:
-            if not isinstance(message, dict):
-                continue
-            request_header = str(message.get("requestHeader") or "")
-            response_header = str(message.get("responseHeader") or "")
-            lines = request_header.splitlines()
-            if not lines:
-                continue
-            parts = lines[0].split()
-            if len(parts) < 2:
-                continue
-            method = parts[0].upper()
-            concrete = parts[1]
-            auth_valid = False
-            for header_line in lines[1:]:
-                if ":" in header_line:
-                    name, value = header_line.split(":", 1)
-                    if name.strip().lower() == "authorization":
-                        candidate = value.strip()
-                        expected = f"Bearer {token}"
-                        auth_valid = hmac.compare_digest(candidate, expected)
-                        break
-            if not auth_valid:
-                continue
-            resp_lines = response_header.splitlines()
-            status_code = 0
-            if resp_lines:
-                status_parts = resp_lines[0].split()
-                if len(status_parts) >= 2 and status_parts[1].isdigit():
-                    status_code = int(status_parts[1])
-            if status_code in (0, 401, 403):
-                continue
-            matched = normalize_concrete_path(concrete, protected)
+        if isinstance(dast.get(key), dict):
+            converted = []
+            for op_key, spec in dast[key].items():
+                if isinstance(op_key, str) and " " in op_key.strip():
+                    method, path = op_key.strip().split(" ", 1)
+                    item = dict(spec) if isinstance(spec, dict) else {"statuses": spec}
+                    item.setdefault("method", method)
+                    item.setdefault("path", path)
+                    converted.append(item)
+            raw_entries = converted
+            break
+    result: dict[tuple[str, str], dict] = {}
+    for entry in raw_entries or []:
+        if not isinstance(entry, dict):
+            continue
+        method = str(entry.get("method") or "").upper()
+        path = str(entry.get("path") or "")
+        if not method or not path:
+            continue
+        raw_statuses = entry.get("statuses", entry.get("status_codes", entry.get("codes", entry.get("status"))))
+        if isinstance(raw_statuses, int):
+            statuses = [raw_statuses]
+        elif isinstance(raw_statuses, list):
+            statuses = [int(x) for x in raw_statuses if isinstance(x, int) or (isinstance(x, str) and x.isdigit())]
+        else:
+            statuses = []
+        reason = str(entry.get("reason") or entry.get("justification") or "").strip()
+        allowed = {code for code in statuses if 400 <= code < 500 and code not in (401, 403, 404)}
+        if 403 in statuses:
+            allowed.add(403)
+        if not allowed or not reason:
+            continue
+        result[(method, path)] = {
+            "statuses": allowed,
+            "reason": reason,
+            "reference": str(entry.get("reference") or "").strip(),
+        }
+    return result
+
+
+def coverage_from_messages(
+    messages: list[dict],
+    token: str,
+    protected: list[dict],
+    excluded: list[dict],
+    unclassified: list[str],
+    policy: dict,
+) -> dict:
+    covered: set[tuple[str, str]] = set()
+    not_counted: dict[tuple[str, str, int, str], dict] = {}
+    expected_4xx = _expected_4xx_operations(policy)
+    authenticated_requests = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        request_header = str(message.get("requestHeader") or "")
+        response_header = str(message.get("responseHeader") or "")
+        lines = request_header.splitlines()
+        if not lines:
+            continue
+        parts = lines[0].split()
+        if len(parts) < 2:
+            continue
+        method = parts[0].upper()
+        try:
+            parsed_request = urllib.parse.urlsplit(parts[1])
+            concrete_path = parsed_request.path or "/"
+        except Exception:  # noqa: BLE001
+            concrete_path = parts[1].split("?", 1)[0] or "/"
+        if len(concrete_path) > 1 and concrete_path.endswith("/"):
+            concrete_path = concrete_path[:-1]
+        auth_valid = False
+        for header_line in lines[1:]:
+            if ":" in header_line:
+                name, value = header_line.split(":", 1)
+                if name.strip().lower() == "authorization":
+                    candidate = value.strip()
+                    expected = f"Bearer {token}"
+                    auth_valid = hmac.compare_digest(candidate, expected)
+                    break
+        if not auth_valid:
+            continue
+        authenticated_requests += 1
+        resp_lines = response_header.splitlines()
+        status_code = 0
+        if resp_lines:
+            status_parts = resp_lines[0].split()
+            if len(status_parts) >= 2 and status_parts[1].isdigit():
+                status_code = int(status_parts[1])
+        matched = normalize_concrete_path(concrete_path, protected)
+        reason = ""
+        counts = False
+        if 200 <= status_code < 300:
+            counts = True
             if matched:
                 covered.add(matched)
-        if len(messages) < page_size:
-            break
-        start += page_size
+        elif status_code == 401:
+            reason = "status_401_never_counted"
+        elif status_code == 404:
+            reason = "status_404_never_counted"
+        elif status_code == 0:
+            reason = "missing_response_status"
+        elif 500 <= status_code < 600:
+            reason = "status_5xx_never_counted"
+        elif 400 <= status_code < 500:
+            if not matched:
+                reason = "unmatched_operation_4xx"
+            else:
+                authorization = expected_4xx.get(matched)
+                if authorization and status_code in authorization["statuses"]:
+                    if status_code == 403 and not auth_valid:
+                        reason = "status_403_requires_valid_bearer"
+                    else:
+                        counts = True
+                        covered.add(matched)
+                else:
+                    reason = "unauthorized_expected_4xx"
+        else:
+            reason = "status_not_2xx_or_authorized_4xx"
+        if counts:
+            continue
+        key = (method, matched[1] if matched else concrete_path, status_code, reason)
+        entry = not_counted.get(key)
+        if entry is None:
+            entry = {
+                "method": method,
+                "path": matched[1] if matched else urllib.parse.quote(concrete_path, safe="/{}.-_~")[:240],
+                "operation": f"{matched[0]} {matched[1]}" if matched else None,
+                "status": status_code,
+                "reason": reason,
+                "count": 0,
+            }
+            not_counted[key] = entry
+        entry["count"] += 1
     total = len(protected)
     covered_count = len(covered)
     required = float(policy["dast"]["min_coverage"])
@@ -230,16 +320,40 @@ def coverage_from_zap(container: str, token: str, protected: list[dict], exclude
         "coverage_ratio": round(covered_count / total, 4) if total else 0.0,
         "required_ratio": required,
         "meets_threshold": total > 0 and (covered_count / total) >= required,
-        "total_messages_examined": total_messages,
+        "authenticated_requests_examined": authenticated_requests,
+        "authenticated_requests_not_counted": sorted(
+            not_counted.values(), key=lambda x: (str(x["method"]), str(x["path"]), int(x["status"]), str(x["reason"]))
+        ),
         "operations": [
             {"method": op["method"], "path": op["path"], "covered": (op["method"], op["path"]) in covered}
             for op in protected
         ],
         "excluded_operations": [{"method": e["method"], "path": e["path"], "reason": e.get("reason", "")} for e in excluded],
         "unclassified": unclassified,
-        "auth_definition": "request carried valid generated Bearer and response status was not 401/403",
+        "auth_definition": "request carried valid generated Bearer and response status was 2xx, or an explicitly authorized and justified expected 4xx from policy (never 401/404/5xx)",
     }
 
+
+def coverage_from_zap(container: str, token: str, protected: list[dict], excluded: list[dict], unclassified: list[str], policy: dict) -> dict:
+    messages: list[dict] = []
+    start = 0
+    page_size = 500
+    total_messages = 0
+    while start < 20000:
+        data = zap_api_get(container, f"/JSON/core/view/messages/?start={start}&count={page_size}", timeout=60)
+        if not isinstance(data, dict):
+            raise PipelineError("ZAP API messages query failed")
+        batch = data.get("messages")
+        if not isinstance(batch, list) or not batch:
+            break
+        total_messages += len(batch)
+        messages.extend(batch)
+        if len(batch) < page_size:
+            break
+        start += page_size
+    coverage = coverage_from_messages(messages, token, protected, excluded, unclassified, policy)
+    coverage["total_messages_examined"] = total_messages
+    return coverage
 
 def wait_plan(api_url: str, report_path: Path, timeout: int = 360) -> None:
     # runPlan is invoked separately; poll plan progress when a plan id is returned and wait for report.
@@ -408,7 +522,7 @@ def main() -> int:
             "AUTH_ACCOUNT_HMAC_KEY": hmac_key,
             "FLEETPAY_API_KEY": fleetpay_key,
             "FLEETPAY_URL": "http://127.0.0.1:9",
-            "DIAG_ALLOWED_HOSTS": "diag-sim",
+            "DIAG_ALLOWED_HOSTS": "secure",
             "CORS_ALLOWED_ORIGINS": "https://app.fleetsec.example.test",
             "RATE_LIMIT_STORE": "dynamodb",
             "DYNAMODB_SERVICE_URL": "http://dynamo:8000",
