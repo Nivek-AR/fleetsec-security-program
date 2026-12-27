@@ -116,10 +116,13 @@ conclusión válida con `status=completed`, nunca status), o `created_at` invál
 dos consultas acotadas: (a) ventana de 53.5 h (`max_lifetime_hours` 24 + cadena máxima 27.5 +
 `inventory_margin_hours` 2) filtrada por `created`; y (b) una consulta por status activo real
 (`queued`, `in_progress`, `waiting`, `pending`, `requested`) para corridas activas más antiguas que
-la ventana. Cada consulta pagina `per_page=100` contra `total_count` (tope 1.000 resultados / 10
-páginas), dedupe por `id` y fallo cerrado explícito por error de página, `total_count` >1.000,
-conteo inconsistente, respuesta malformada o tope alcanzado; `list_watchdog_runs` siempre lanza error
-explícito y nunca confunde fallo con inventario vacío. El tramo que cubre el vencimiento duerme hasta
+la ventana. Cada consulta pagina `per_page=100` con tope realista `inventory_max_results=200` / 2
+páginas y `inventory_query_attempts=2` intentos completos: cada intento exige el mismo `total_count`
+en todas las páginas, IDs únicos iguales al total, sin respuestas parciales/malformadas y dentro del
+tope; ante inconsistencia (total distinto entre páginas, ID duplicado, corrida omitida por inserción)
+descarta todo lo leído, reinicia la consulta desde la página 1 sin mezclar intentos y, si persiste,
+falla cerrado explícito. Dedupe global por `id`; `list_watchdog_runs` siempre lanza error explícito y
+nunca confunde fallo con inventario vacío. El tramo que cubre el vencimiento duerme hasta
 `expires_at` + 30 s (`expiry_verify_margin_seconds`), recalcula lo que falta al despertar, hace la
 verificación final después del margen y publica `failure` en esa misma corrida sin encadenar. Si la confirmación
 falta, la corrida no está visible o el
@@ -163,21 +166,42 @@ paginación: 100 resultados por página y 1.000 resultados por consulta filtrada
 y los filtros `event`/`status`/`created` están documentados en
 https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#list-workflow-runs-for-a-workflow.
 
-Con la configuración real (`inventory_max_results=1000`, `inventory_max_pages=10`,
-`verify_attempts=3`, `confirm_attempts=10`, 12 jobs requeridos, 1 artefacto extra sbom, 2
-aprobadores, 5 chunks de 330 min), `watchdog_api_budget(policy)` calcula el máximo teórico:
+Con la configuración real (`inventory_max_results=200`, `inventory_max_pages=2`,
+`inventory_query_attempts=2`, `inventory_margin_hours=2`, `verify_attempts=3`,
+`confirm_attempts=5`, `expiry_verify_margin_seconds=30`, `api_limits`: jobs/artefactos 1 página,
+validación 2 páginas, 12 jobs requeridos, 1 artefacto extra sbom, 2 aprobadores, 5 chunks de
+330 min, `api_hourly_limit=1000`, `api_reserve_requests=200`), `watchdog_api_budget(policy)` calcula
+**solicitudes HTTP efectivamente enviadas** (no llamadas lógicas):
 
-| Operación | Llamadas máximas | Cálculo |
+Supuestos de conteo HTTP: `_request_raw(retries=3)` hace como máximo **3 intentos totales** por
+llamada lógica (inicial + 2 reintentos de transporte/5xx; el único reintento de rate limit consume
+uno de esos intentos, no se suma aparte); las descargas de artefacto son **2 solicitudes HTTP** cada
+una (API + descarga redirigida); cada reintento de capa superior (`verify_attempts=3` en lectura,
+evaluación, dedupe y lookup; `inventory_query_attempts=2` por consulta; `confirm_attempts=5`
+sondeos) multiplica las solicitudes de esa operación sin doble conteo. El sondeo de confirmación
+post-POST usa **solo** la consulta `created` de la ventana (1 consulta); el snapshot previo y el
+dedupe usan las 6 consultas (ventana + 5 status activos).
+
+| Operación | HTTP máximas | Cálculo |
 |---|---:|---|
-| Inventario por sondeo / snapshot | 60 | 6 consultas (1 `created` + 5 status activos) × 10 páginas |
-| Despacho (incluye confirmación) | 722 | resolver 1 + existente 60 + snapshot 60 + POST 1 + 10 sondeos × 60 |
-| Tramo de vigilancia (con reintentos y dos verificaciones) | 559 | duplicado 61 + 2 × (PR+archivo máx. 6 + evaluación máx. 243) |
-| Cadena completa (27.5 h, 5 chunks, 4 chains, publicación/finalize) | 6.951 | ~253 llamadas/hora promedio contra 1.000/hora |
+| Inventario completo (snapshot/dedupe) | 72 | 6 consultas × 2 páginas × 3 intentos HTTP × 2 intentos de consulta |
+| Sondeo de confirmación post-POST | 12 | 1 consulta `created` × 2 páginas × 3 intentos HTTP × 2 intentos de consulta |
+| Despacho inicial (incluye confirmación) | 219 | resolver 3 + existente 72 + snapshot 72 + POST 3 + 5×12 (lookup con reintentos: 219) |
+| Chain despacho | 222 | resolver 3 + tramo actual 3 + búsqueda/snapshot 144 + POST 3 + 5×12 (reintento de búsqueda: 222) |
+| Tramo de vigilancia (dos evaluaciones con reintentos) | 519 | duplicado 75 + 2×(PR+archivo 18 + evaluación 204) |
+| Revalidación final de tramo | 222 | PR+archivo 18 + evaluación 204 |
+| Inicio de tramo siguiente | 297 | dedupe 75 + PR+archivo 18 + evaluación 204 |
+| Pico ventana móvil 60 min: revalidación final + chain + inicio siguiente | **741** | 222 + 222 + 297 |
+| Pico ventana móvil 60 min: plan + despacho inicial + publicación + inicio primer tramo | **791** | 134 + 219 + 75 + 66 + 297 |
+| Cadena completa (5 chunks, 4 chains, publicación/finalize, 27.5 h) | 4.278 | ~156 HTTP/hora promedio; límite 1.000/hora |
 
-Margen de la operación individual máxima: **278 llamadas** (722 de 1.000), con **200 reservadas**
-para los demás workflows del repositorio (`api_reserve_requests`) y 78 de colchón adicional. La
-prueba `WatchdogApiBudgetTests` usa la configuración real y falla si algún máximo supera
-`api_hourly_limit - api_reserve_requests` o si la cadena excede el presupuesto por hora disponible.
+Margen: `max_single = 519` deja **481** solicitudes frente a 1.000; picos 741 y 791 quedan por
+debajo de **800** (`1.000 - 200` reservadas para los demás workflows). La prueba
+`WatchdogApiBudgetTests` deriva todos los valores de la configuración real y de las constantes de
+`common.py` (`DEFAULT_REQUEST_RETRIES`, `ARTIFACT_DOWNLOAD_HTTP_REQUESTS`), simula ventanas móviles
+de 60 minutos (revalidación final + chain, despacho inicial) y falla si `max_single` o cualquier pico
+supera `api_hourly_limit - api_reserve_requests`; también incluye un detector negativo que falla si
+se suben topes/reintentos.
 
 Ante **403/429 por límite de API**, `common.GitHubClient` no reintenta de forma agresiva: hace como
 máximo **un** reintento y solo si `Retry-After` (segundos o fecha HTTP) o `X-RateLimit-Reset` indica
@@ -187,9 +211,16 @@ persiste tras el reintento, lanza `PipelineError` y el flujo falla cerrado sin a
 confirmación positiva ni publicar éxito. El margen de verificación de vencimiento (30 s) cabe
 holgadamente en el timeout de 355 min del job `watch`.
 
-**Riesgo residual de plataforma:** la latencia de la cola de GitHub entre tramos encadenados puede
-demorar el arranque del tramo siguiente; el tramo que cubre el vencimiento no depende de encadenar
-porque verifica vencido y publica `failure` en la misma corrida.
+**Riesgos residuales de plataforma:** (1) la latencia de la cola de GitHub entre tramos encadenados
+puede demorar el arranque del tramo siguiente; el tramo que cubre el vencimiento no depende de
+encadenar porque verifica vencido y publica `failure` en la misma corrida. (2) Una corrida activa más
+antigua que la ventana puede cambiar de estado entre las consultas filtradas por status y quedar
+omitida. Sin agregar mecanismos nuevos, cada consumidor queda acotado y probado con esa omisión: el
+dedupe del despacho/snapshot puede despachar un vigilante duplicado o fallar la confirmación
+(`watchdog_run_not_visible`) publicando `failure` sobre el SHA exacto; el dedupe del watch puede
+duplicar el vigilante o publicar `failure`; el supervisor publica `failure` sobre el SHA exacto o se
+detiene sin escribir. Nunca se da un inventario por completo sin demostrarlo, nunca se publica
+`success` sin vigilante confirmado y nunca se escribe sobre un SHA viejo.
 
 Cuentas: `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona; demuestran
 el mecanismo técnico y no constituyen segregación real de funciones. Un PR de fork nunca usa

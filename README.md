@@ -600,12 +600,16 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   completa ajena (otra rama/workflow/título) se ignora. El inventario usa dos consultas acotadas:
   ventana de 53.5 h (`max_lifetime_hours` 24 h + cadena máxima 27.5 h + `inventory_margin_hours` 2 h)
   filtrada por `created` y una consulta por cada status activo real; pagina contra `total_count` con
-  tope de 1.000 resultados/10 páginas, dedupe por `id`, fallo cerrado explícito (`list_watchdog_runs`
-  siempre lanza error, nunca `[]` silencioso) y conserva corridas activas antiguas. El tramo que cubre
-  el vencimiento espera hasta `expires_at` + 30 s, verifica después del margen y publica `failure` en
-  la misma corrida sin encadenar. El presupuesto de API por despacho/sondeo/tramo/cadena y el manejo
-  de 403/429 están en `docs/security-pipeline.md`; ante rate limit se hace como máximo un reintento si
-  la espera cabe en 60 s, y si no falla cerrado.
+  tope realista de 200 resultados / 2 páginas y 2 intentos completos por consulta: cada intento exige
+  el mismo `total_count`, IDs únicos iguales al total y cero respuestas parciales; ante
+  inconsistencia descarta lo leído, reinicia desde página 1 sin mezclar intentos y si persiste falla
+  cerrado explícito (`list_watchdog_runs` siempre lanza error, nunca `[]` silencioso). Dedupe por
+  `id`; conserva corridas activas antiguas. El sondeo de confirmación post-POST usa solo la consulta
+  `created` de la ventana. El tramo que cubre el vencimiento espera hasta `expires_at` + 30 s,
+  verifica después del margen y publica `failure` en la misma corrida sin encadenar. El presupuesto
+  HTTP real (sondeo 12, despacho 219, tramo 519, picos 60 min 741/791 contra 800 disponibles; cadena
+  4.278/27.5 h) y el manejo de 403/429 están en `docs/security-pipeline.md`; ante rate limit se hace
+  como máximo un reintento si la espera cabe en 60 s, y si no falla cerrado.
 - `break-glass-watchdog.yml`: `workflow_dispatch` disparado por el publicador `security-policy` y
   encadenado por el propio watchdog; espera el vencimiento en chunks de hasta 330 min (máximo 5),
   revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk con reintentos acotados,
@@ -690,8 +694,10 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   ejecute el supervisor o rechace la escritura del estado; la prueba real del supervisor con
   `workflow_run` queda pendiente post-merge, junto con verificar en real la exclusión del grupo de
   concurrencia por clave+tramo entre dos corridas iguales (la segunda detecta a la primera, no
-  encadena ni publica éxito; sin bloqueo propio). Riesgo residual de plataforma: latencia de la cola
-  entre tramos encadenados.
+  encadena ni publica éxito; sin bloqueo propio). Riesgos residuales de plataforma: latencia de la
+  cola entre tramos encadenados y transición de estado de una corrida activa antigua entre consultas
+  por status (puede omitirse; solo deriva en vigilante duplicado, verificación fallida o `failure`,
+  nunca `success` sin vigilante confirmado ni escritura sobre SHA viejo).
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
   demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
   Kevin con esas cuentas; no se usan sus credenciales.

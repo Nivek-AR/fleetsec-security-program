@@ -111,21 +111,39 @@ permisos de escritura.
      (`max_lifetime_hours` 24 + `max_chunks`×`max_chunk_minutes`/60 27.5 + `inventory_margin_hours` 2)
      filtrada por `created`, y (b) una consulta por cada status activo real
      (`queued`, `in_progress`, `waiting`, `pending`, `requested`) para encontrar corridas activas más
-     antiguas que la ventana. Cada consulta pagina `per_page=100` hasta `total_count`, con tope
-     `inventory_max_results=1000` / `inventory_max_pages=10`, dedupe global por `id` y fallo cerrado
-     explícito por error de página, `total_count` mayor a 1.000, conteo inconsistente, respuesta
-     malformada o tope alcanzado; una lectura parcial nunca se trata como inventario completo ni
-     como ausencia de vigilante (contrato de `list_watchdog_runs`: siempre error explícito, nunca
-     `[]` silencioso). Las completadas fuera de ventana se ignoran y las activas se conservan. El
+     antiguas que la ventana. Cada consulta pagina `per_page=100` con tope realista
+     `inventory_max_results=200` / `inventory_max_pages=2` y hasta `inventory_query_attempts=2`
+     intentos completos: cada intento exige el mismo `total_count` en todas sus páginas, IDs únicos
+     iguales a ese total, sin respuestas parciales o malformadas y dentro del tope; si el conjunto
+     cambia durante la paginación (total distinto, ID duplicado, corrida omitida) se descarta todo lo
+     leído y se reinicia la consulta desde la página 1, nunca mezclando intentos; si persiste falla
+     cerrado con error explícito. Dedupe global por `id` entre consultas; una lectura parcial nunca
+     se trata como inventario completo ni como ausencia de vigilante (contrato de
+     `list_watchdog_runs`: siempre error explícito, nunca `[]` silencioso). Las completadas fuera de
+     ventana se ignoran y las activas se conservan. El
      tramo que cubre el vencimiento espera en bucle hasta `expires_at` + `expiry_verify_margin_seconds`
      (30 s, dentro del timeout de 355 min del job), hace la verificación final después del margen y
      publica `failure` en esa misma corrida sin encadenar; ningún tramo publica éxito terminal con el
      vencimiento sin verificar. Ante 403/429 por rate limit se hace como máximo un reintento
      respetando `Retry-After` o `X-RateLimit-Reset` solo si cabe en el presupuesto de espera
      (`GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS`, 60 s por defecto, menor que el job mínimo de 4 min); si
-     no cabe o el límite persiste, falla cerrado sin confirmación positiva. El presupuesto máximo de
-     llamadas por despacho (722), sondeo (60), tramo (559) y cadena completa (6951 sobre 27.5 h) se
-     detalla en `docs/security-pipeline.md` con test sobre la configuración real. Identidad y estado
+     no cabe o el límite persiste, falla cerrado sin confirmación positiva. El presupuesto se modela
+     en solicitudes HTTP efectivas (no llamadas lógicas): `_request_raw` usa `retries=3` como
+     intentos totales (inicial + 2 reintentos; el reintento de rate limit consume uno), las descargas
+     de artefacto suman 2 solicitudes HTTP (API + redirección) y cada reintento de capa superior se
+     suma sin doble conteo. El sondeo de confirmación post-POST usa solo la consulta `created` de la
+     ventana (una corrida nueva siempre está allí); el snapshot previo y el dedupe usan también las
+     consultas por status. Topes de evaluación: jobs y artefactos del scan 1 página, validación
+     (archivos/reviews del PR) 2 páginas, `confirm_attempts=5`; si se superan falla cerrado. Con la
+     configuración real: sondeo 12, despacho 219, chain 222, tramo 519, máximo individual 519, picos
+     en ventana móvil de 60 min `peak_chain_tail=741` (revalidación final + chain + inicio del tramo
+     siguiente) y `peak_initial=791` (plan + despacho inicial + publicación + inicio del primer
+     tramo), ambos <= 800 (`1000 - 200` reservados); cadena completa 4.278 sobre 27.5 h. Fórmulas y
+     supuestos en `docs/security-pipeline.md` con test derivado de la configuración real. Riesgo
+     residual de plataforma: latencia de la cola entre tramos y transición de estado de una corrida
+     activa más antigua que la ventana entre consultas por status (puede quedar omitida; los
+     consumidores solo derivan en vigilante duplicado, verificación fallida o `failure`, nunca en
+     `success` sin vigilante confirmado ni escritura sobre SHA viejo). Identidad y estado
      se evalúan por separado: la confirmación exige identidad + corrida visible; el sondeo posterior al
      POST captura los IDs existentes para la correlación antes de despachar y confirma solo una
      corrida nueva, con identidad exacta y estado activo o `completed`/`success`; si no aparece
