@@ -596,14 +596,86 @@ def publish_status(
     return "published"
 
 
+def exception_fingerprint(exception: object) -> str:
+    canonical = json.dumps(exception, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def break_glass_watchdog_key(pr_number: int, head_sha: str, expires_at: str, exception: object) -> str:
+    payload = f"{pr_number}\n{head_sha}\n{expires_at}\n{exception_fingerprint(exception)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def watchdog_run_title(key: str, chunk: int) -> str:
+    return f"Break-glass watchdog {key} chunk {chunk}"
+
+
+def list_watchdog_runs(client: GitHubClient, policy: dict) -> list[dict]:
+    workflow_file = str(policy["break_glass"]["watchdog"]["workflow_file"])
+    try:
+        data = client.request(
+            "GET",
+            f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?event=workflow_dispatch&per_page=100",
+        )
+    except Exception:  # noqa: BLE001
+        return []
+    if not isinstance(data, dict):
+        return []
+    runs = data.get("workflow_runs")
+    if not isinstance(runs, list):
+        return []
+    return runs
+
+
+def watchdog_active(client: GitHubClient, policy: dict, key: str) -> bool:
+    active_states = {"queued", "in_progress", "waiting", "pending", "requested", "action_required"}
+    prefix = f"Break-glass watchdog {key} "
+    for run in list_watchdog_runs(client, policy):
+        if not isinstance(run, dict):
+            continue
+        if str(run.get("status") or "") not in active_states:
+            continue
+        if str(run.get("display_title") or "").startswith(prefix):
+            return True
+    return False
+
+
+def record_watchdog_dispatch(
+    client: GitHubClient,
+    policy: dict,
+    meta: dict | None,
+    outcome: str,
+    result: dict,
+    watchdog_dispatches: list[dict],
+) -> None:
+    if not isinstance(meta, dict) or outcome not in ("published", "unchanged_skipped"):
+        return
+    key = str(meta["watchdog_key"])
+    if watchdog_active(client, policy, key):
+        result["watchdog"] = "already_active"
+        return
+    watchdog_dispatches.append(
+        {
+            "pr_number": int(meta["pr_number"]),
+            "head_sha": str(meta["head_sha"]),
+            "expires_at": str(meta["expires_at"]),
+            "watchdog_key": key,
+            "chunk": 1,
+        }
+    )
+    result["watchdog"] = "dispatch_required"
+
+
 def evaluate_pr_decision(
     client: GitHubClient,
     policy: dict,
     pr: dict,
     run_id: int,
     evaluation_started_at: str,
-) -> tuple[str, str, str]:
-    """Return (state, description, target_url)."""
+    now=None,
+) -> tuple[str, str, str, dict | None]:
+    """Return (state, description, target_url, meta)."""
+    now = now or utcnow()
     try:
         run = verify_run(client, policy, run_id)
         run_head = str(run.get("head_sha") or "")
@@ -617,34 +689,49 @@ def evaluate_pr_decision(
         is_fork = pr["head"]["repo"]["full_name"] != client.repo
         has_exception, exception, exception_errors = fetch_exception(client, policy, pr)
         if hard_failures:
-            return "failure", f"blocked: {hard_failures[0]}", source_url
+            return "failure", f"blocked: {hard_failures[0]}", source_url, None
         if is_fork:
             if has_exception:
-                return "failure", "blocked: fork cannot use break-glass", source_url
+                return "failure", "blocked: fork cannot use break-glass", source_url, None
             if blockers or gate_failures:
-                return "failure", "blocked: fork pull request failed a scanner", source_url
-            return "success", "security gate passed", source_url
+                return "failure", "blocked: fork pull request failed a scanner", source_url, None
+            return "success", "security gate passed", source_url, None
         if has_exception:
             if exception_errors:
-                return "failure", "blocked: invalid break-glass file", source_url
+                return "failure", "blocked: invalid break-glass file", source_url, None
             # CODEOWNERS is read from the checked-out base branch (main), never from the PR.
             repo_root = Path(__file__).resolve().parents[2]
             codeowners_path = repo_root / policy["break_glass"]["codeowners_file"]
             if not codeowners_path.is_file():
-                return "failure", "blocked: CODEOWNERS unreadable", source_url
+                return "failure", "blocked: CODEOWNERS unreadable", source_url, None
             rules = parse_codeowners(codeowners_path.read_text(encoding="utf-8"))
-            validation_errors = validate_exception(client, policy, pr, blockers, exception, rules, utcnow())
+            validation_errors = validate_exception(client, policy, pr, blockers, exception, rules, now)
             if validation_errors:
-                return "failure", f"blocked: break-glass invalid ({validation_errors[0]})", source_url
+                return "failure", f"blocked: break-glass invalid ({validation_errors[0]})", source_url, None
             expires = str(exception.get("expires_at") or "")
-            return "success", f"security gate passed via break-glass until {expires}", source_url
+            meta = {
+                "break_glass_valid": True,
+                "pr_number": int(pr["number"]),
+                "head_sha": str(pr["head"]["sha"]),
+                "expires_at": expires,
+                "exception": exception,
+                "watchdog_key": break_glass_watchdog_key(
+                    int(pr["number"]), str(pr["head"]["sha"]), expires, exception
+                ),
+            }
+            return "success", f"security gate passed via break-glass until {expires}", source_url, meta
         if blockers or gate_failures:
-            return "failure", f"blocked: {len(blockers)} security finding(s) require break-glass", source_url
-        return "success", "security gate passed", source_url
+            return "failure", f"blocked: {len(blockers)} security finding(s) require break-glass", source_url, None
+        return "success", "security gate passed", source_url, None
     except StaleRunError:
         raise
     except Exception as exc:  # noqa: BLE001
-        return "failure", f"blocked: policy evaluation failed ({type(exc).__name__})", f"https://github.com/{client.repo}/actions/runs/{run_id}"
+        return (
+            "failure",
+            f"blocked: policy evaluation failed ({type(exc).__name__})",
+            f"https://github.com/{client.repo}/actions/runs/{run_id}",
+            None,
+        )
 
 
 def evaluate_commit_decision(
@@ -670,6 +757,7 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--security-dir", default=".github/security")
     parser.add_argument("--output-path", default=None)
+    parser.add_argument("--github-output", default=None)
     args = parser.parse_args(argv)
     repo_root = Path(__file__).resolve().parents[2]
     security_dir = Path(args.security_dir)
@@ -681,6 +769,7 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
     evaluation_started_at = iso_now()
     errors: list[str] = []
     results: list[dict] = []
+    watchdog_dispatches: list[dict] = []
 
     if event_name == "workflow_run":
         try:
@@ -696,7 +785,9 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                     pr = None
                 if pr is not None:
                     pr_number = int(pr["number"])
-                    state, description, target_url = evaluate_pr_decision(client, policy, pr, run_id, evaluation_started_at)
+                    state, description, target_url, meta = evaluate_pr_decision(
+                        client, policy, pr, run_id, evaluation_started_at
+                    )
                     outcome = publish_status(
                         client,
                         policy,
@@ -707,7 +798,15 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                         pr_number=pr_number,
                         evaluation_started_at=evaluation_started_at,
                     )
-                    results.append({"event": event_name, "pr": pr_number, "sha": pr["head"]["sha"], "state": state, "publish": outcome})
+                    result_entry = {
+                        "event": event_name,
+                        "pr": pr_number,
+                        "sha": pr["head"]["sha"],
+                        "state": state,
+                        "publish": outcome,
+                    }
+                    record_watchdog_dispatch(client, policy, meta, outcome, result_entry, watchdog_dispatches)
+                    results.append(result_entry)
             elif run_event in ("push", "schedule"):
                 sha = str(run["head_sha"])
                 state, description, target_url = evaluate_commit_decision(client, policy, run_id, sha)
@@ -736,6 +835,7 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                 results.append({"event": event_name, "pr": pr["number"], "publish": "closed_pr_skipped"})
             else:
                 run = find_latest_scan_run(client, policy, pr)
+                meta = None
                 if run is None:
                     state, description, target_url = (
                         "failure",
@@ -743,7 +843,9 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                         f"https://github.com/{client.repo}/pull/{pr['number']}",
                     )
                 else:
-                    state, description, target_url = evaluate_pr_decision(client, policy, pr, int(run["id"]), evaluation_started_at)
+                    state, description, target_url, meta = evaluate_pr_decision(
+                        client, policy, pr, int(run["id"]), evaluation_started_at
+                    )
                 outcome = publish_status(
                     client,
                     policy,
@@ -754,7 +856,15 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                     pr_number=pr["number"],
                     evaluation_started_at=evaluation_started_at,
                 )
-                results.append({"event": event_name, "pr": pr["number"], "sha": pr["head"]["sha"], "state": state, "publish": outcome})
+                result_entry = {
+                    "event": event_name,
+                    "pr": pr["number"],
+                    "sha": pr["head"]["sha"],
+                    "state": state,
+                    "publish": outcome,
+                }
+                record_watchdog_dispatch(client, policy, meta, outcome, result_entry, watchdog_dispatches)
+                results.append(result_entry)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"pull_request_review handler failed: {type(exc).__name__}: {str(exc)[:160]}")
     elif event_name == "schedule":
@@ -767,6 +877,7 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                 if pr.get("state") != "open":
                     continue
                 run = find_latest_scan_run(client, policy, pr)
+                meta = None
                 if run is None:
                     state, description, target_url = (
                         "failure",
@@ -774,7 +885,9 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                         f"https://github.com/{client.repo}/pull/{pr['number']}",
                     )
                 else:
-                    state, description, target_url = evaluate_pr_decision(client, policy, pr, int(run["id"]), evaluation_started_at)
+                    state, description, target_url, meta = evaluate_pr_decision(
+                        client, policy, pr, int(run["id"]), evaluation_started_at
+                    )
                 outcome = publish_status(
                     client,
                     policy,
@@ -786,7 +899,15 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                     evaluation_started_at=evaluation_started_at,
                     only_if_changed=True,
                 )
-                results.append({"event": event_name, "pr": pr["number"], "sha": pr["head"]["sha"], "state": state, "publish": outcome})
+                result_entry = {
+                    "event": event_name,
+                    "pr": pr["number"],
+                    "sha": pr["head"]["sha"],
+                    "state": state,
+                    "publish": outcome,
+                }
+                record_watchdog_dispatch(client, policy, meta, outcome, result_entry, watchdog_dispatches)
+                results.append(result_entry)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"schedule handler failed: {type(exc).__name__}: {str(exc)[:160]}")
     elif event_name == "workflow_dispatch":
@@ -796,10 +917,13 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
             if pr_number:
                 pr = get_pr(client, int(pr_number))
                 run = find_latest_scan_run(client, policy, pr)
+                meta = None
                 if run is None:
                     state, description, target_url = "failure", "blocked: missing Security Scan run for head", f"https://github.com/{client.repo}/pull/{pr['number']}"
                 else:
-                    state, description, target_url = evaluate_pr_decision(client, policy, pr, int(run["id"]), evaluation_started_at)
+                    state, description, target_url, meta = evaluate_pr_decision(
+                        client, policy, pr, int(run["id"]), evaluation_started_at
+                    )
                 outcome = publish_status(
                     client,
                     policy,
@@ -811,7 +935,15 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
                     evaluation_started_at=evaluation_started_at,
                     only_if_changed=True,
                 )
-                results.append({"event": event_name, "pr": pr["number"], "sha": pr["head"]["sha"], "state": state, "publish": outcome})
+                result_entry = {
+                    "event": event_name,
+                    "pr": pr["number"],
+                    "sha": pr["head"]["sha"],
+                    "state": state,
+                    "publish": outcome,
+                }
+                record_watchdog_dispatch(client, policy, meta, outcome, result_entry, watchdog_dispatches)
+                results.append(result_entry)
             else:
                 results.append({"event": event_name, "publish": "no_pr_number_provided"})
         except Exception as exc:  # noqa: BLE001
@@ -819,10 +951,30 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
     else:
         errors.append(f"unsupported event: {event_name}")
 
-    output = {"schema": "fleetsec.policy-publish.v1", "event": event_name, "results": results, "errors": errors, "finished_at": iso_now()}
+    output = {
+        "schema": "fleetsec.policy-publish.v1",
+        "event": event_name,
+        "results": results,
+        "errors": errors,
+        "watchdog_dispatches": watchdog_dispatches,
+        "finished_at": iso_now(),
+    }
     output_path = Path(args.output_path) if args.output_path else repo_root / "policy-publish-result.json"
     atomic_write_json(output_path, output)
-    print(json.dumps({"event": event_name, "results": results, "errors": errors}, ensure_ascii=False))
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as handle:
+            handle.write(f"watchdog_dispatches={json.dumps(watchdog_dispatches, separators=(',', ':'))}\n")
+    print(
+        json.dumps(
+            {
+                "event": event_name,
+                "results": results,
+                "errors": errors,
+                "watchdog_dispatches": watchdog_dispatches,
+            },
+            ensure_ascii=False,
+        )
+    )
     return 1 if errors else 0
 
 

@@ -232,6 +232,12 @@
     "max_lifetime_hours": 24,
     "recheck_cron": "*/15 * * * *",
     "detection_window_minutes": 15,
+    "watchdog": {
+      "workflow_file": "break-glass-watchdog.yml",
+      "workflow_name": "Break-glass Watchdog",
+      "max_chunk_minutes": 330,
+      "max_chunks": 5
+    },
     "max_json_bytes": 65536,
     "codeowners_file": ".github/CODEOWNERS",
     "approvers": [

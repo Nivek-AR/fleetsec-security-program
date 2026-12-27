@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import zipfile
+from datetime import timedelta
 from urllib.parse import parse_qs, unquote, urlparse
 
 import common
@@ -47,6 +48,9 @@ class FakeGitHubAPI:
         self.next_job_id = 500
         self.calls: list[tuple[str, str]] = []
         self.api_errors: list[str] = []
+        self.watchdog_runs: list[dict] = []
+        self.workflow_dispatches: list[dict] = []
+        self.next_run_id = 9000
 
     def add_label(self, name: str) -> None:
         self.labels.add(name)
@@ -293,6 +297,14 @@ class FakeGitHubAPI:
                         continue
                     runs.append(copy.deepcopy(run))
                 return {"workflow_runs": runs}
+            if p.startswith(f"/repos/{self.repo}/actions/workflows/") and p.endswith("/runs"):
+                event = (q.get("event") or [None])[0]
+                runs = []
+                for run in self.watchdog_runs:
+                    if event and run.get("event") != event:
+                        continue
+                    runs.append(copy.deepcopy(run))
+                return {"workflow_runs": runs}
             if p.startswith(f"/repos/{self.repo}/branches/"):
                 branch = unquote(p.rsplit("/", 1)[-1])
                 if branch not in self.branch_heads:
@@ -336,6 +348,24 @@ class FakeGitHubAPI:
             if "/collaborators/" in p and p.endswith("/permission"):
                 return {"permission": "write", "role_name": "write"}
         if method == "POST":
+            if p.startswith(f"/repos/{self.repo}/actions/workflows/") and p.endswith("/dispatches"):
+                self.workflow_dispatches.append(copy.deepcopy(payload))
+                inputs = (payload or {}).get("inputs") or {}
+                key = str(inputs.get("watchdog_key") or "")
+                chunk = str(inputs.get("chunk") or "")
+                run = {
+                    "id": self.next_run_id,
+                    "name": "Break-glass Watchdog",
+                    "path": ".github/workflows/break-glass-watchdog.yml",
+                    "event": "workflow_dispatch",
+                    "status": "queued",
+                    "display_title": f"Break-glass watchdog {key} chunk {chunk}",
+                    "head_branch": "main",
+                    "created_at": common.iso_now(),
+                }
+                self.next_run_id += 1
+                self.watchdog_runs.append(run)
+                return None
             if p.startswith(f"/repos/{self.repo}/statuses/"):
                 sha = p.rsplit("/", 1)[-1]
                 status = {
@@ -411,3 +441,16 @@ class FakeGitHubAPI:
 
     def get_file_bytes(self, path: str, ref: str, max_bytes: int = 1024 * 1024) -> bytes | None:
         return self.files.get((path, ref))
+
+
+class FakeClock:
+    def __init__(self, start=None):
+        self.now = start or common.utcnow()
+        self.sleeps: list[float] = []
+
+    def now_fn(self):
+        return self.now
+
+    def sleep_fn(self, seconds):
+        self.sleeps.append(seconds)
+        self.now = self.now + timedelta(seconds=float(seconds))

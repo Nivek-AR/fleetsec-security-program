@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -54,6 +55,46 @@ class PublisherMainCase(unittest.TestCase):
     def add_pr_and_run(self, run_id=1000, sha=HEAD, **run_kwargs):
         self.api.add_pr(17, sha, head_branch=run_kwargs.get("head_branch", "feature/publisher-tests"))
         return self.api.register_scan_run(run_id, sha, **run_kwargs)
+
+    def add_valid_break_glass(self, pr_number=17, sha=HEAD, run_id=1000, issue_number=500):
+        self.api.add_pr(pr_number, sha)
+        self.api.register_scan_run(run_id, sha, event="pull_request", high_findings=[HIGH_FINDING])
+        now = common.utcnow().replace(microsecond=0)
+
+        def iso(value):
+            return value.isoformat().replace("+00:00", "Z")
+
+        created_at = iso(now - timedelta(minutes=5))
+        expires_at = iso(now + timedelta(hours=4))
+        exception = {
+            "schema": "fleetsec.break-glass.v1",
+            "pull_request": pr_number,
+            "created_at": created_at,
+            "expires_at": expires_at,
+            "critical_issue": issue_number,
+            "authorized_findings": [HIGH_FINDING["id"]],
+            "reason": "Emergency hotfix window",
+            "risk_acceptance": "Compensating control approved",
+        }
+        self.api.files[(".security/break-glass.json", sha)] = json.dumps(exception, sort_keys=True).encode("utf-8")
+        body = (
+            f"<!-- fleetsec-security:critical:pr-{pr_number} -->\n"
+            f"<!-- fleetsec-security:findings:{json.dumps([HIGH_FINDING['id']])} -->\n"
+            "Critical issue linked to break-glass\n"
+        )
+        self.api.add_issue(issue_number, "Critical break-glass finding", body, ["security/critical"])
+        submitted_at = iso(now - timedelta(minutes=1))
+        for index, approver in enumerate(self.policy["break_glass"]["approvers"]):
+            self.api.pr_reviews[pr_number].append(
+                {
+                    "id": 9000 + index,
+                    "state": "APPROVED",
+                    "commit_id": sha,
+                    "submitted_at": submitted_at,
+                    "user": {"login": approver["login"], "id": approver["id"]},
+                }
+            )
+        return exception
 
     def call_main(self, module, event_name: str, event: dict, extra_args: list[str] | None = None):
         self.event_path.write_text(json.dumps(event), encoding="utf-8")
@@ -195,9 +236,80 @@ class PublishPolicyMainTests(PublisherMainCase):
         )
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(result["results"][0]["publish"], "published")
+        self.assertEqual(result["watchdog_dispatches"], [])
         rc, out, err, result = self.call_main(publish_policy, "workflow_dispatch", {"inputs": {}})
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(result["results"][0]["publish"], "no_pr_number_provided")
+        self.assertEqual(result["watchdog_dispatches"], [])
+
+    def test_pull_request_review_valid_break_glass_dispatches_watchdog_idempotently(self):
+        exception = self.add_valid_break_glass()
+        github_output = Path(self.tmp.name) / "github-output.txt"
+        rc, out, err, result = self.call_main(
+            publish_policy,
+            "pull_request_review",
+            {"pull_request": {"number": 17}},
+            extra_args=["--github-output", str(github_output)],
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["results"][0]["publish"], "published")
+        self.assertEqual(result["results"][0]["state"], "success")
+        self.assertIn("break-glass until", self.api.statuses[-1]["description"])
+        self.assertEqual(result["results"][0]["watchdog"], "dispatch_required")
+        dispatches = result["watchdog_dispatches"]
+        self.assertEqual(len(dispatches), 1)
+        descriptor = dispatches[0]
+        expected_key = publish_policy.break_glass_watchdog_key(17, HEAD, exception["expires_at"], exception)
+        self.assertEqual(descriptor["pr_number"], 17)
+        self.assertEqual(descriptor["head_sha"], HEAD)
+        self.assertEqual(descriptor["expires_at"], exception["expires_at"])
+        self.assertEqual(descriptor["watchdog_key"], expected_key)
+        self.assertEqual(descriptor["chunk"], 1)
+        output_text = github_output.read_text(encoding="utf-8")
+        self.assertIn("watchdog_dispatches=", output_text)
+        line = [item for item in output_text.splitlines() if item.startswith("watchdog_dispatches=")][0]
+        self.assertEqual(json.loads(line.split("=", 1)[1]), dispatches)
+
+        self.api.request(
+            "POST",
+            f"/repos/{REPO}/actions/workflows/break-glass-watchdog.yml/dispatches",
+            {
+                "ref": "main",
+                "inputs": {
+                    "pr_number": str(descriptor["pr_number"]),
+                    "head_sha": descriptor["head_sha"],
+                    "expires_at": descriptor["expires_at"],
+                    "watchdog_key": descriptor["watchdog_key"],
+                    "chunk": str(descriptor["chunk"]),
+                },
+            },
+            expected=(204,),
+        )
+        self.assertEqual(len(self.api.workflow_dispatches), 1)
+        self.assertEqual(len(self.api.watchdog_runs), 1)
+        self.assertEqual(self.api.watchdog_runs[0]["status"], "queued")
+
+        rc, out, err, result = self.call_main(
+            publish_policy,
+            "pull_request_review",
+            {"pull_request": {"number": 17}},
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["watchdog_dispatches"], [])
+        self.assertEqual(result["results"][0]["watchdog"], "already_active")
+        self.assertEqual(len(self.api.workflow_dispatches), 1)
+
+    def test_closed_pr_and_stale_pr_do_not_dispatch_watchdog(self):
+        self.add_valid_break_glass()
+        self.api.pulls[17]["state"] = "closed"
+        rc, out, err, result = self.call_main(
+            publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "closed_pr_skipped")
+        self.assertEqual(result["watchdog_dispatches"], [])
+        self.assertEqual(self.api.workflow_dispatches, [])
 
 
 class PublishMediumMainTests(PublisherMainCase):
