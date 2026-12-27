@@ -13,12 +13,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import GitHubClient, PipelineError, load_policy, sanitize_markdown, sanitize_text  # noqa: E402
 from evaluate_core import json_compact  # noqa: E402
 from publish_medium_issues import _fresh_guard, ensure_label, list_labeled_issues, publisher_lock  # noqa: E402
-from publish_policy import StaleRunError, load_event, resolve_pull_request_for_run, verify_run  # noqa: E402
+from publish_policy import (  # noqa: E402
+    StaleRunError,
+    load_event,
+    reconcile_candidate_scan_runs,
+    resolve_pull_request_for_run,
+    verify_run,
+)
 
 
 def collect_blockers(client: GitHubClient, policy: dict, run_id: int, target_sha: str) -> list[dict]:
     from evaluate_core import validate_trusted_report
-    from publish_policy import extract_file_from_artifact_zip_bytes, extract_report_from_artifact_zip_bytes, list_run_artifacts
+    from publish_policy import extract_report_from_artifact_zip_bytes, list_run_artifacts
 
     artifacts = list_run_artifacts(client, run_id)
     by_name: dict[str, list[dict]] = {}
@@ -103,6 +109,8 @@ def publish_critical_issue(
             issue = matching[0]
             issue_number = int(issue["number"])
             was_closed = str(issue.get("state") or "").lower() == "closed"
+            if not was_closed and issue.get("title") == title and issue.get("body") == body:
+                return {"action": "unchanged", "number": issue_number, "findings": len(finding_ids)}
             _fresh_guard(client, pr_number, target_sha)
             payload = {"title": title, "body": body}
             if was_closed:
@@ -143,51 +151,77 @@ def publish_critical_issue(
         return {"action": "created", "number": int(created["number"]), "findings": len(finding_ids)}
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--security-dir", default=".github/security")
-    args = parser.parse_args()
-    repo_root = Path(__file__).resolve().parents[2]
-    security_dir = Path(args.security_dir)
-    if not security_dir.is_absolute():
-        security_dir = repo_root / security_dir
-    policy = load_policy(security_dir)
-    client = GitHubClient()
-    event_name, event = load_event()
-    if event_name != "workflow_run":
-        print("critical publisher only runs on workflow_run")
-        return 0
-    wf = event.get("workflow_run") or {}
-    run_id = int(wf.get("id") or 0)
+def process_critical_run(client: GitHubClient, policy: dict, run_id: int) -> dict:
     run = verify_run(client, policy, run_id)
     if run.get("event") not in ("pull_request", "push"):
-        print("critical publisher: unsupported source event, skipping")
-        return 0
-
+        return {"run": run_id, "publish": "unsupported_source_event_skipped"}
     target_sha = str(run.get("head_sha") or "")
     pr_number: int | None = None
     if run.get("event") == "pull_request":
         try:
             pr = resolve_pull_request_for_run(client, policy, run)
         except StaleRunError:
-            print("critical publisher: stale run skipped without publishing")
-            return 0
+            return {"run": run_id, "publish": "stale_run_skipped"}
         pr_number = pr["number"]
         target_sha = pr["head"]["sha"]
-
     blockers = collect_blockers(client, policy, run_id, target_sha)
     if not blockers:
-        print("critical publisher: no blocking findings")
+        return {"run": run_id, "publish": "no_blocking_findings"}
+    try:
+        result = publish_critical_issue(client, policy, run_id, target_sha, pr_number, blockers)
+    except StaleRunError:
+        return {"run": run_id, "publish": "stale_run_skipped"}
+    return {"run": run_id, "result": result}
+
+
+def reconcile_critical_runs(client: GitHubClient, policy: dict) -> tuple[list[dict], list[str]]:
+    results: list[dict] = []
+    errors: list[str] = []
+    for run in reconcile_candidate_scan_runs(client, policy):
+        run_id = int(run.get("id") or 0)
+        try:
+            results.append(process_critical_run(client, policy, run_id))
+        except StaleRunError:
+            results.append({"run": run_id, "publish": "stale_run_skipped"})
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"critical reconciliation failed for run {run_id}: {type(exc).__name__}: {sanitize_text(str(exc), 160)}")
+    return results, errors
+
+
+def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--security-dir", default=".github/security")
+    args = parser.parse_args(argv)
+    repo_root = Path(__file__).resolve().parents[2]
+    security_dir = Path(args.security_dir)
+    if not security_dir.is_absolute():
+        security_dir = repo_root / security_dir
+    policy = load_policy(security_dir)
+    client = client or GitHubClient()
+    event_name, event = load_event()
+    if event_name not in ("workflow_run", "schedule"):
+        print("critical publisher only runs on workflow_run or schedule")
         return 0
     try:
-        publish_critical_issue(client, policy, run_id, target_sha, pr_number, blockers)
+        if event_name == "schedule":
+            results, errors = reconcile_critical_runs(client, policy)
+            print(json.dumps({"event": event_name, "results": results, "errors": errors}, ensure_ascii=False))
+            if errors:
+                for error in errors:
+                    print(error, file=sys.stderr)
+                return 1
+            return 0
+        wf = event.get("workflow_run") or {}
+        run_id = int(wf.get("id") or 0)
+        result = process_critical_run(client, policy, run_id)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
     except StaleRunError:
         print("critical publisher: stale run skipped before publishing")
         return 0
-    except PipelineError as exc:
-        print(f"critical publisher failed: {exc}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001
+        print(f"critical publisher failed: {type(exc).__name__}: {sanitize_text(str(exc), 200)}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

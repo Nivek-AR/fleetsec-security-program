@@ -27,9 +27,8 @@ from evaluate_core import (  # noqa: E402
     extract_body_marker,
     extract_file_from_artifact_zip_bytes,
     extract_report_from_artifact_zip_bytes,
-    json_compact,
     parse_codeowners,
-    sanitize_description as _sanitize,
+    sanitize_description,
     validate_trusted_report,
 )
 
@@ -305,6 +304,74 @@ def find_latest_scan_run(client: GitHubClient, policy: dict, pr: dict) -> dict |
         return None
     candidates.sort(key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)), reverse=True)
     return candidates[0]
+
+
+def find_latest_push_scan_run(client: GitHubClient, policy: dict, branch: str | None = None) -> dict | None:
+    """Find the latest completed Security Scan pushed to the current default branch HEAD."""
+    target_branch = branch or str(policy.get("default_branch") or "main")
+    quoted_branch = urllib.parse.quote(target_branch, safe="")
+    try:
+        branch_response = client.request(
+            "GET",
+            f"/repos/{client.repo}/branches/{quoted_branch}",
+        )
+    except PipelineError:
+        return None
+    head_sha = str(((branch_response or {}).get("commit") or {}).get("sha") or "")
+    if not head_sha:
+        return None
+    data = client.request(
+        "GET",
+        f"/repos/{client.repo}/actions/runs?event=push&branch={quoted_branch}&per_page=100",
+    )
+    runs = data.get("workflow_runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list):
+        return None
+    candidates: list[dict] = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        if run.get("name") != policy["trusted_workflow"]["name"] or run.get("path") != policy["trusted_workflow"]["path"]:
+            continue
+        if run.get("status") != "completed" or run.get("event") != "push":
+            continue
+        if str(run.get("head_sha") or "") != head_sha:
+            continue
+        if str(run.get("head_branch") or "") != target_branch:
+            continue
+        if str((run.get("repository") or {}).get("full_name") or "") != client.repo:
+            continue
+        if str((run.get("head_repository") or {}).get("full_name") or "") != client.repo:
+            continue
+        candidates.append(run)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)), reverse=True)
+    return candidates[0]
+
+
+def reconcile_candidate_scan_runs(client: GitHubClient, policy: dict) -> list[dict]:
+    """Return current-HEAD completed scan runs for open PRs and the default branch HEAD."""
+    base_branch = str(policy.get("default_branch") or "main")
+    quoted_base = urllib.parse.quote(base_branch, safe="")
+    pulls = client.paginate(f"/repos/{client.repo}/pulls?state=open&base={quoted_base}")
+    runs_by_id: dict[int, dict] = {}
+    for item in pulls:
+        if not isinstance(item, dict) or "number" not in item:
+            continue
+        pr = get_pr(client, int(item["number"]))
+        if pr.get("state") != "open":
+            continue
+        run = find_latest_scan_run(client, policy, pr)
+        if run is not None:
+            runs_by_id[int(run.get("id") or 0)] = run
+    push_run = find_latest_push_scan_run(client, policy, base_branch)
+    if push_run is not None:
+        runs_by_id[int(push_run.get("id") or 0)] = push_run
+    return sorted(
+        runs_by_id.values(),
+        key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)),
+    )
 
 
 def fetch_exception(client: GitHubClient, policy: dict, pr: dict) -> tuple[bool, object, list[str]]:
@@ -599,16 +666,17 @@ def evaluate_commit_decision(
         return "failure", f"blocked: policy evaluation failed ({type(exc).__name__})", f"https://github.com/{client.repo}/actions/runs/{run_id}"
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--security-dir", default=".github/security")
-    args = parser.parse_args()
+    parser.add_argument("--output-path", default=None)
+    args = parser.parse_args(argv)
     repo_root = Path(__file__).resolve().parents[2]
     security_dir = Path(args.security_dir)
     if not security_dir.is_absolute():
         security_dir = repo_root / security_dir
     policy = load_policy(security_dir)
-    client = GitHubClient()
+    client = client or GitHubClient()
     event_name, event = load_event()
     evaluation_started_at = iso_now()
     errors: list[str] = []
@@ -752,7 +820,8 @@ def main() -> int:
         errors.append(f"unsupported event: {event_name}")
 
     output = {"schema": "fleetsec.policy-publish.v1", "event": event_name, "results": results, "errors": errors, "finished_at": iso_now()}
-    atomic_write_json(repo_root / "policy-publish-result.json", output)
+    output_path = Path(args.output_path) if args.output_path else repo_root / "policy-publish-result.json"
+    atomic_write_json(output_path, output)
     print(json.dumps({"event": event_name, "results": results, "errors": errors}, ensure_ascii=False))
     return 1 if errors else 0
 

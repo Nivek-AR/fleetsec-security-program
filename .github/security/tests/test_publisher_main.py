@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Route tests for the real main() entrypoints of the three trusted publishers."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SECURITY_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = SECURITY_DIR.parents[1]
+sys.path.insert(0, str(SECURITY_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import common  # noqa: E402
+import publish_critical_issues  # noqa: E402
+import publish_medium_issues  # noqa: E402
+import publish_policy  # noqa: E402
+from publisher_main_support import REPO, FakeGitHubAPI  # noqa: E402
+
+HEAD = "a" * 40
+OLD_HEAD = "f" * 40
+MEDIUM_FINDING = {
+    "id": "zap:10038:GET:/api/v1/drivers/1",
+    "rule": "10038:Medium finding",
+    "path": "GET /api/v1/drivers/1",
+    "message": "medium finding",
+}
+HIGH_FINDING = {
+    "id": "zap:40018:GET:/api/v1/vehicles",
+    "rule": "40018:High finding",
+    "path": "GET /api/v1/vehicles",
+    "message": "high finding",
+}
+
+
+class PublisherMainCase(unittest.TestCase):
+    def setUp(self):
+        self.policy = common.load_policy(SECURITY_DIR)
+        self.api = FakeGitHubAPI(self.policy)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.event_path = Path(self.tmp.name) / "event.json"
+        self.result_path = Path(self.tmp.name) / "policy-result.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add_pr_and_run(self, run_id=1000, sha=HEAD, **run_kwargs):
+        self.api.add_pr(17, sha, head_branch=run_kwargs.get("head_branch", "feature/publisher-tests"))
+        return self.api.register_scan_run(run_id, sha, **run_kwargs)
+
+    def call_main(self, module, event_name: str, event: dict, extra_args: list[str] | None = None):
+        self.event_path.write_text(json.dumps(event), encoding="utf-8")
+        argv = ["--security-dir", str(SECURITY_DIR)]
+        if module is publish_policy:
+            argv += ["--output-path", str(self.result_path)]
+        if extra_args:
+            argv += extra_args
+        env = {
+            "GITHUB_EVENT_PATH": str(self.event_path),
+            "EVENT_NAME": event_name,
+            "GITHUB_REPOSITORY": REPO,
+            "GITHUB_TOKEN": "dummy-token-not-used",
+        }
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch("urllib.request.urlopen", side_effect=AssertionError("real network call attempted")):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    rc = module.main(argv, client=self.api)
+        result = None
+        if module is publish_policy and self.result_path.is_file():
+            result = json.loads(self.result_path.read_text(encoding="utf-8"))
+        return rc, stdout.getvalue(), stderr.getvalue(), result
+
+
+class PublishPolicyMainTests(PublisherMainCase):
+    def test_workflow_run_pr_publishes_success_status(self):
+        self.add_pr_and_run(1000, HEAD, event="pull_request")
+        rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["results"][0]["publish"], "published")
+        self.assertEqual(result["results"][0]["state"], "success")
+        self.assertEqual(len(self.api.statuses), 1)
+        status = self.api.statuses[0]
+        self.assertEqual(status["context"], "security-policy")
+        self.assertEqual(status["state"], "success")
+        self.assertIn("security gate passed", status["description"])
+
+    def test_workflow_run_push_publishes_status(self):
+        self.api.register_scan_run(1001, HEAD, event="push", head_branch="main")
+        rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1001}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "published")
+        self.assertEqual(self.api.statuses[0]["state"], "success")
+
+    def test_workflow_run_stale_run_skips_without_publishing(self):
+        self.api.add_pr(17, OLD_HEAD, head_branch="feature/publisher-tests")
+        self.api.register_scan_run(1000, HEAD, event="pull_request")
+        rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "stale_run_skipped")
+        self.assertEqual(self.api.statuses, [])
+
+    def test_workflow_run_stale_pr_before_publish_skips(self):
+        self.add_pr_and_run(1000, HEAD, event="pull_request")
+        self.api.pr_get_head_override[17] = [OLD_HEAD]
+        rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "stale_head_skipped")
+        self.assertEqual(self.api.statuses, [])
+
+    def test_workflow_run_api_failure_visible_via_error_handler(self):
+        self.add_pr_and_run(1000, HEAD, event="pull_request")
+        self.api.fail("POST", "/statuses/")
+        rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1000}})
+        self.assertEqual(rc, 1)
+        self.assertTrue(result["errors"])
+        self.assertIn("workflow_run handler failed: PipelineError", result["errors"][0])
+        self.assertEqual(self.api.statuses, [])
+
+    def test_workflow_run_unsupported_source_event_and_event_name(self):
+        self.api.register_scan_run(1008, HEAD, event="workflow_dispatch", head_branch="main")
+        rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1008}})
+        self.assertEqual(rc, 1)
+        self.assertIn("unsupported workflow_run event", result["errors"][0])
+        rc, out, err, result = self.call_main(publish_policy, "push", {})
+        self.assertEqual(rc, 1)
+        self.assertIn("unsupported event: push", result["errors"][0])
+
+    def test_pull_request_review_publishes_and_missing_run_fails(self):
+        self.add_pr_and_run(1000, HEAD, event="pull_request")
+        rc, out, err, result = self.call_main(
+            publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "published")
+        self.assertEqual(self.api.statuses[-1]["state"], "success")
+        api2 = FakeGitHubAPI(self.policy)
+        api2.add_pr(18, HEAD, head_branch="other-branch")
+        self.api = api2
+        rc, out, err, result = self.call_main(
+            publish_policy, "pull_request_review", {"pull_request": {"number": 18}}
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.api.statuses[-1]["state"], "failure")
+        self.assertIn("missing Security Scan run for head", self.api.statuses[-1]["description"])
+
+    def test_pull_request_review_closed_pr_skipped(self):
+        self.api.add_pr(17, HEAD, state="closed")
+        rc, out, err, result = self.call_main(
+            publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "closed_pr_skipped")
+        self.assertEqual(self.api.statuses, [])
+
+    def test_schedule_reevaluates_open_prs_current_head_idempotently(self):
+        self.add_pr_and_run(1000, HEAD, event="pull_request")
+        self.api.register_scan_run(999, OLD_HEAD, event="pull_request")
+        rc, out, err, result = self.call_main(publish_policy, "schedule", {})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "published")
+        self.assertEqual(len(self.api.statuses), 1)
+        rc, out, err, result = self.call_main(publish_policy, "schedule", {})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "unchanged_skipped")
+        self.assertEqual(len(self.api.statuses), 1)
+
+    def test_workflow_dispatch_with_and_without_pr_number(self):
+        self.add_pr_and_run(1000, HEAD, event="pull_request")
+        rc, out, err, result = self.call_main(
+            publish_policy, "workflow_dispatch", {"inputs": {"pr_number": "17"}}
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "published")
+        rc, out, err, result = self.call_main(publish_policy, "workflow_dispatch", {"inputs": {}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["results"][0]["publish"], "no_pr_number_provided")
+
+
+class PublishMediumMainTests(PublisherMainCase):
+    def test_workflow_run_creates_updates_and_reopens_issue(self):
+        self.add_pr_and_run(2000, HEAD, event="pull_request", medium_findings=[MEDIUM_FINDING])
+        rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        issue = next(iter(self.api.issues.values()))
+        number = issue["number"]
+        self.assertEqual(issue["state"], "open")
+        self.assertIn("runs/2000", issue["body"])
+        self.assertIn("fleetsec-security:medium:", issue["body"])
+
+        self.api.register_scan_run(2001, HEAD, event="pull_request", medium_findings=[MEDIUM_FINDING])
+        rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2001}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        self.assertIn("runs/2001", self.api.issues[number]["body"])
+        self.assertEqual(self.api.comments[number], [])
+
+        self.api.issues[number]["state"] = "closed"
+        self.api.register_scan_run(2002, HEAD, event="pull_request", medium_findings=[MEDIUM_FINDING])
+        rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2002}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        self.assertEqual(self.api.issues[number]["state"], "open")
+        self.assertIn("runs/2002", self.api.issues[number]["body"])
+        self.assertEqual(len(self.api.comments[number]), 1)
+        self.assertIn("Reopened automatically", self.api.comments[number][0]["body"])
+
+    def test_schedule_reconciliation_current_head_only_and_idempotent(self):
+        self.api.add_pr(17, HEAD)
+        self.api.register_scan_run(2010, OLD_HEAD, medium_findings=[MEDIUM_FINDING])
+        self.api.register_scan_run(2011, HEAD, medium_findings=[MEDIUM_FINDING])
+        rc, out, err, _ = self.call_main(publish_medium_issues, "schedule", {})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        number = next(iter(self.api.issues))
+        self.assertIn("runs/2011", self.api.issues[number]["body"])
+        self.assertNotIn("runs/2010", self.api.issues[number]["body"])
+        calls_before = list(self.api.calls)
+        rc, out, err, _ = self.call_main(publish_medium_issues, "schedule", {})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        self.assertIn("runs/2011", self.api.issues[number]["body"])
+        self.assertEqual(self.api.comments[number], [])
+        self.assertFalse(any(method == "PATCH" for method, _ in self.api.calls[len(calls_before) :]))
+
+    def test_schedule_recovers_push_main_run(self):
+        self.api.branch_heads["main"] = HEAD
+        self.api.register_scan_run(2020, HEAD, event="push", head_branch="main", medium_findings=[MEDIUM_FINDING])
+        rc, out, err, _ = self.call_main(publish_medium_issues, "schedule", {})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        issue = next(iter(self.api.issues.values()))
+        self.assertIn("runs/2020", issue["body"])
+        self.assertNotIn("Pull request", issue["body"])
+
+    def test_workflow_run_no_findings_and_stale_run_do_not_create_issue(self):
+        self.add_pr_and_run(2000, HEAD, event="pull_request")
+        rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.api.issues, {})
+        self.api.pulls[17]["head"]["sha"] = OLD_HEAD
+        self.api.register_scan_run(2001, HEAD, event="pull_request", medium_findings=[MEDIUM_FINDING])
+        rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2001}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.api.issues, {})
+
+    def test_workflow_run_stale_pr_before_publish_and_api_failure(self):
+        self.add_pr_and_run(2000, HEAD, event="pull_request", medium_findings=[MEDIUM_FINDING])
+        self.api.pr_get_head_override[17] = [OLD_HEAD]
+        rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.api.issues, {})
+
+        api2 = FakeGitHubAPI(self.policy)
+        api2.add_pr(17, HEAD)
+        api2.register_scan_run(2001, HEAD, event="pull_request", medium_findings=[MEDIUM_FINDING])
+        api2.fail("POST", "/issues")
+        self.api = api2
+        rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2001}})
+        self.assertEqual(rc, 1)
+        self.assertIn("medium publisher failed", err)
+        self.assertEqual(self.api.issues, {})
+
+    def test_unsupported_event_and_source_event_skip(self):
+        rc, out, err, _ = self.call_main(
+            publish_medium_issues, "pull_request_review", {"pull_request": {"number": 17}}
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("only runs on workflow_run or schedule", out)
+        self.api.register_scan_run(2000, HEAD, event="workflow_dispatch", head_branch="main")
+        rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("unsupported_source_event_skipped", out)
+        self.assertEqual(self.api.issues, {})
+
+
+class PublishCriticalMainTests(PublisherMainCase):
+    def test_workflow_run_creates_updates_and_reopens_issue(self):
+        self.add_pr_and_run(3000, HEAD, event="pull_request", high_findings=[HIGH_FINDING])
+        rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        issue = next(iter(self.api.issues.values()))
+        number = issue["number"]
+        self.assertEqual(issue["state"], "open")
+        self.assertIn("fleetsec-security:critical:pr-17", issue["body"])
+        self.assertIn("runs/3000", issue["body"])
+
+        self.api.register_scan_run(3001, HEAD, event="pull_request", high_findings=[HIGH_FINDING])
+        rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3001}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        self.assertIn("runs/3001", self.api.issues[number]["body"])
+        self.assertEqual(self.api.comments[number], [])
+
+        self.api.issues[number]["state"] = "closed"
+        self.api.register_scan_run(3002, HEAD, event="pull_request", high_findings=[HIGH_FINDING])
+        rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3002}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.api.issues[number]["state"], "open")
+        self.assertIn("runs/3002", self.api.issues[number]["body"])
+        self.assertEqual(len(self.api.comments[number]), 1)
+        self.assertIn("Reopened automatically", self.api.comments[number][0]["body"])
+
+    def test_schedule_reconciliation_current_head_only_and_idempotent(self):
+        self.api.add_pr(17, HEAD)
+        self.api.register_scan_run(3010, OLD_HEAD, high_findings=[HIGH_FINDING])
+        self.api.register_scan_run(3011, HEAD, high_findings=[HIGH_FINDING])
+        rc, out, err, _ = self.call_main(publish_critical_issues, "schedule", {})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        number = next(iter(self.api.issues))
+        self.assertIn("runs/3011", self.api.issues[number]["body"])
+        self.assertNotIn("runs/3010", self.api.issues[number]["body"])
+        calls_before = len(self.api.calls)
+        rc, out, err, _ = self.call_main(publish_critical_issues, "schedule", {})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        self.assertEqual(self.api.comments[number], [])
+        self.assertFalse(any(method == "PATCH" for method, _ in self.api.calls[calls_before:]))
+
+    def test_schedule_recovers_push_main_run(self):
+        self.api.branch_heads["main"] = HEAD
+        self.api.register_scan_run(3020, HEAD, event="push", head_branch="main", high_findings=[HIGH_FINDING])
+        rc, out, err, _ = self.call_main(publish_critical_issues, "schedule", {})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.api.issues), 1)
+        issue = next(iter(self.api.issues.values()))
+        self.assertIn("runs/3020", issue["body"])
+        self.assertIn("fleetsec-security:critical:commit-", issue["body"])
+
+    def test_workflow_run_no_findings_and_stale_run_do_not_create_issue(self):
+        self.add_pr_and_run(3000, HEAD, event="pull_request")
+        rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.api.issues, {})
+        self.api.pulls[17]["head"]["sha"] = OLD_HEAD
+        self.api.register_scan_run(3001, HEAD, event="pull_request", high_findings=[HIGH_FINDING])
+        rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3001}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.api.issues, {})
+
+    def test_workflow_run_stale_pr_before_publish_and_api_failure(self):
+        self.add_pr_and_run(3000, HEAD, event="pull_request", high_findings=[HIGH_FINDING])
+        self.api.pr_get_head_override[17] = [OLD_HEAD]
+        rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.api.issues, {})
+
+        api2 = FakeGitHubAPI(self.policy)
+        api2.add_pr(17, HEAD)
+        api2.register_scan_run(3001, HEAD, event="pull_request", high_findings=[HIGH_FINDING])
+        api2.fail("POST", "/issues")
+        self.api = api2
+        rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3001}})
+        self.assertEqual(rc, 1)
+        self.assertIn("critical publisher failed", err)
+        self.assertEqual(self.api.issues, {})
+
+    def test_unsupported_event_and_source_event_skip(self):
+        rc, out, err, _ = self.call_main(
+            publish_critical_issues, "pull_request_review", {"pull_request": {"number": 17}}
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("only runs on workflow_run or schedule", out)
+        self.api.register_scan_run(3000, HEAD, event="workflow_dispatch", head_branch="main")
+        rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3000}})
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("unsupported_source_event_skipped", out)
+        self.assertEqual(self.api.issues, {})
+
+
+if __name__ == "__main__":
+    unittest.main()
