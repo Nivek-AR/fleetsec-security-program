@@ -6,20 +6,25 @@ Documentación operativa del pipeline del entregable 01. Reglas de diseño en AD
 
 | Workflow | Trigger | Permisos | Qué hace |
 |---|---|---|---|
-| `.github/workflows/security-scan.yml` | `pull_request` a main, `push` a main, `schedule` semanal (lunes 03:00 UTC), `workflow_dispatch` | `contents: read` | Jobs visibles por separado: `build-and-test`, `semgrep`, `trivy-fs`, `sbom`, `image-pin-check`, `trivy-image`, `checkov`, `gitleaks`, `expected-detection`, `dast-zap` y el evaluador interno no requerido `policy-evaluator`. |
+| `.github/workflows/security-scan.yml` | `pull_request` a main, `push` a main, `schedule` semanal (lunes 03:00 UTC), `workflow_dispatch` | `contents: read` | Jobs visibles por separado: `build-and-test`, `python-static`, `semgrep`, `trivy-fs`, `sbom`, `image-pin-check`, `trivy-image`, `checkov`, `gitleaks`, `expected-detection`, `dast-zap` y el evaluador interno no requerido `policy-evaluator`. |
 | `.github/workflows/security-policy.yml` | `workflow_run` de Security Scan, `pull_request_review` (submitted/edited/dismissed), `schedule` cada 15 min, `workflow_dispatch` | `statuses: write`, `actions: read`, `checks: read`, `pull-requests: read`, `issues: read`, `contents: read` | Publica el estado de commit `security-policy` desde `main` después de revalidar jobs, reportes, excepciones, aprobaciones, Issue CRITICAL y vencimiento. |
-| `.github/workflows/security-medium-issues.yml` | `workflow_run` de Security Scan | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza Issues `security/medium` con id estable por hallazgo ZAP MEDIUM. |
-| `.github/workflows/security-critical-issues.yml` | `workflow_run` de Security Scan | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza el Issue CRITICAL automático con los hallazgos bloqueantes exactos. |
+| `.github/workflows/security-medium-issues.yml` | `workflow_run` de Security Scan, `schedule` cada 15 min | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza Issues `security/medium` con id estable por hallazgo ZAP MEDIUM y reconcilia corridas completadas del HEAD vigente. |
+| `.github/workflows/security-critical-issues.yml` | `workflow_run` de Security Scan, `schedule` cada 15 min | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza el Issue CRITICAL automático con los hallazgos bloqueantes exactos y reconcilia corridas completadas del HEAD vigente. |
 
 Concurrencia: los escaneos de un mismo PR se agrupan por número de PR y cancelan corridas viejas; los
-push/esquemas usan grupos únicos y nunca se cancelan. Los publicadores tienen un grupo global serial
-(`cancel-in-progress: false`) para impedir duplicados y escrituras cruzadas.
+push/esquemas usan grupos únicos y nunca se cancelan. Los publicadores usan un grupo global por
+publicador con `queue: max` y `cancel-in-progress: false`: GitHub permite hasta 100 pendientes por
+grupo y las adicionales se cancelan/rechazan; el orden es FIFO por inicio de espera y no está
+garantizado. Por eso se mantienen validaciones de SHA vigente/obsoleto, deduplicación por
+identificador estable y reconciliación periódica cada 15 min desde `main` sin depender de bloqueo de
+archivo local.
 
 ## Jobs del escaneo y artefactos
 
 | Job | Herramienta / versión | Reporte | Control |
 |---|---|---|---|
 | `build-and-test` | .NET 10.0.401, Python 3.12 | `build-test-report` | Restore locked-mode de los 7 proyectos, build Secure/Vulnerable/tests, `dotnet test`, unitarias del pipeline. Nunca se salta. |
+| `python-static` | Ruff 0.17.8 + PyYAML 6.0.3 | `python-static-report` | Análisis recursivo de `.github/security`, `scripts/` y `poc/`: Ruff `F401,F821,F822,F823`, sintaxis e importación de todos los módulos de `.github/security`. Bloqueante y exigido por `policy-evaluator`. |
 | `semgrep` | Semgrep 1.190.0 | `semgrep-report` | 4 reglas C# propias; gate 0 HIGH/CRITICAL; diferencial con `--baseline-commit` en PR salvo cambios de configuración de seguridad; supresiones exactas por regla+ruta con razón/fecha/responsable/referencia. |
 | `trivy-fs` | Trivy 0.77.0 | `trivy-fs-report` | CVSS v3 mayor entre fuentes con Roundup exacto de CVSS 3.1 por aritmética entera; directa >= 8.0 bloquea, indirecta >= 9.0 bloquea, relación desconocida, vector malformado o sin CVSS v3 bloquea; confirma `Relationship` direct/indirect de NuGet; registra el código de salida original y un fallo de herramienta bloquea siempre. |
 | `sbom` | Trivy 0.77.0 CycloneDX | `sbom-report` + `sbom` | Publica `sbom.cdx.json` con componentes y relaciones sin filtrar; exige código de salida 0, inventario equivalente a los `packages.lock.json` y grafo de dependencias íntegro/reachable; un fallo o archivo parcial nunca se acepta. |
@@ -28,7 +33,7 @@ push/esquemas usan grupos únicos y nunca se cancelan. Los publicadores tienen u
 | `checkov` | Checkov 3.4.17 | `checkov-report` | Fixtures SG 22/3389 IPv4 e IPv6 (`CKV_AWS_24`/`CKV_AWS_25`) bloquean y SG restringido pasa; Terraform real DEFERRED hasta bloque 4 (si aparece `.tf` real se escanea). |
 | `gitleaks` | Gitleaks 8.30.1 | `gitleaks-report` | Gate con `.gitleaks.toml` (única excepción exacta V-10); reporte saneado sin secreto. |
 | `expected-detection` | Semgrep 1.190.0 + Gitleaks 8.30.1 | `expected-detection-report` | Exige las 4 reglas en Vulnerable y 0 en Secure, y Gitleaks sin excepción V-10 detectando la credencial. |
-| `dast-zap` | ZAP 2.17.1 (digest fijo) | `zap-report` (+ `zap-coverage`) | Staging efímero Secure + DynamoDB Local + inicializador, JWT verificado en `/auth/me`, Bearer por entorno del proceso ZAP, OpenAPI import + spider + requestor autenticado + activeScan, cobertura ≥ 80% de protegidas contando solo 2xx o 4xx esperadas autorizadas/justificadas por operación en la política (nunca 401/404/5xx); reporta aparte las solicitudes autenticadas no contadas. |
+| `dast-zap` | ZAP 2.17.1 (digest fijo) | `zap-report` (+ `zap-coverage`) | Staging efímero Secure + DynamoDB Local + inicializador + simulador FleetPay (`fleetpay-sim`, clave por corrida, sin puertos publicados), JWT verificado en `/auth/me`, `/api/v1/fleet/payments` verificado 2xx, Bearer por entorno del proceso ZAP, OpenAPI import + spider + requestor autenticado + activeScan, cobertura ≥ 80% (esperada 9/9) contando solo 2xx o 4xx esperadas autorizadas/justificadas por operación en la política (nunca 401/404/5xx); reporta aparte las solicitudes autenticadas no contadas y el detalle de códigos por operación. |
 | `policy-evaluator` | script Python | `policy-evaluator-report` | Evaluador interno no requerido; calcula resultado desde artefactos. |
 
 ### Mapeo de severidades ZAP

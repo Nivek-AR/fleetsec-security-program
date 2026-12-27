@@ -13,11 +13,14 @@ filtrar credenciales en reportes o logs. El repositorio es público y no tiene A
 ## Decisión
 
 1. **Staging efímero en el runner:** el job `dast-zap` construye la imagen de
-   `FleetSec.Api.Secure` desde el mismo commit, levanta DynamoDB Local fijado por digest y ejecuta el
-   inicializador one-shot en una red Docker única con nombres de contenedor únicos. El staging se
-   destruye siempre al final (`docker rm -f`, `docker network rm`, `docker image rm` de las etiquetas
-   temporales y borrado del directorio de trabajo). No publica puertos fuera de `127.0.0.1` ni toca
-   el laboratorio local de otros bloques.
+   `FleetSec.Api.Secure` desde el mismo commit, reutiliza el simulador `lab/FleetSec.Sims` con alias
+   `fleetpay-sim` en la red efímera (sin puertos publicados y con la clave FleetPay generada para esa
+   corrida, nunca la credencial sintética V-10 ni un literal del repo), levanta DynamoDB Local fijado
+   por digest y ejecuta el inicializador one-shot en una red Docker única con nombres de contenedor
+   únicos. Espera la disponibilidad del simulador y verifica una respuesta 2xx real de Secure en
+   `GET /api/v1/fleet/payments` antes de ZAP. El staging se destruye siempre al final (`docker rm -f`,
+   `docker network rm`, `docker image rm` de las etiquetas temporales y borrado del directorio de
+   trabajo). No publica puertos fuera de `127.0.0.1` ni toca el laboratorio local de otros bloques.
 2. **Credenciales por corrida:** las claves JWT, HMAC y FleetPay, la contraseña del usuario de prueba
    y el JWT Bearer se generan en memoria en cada corrida; nada se escribe en el repositorio. El JWT se
    firma con la clave generada y se verifica contra el endpoint protegido `GET /api/v1/auth/me` antes
@@ -32,8 +35,12 @@ filtrar credenciales en reportes o logs. El repositorio es público y no tiene A
    protegidas (seguridad Bearer), excluidas explícitamente (login, health, docs y redirect público
    declarado en el contrato) y no clasificadas. Una operación nueva sin clasificar falla. La cobertura
    se calcula desde el historial de mensajes real de ZAP: una operación cuenta solo si recibió una
-   solicitud con el Bearer válido y una respuesta distinta de 401/403. El resultado se publica como
-   `coverage.json` saneado, sin usuarios, JWT ni cabeceras.
+   solicitud con el Bearer válido y una respuesta 2xx, o un 4xx esperado autorizado y justificado por
+   operación en la política (403 solo si está justificado para esa operación y el Bearer está
+   demostrado válido); nunca cuentan 401, 404 ni 5xx. Los mensajes autenticados que no cumplen el
+   criterio se reportan aparte y cada operación publica sus códigos observados y contados. El
+   resultado se publica como `coverage.json` saneado, sin usuarios, JWT ni cabeceras; con el
+   simulador FleetPay la cobertura esperada es 9/9.
 5. **Mapeo de severidades ZAP:** `riskcode` 3 (High) → HIGH, bloquea; 2 (Medium) → MEDIUM, crea o
    actualiza un Issue `security/medium`; 1 (Low) → LOW; 0 (Informational) → INFORMATIONAL. El reporte
    publicado se genera desde el JSON de ZAP eliminando evidencia, ataques, cabeceras y valores
