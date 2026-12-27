@@ -118,10 +118,13 @@ dos consultas acotadas: (a) ventana de 53.5 h (`max_lifetime_hours` 24 + cadena 
 (`queued`, `in_progress`, `waiting`, `pending`, `requested`) para corridas activas más antiguas que
 la ventana. Cada consulta pagina `per_page=100` con tope realista `inventory_max_results=200` / 2
 páginas y `inventory_query_attempts=2` intentos completos: cada intento exige el mismo `total_count`
-en todas las páginas, IDs únicos iguales al total, sin respuestas parciales/malformadas y dentro del
-tope; ante inconsistencia (total distinto entre páginas, ID duplicado, corrida omitida por inserción)
-descarta todo lo leído, reinicia la consulta desde la página 1 sin mezclar intentos y, si persiste,
-falla cerrado explícito. Dedupe global por `id`; `list_watchdog_runs` siempre lanza error explícito y
+en todas las páginas, IDs únicos iguales al total, sin respuestas parciales y dentro del
+tope; ante inconsistencia real de paginación (total distinto entre páginas, ID duplicado, corrida
+omitida por inserción, conteo parcial) descarta todo lo leído, reinicia la consulta desde la página 1
+sin mezclar intentos y, si persiste, falla cerrado explícito. Solo esas inconsistencias de paginación
+reintentan la consulta completa: los errores de transporte (`TransportError`), de API
+(`GitHubApiError`, incluidas respuestas malformadas) y de rate limit (`RateLimitError`) conservan su
+clasificación en todas las capas y no repiten la lectura del inventario. Dedupe global por `id`; `list_watchdog_runs` siempre lanza error explícito y
 nunca confunde fallo con inventario vacío. El tramo que cubre el vencimiento duerme hasta
 `expires_at` + 30 s (`expiry_verify_margin_seconds`), recalcula lo que falta al despertar, hace la
 verificación final después del margen y publica `failure` en esa misma corrida sin encadenar. Si la confirmación
@@ -215,7 +218,8 @@ holgadamente en el timeout de 355 min del job `watch`.
 puede demorar el arranque del tramo siguiente; el tramo que cubre el vencimiento no depende de
 encadenar porque verifica vencido y publica `failure` en la misma corrida. (2) Una corrida activa más
 antigua que la ventana puede cambiar de estado entre las consultas filtradas por status y quedar
-omitida. Sin agregar mecanismos nuevos, cada consumidor queda acotado y probado con esa omisión: el
+omitida (caso reproducido: `queued` durante la consulta `in_progress`, luego `in_progress` durante la
+consulta `queued`; queda activa pero fuera del inventario). Sin agregar mecanismos nuevos, cada consumidor queda acotado y probado con esa omisión: el
 dedupe del despacho/snapshot puede despachar un vigilante duplicado o fallar la confirmación
 (`watchdog_run_not_visible`) publicando `failure` sobre el SHA exacto; el dedupe del watch puede
 duplicar el vigilante o publicar `failure`; el supervisor publica `failure` sobre el SHA exacto o se

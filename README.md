@@ -602,8 +602,10 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   filtrada por `created` y una consulta por cada status activo real; pagina contra `total_count` con
   tope realista de 200 resultados / 2 páginas y 2 intentos completos por consulta: cada intento exige
   el mismo `total_count`, IDs únicos iguales al total y cero respuestas parciales; ante
-  inconsistencia descarta lo leído, reinicia desde página 1 sin mezclar intentos y si persiste falla
-  cerrado explícito (`list_watchdog_runs` siempre lanza error, nunca `[]` silencioso). Dedupe por
+  inconsistencia real de paginación descarta lo leído, reinicia desde página 1 sin mezclar intentos y
+  si persiste falla cerrado explícito (`list_watchdog_runs` siempre lanza error, nunca `[]`
+  silencioso); errores de transporte/API/rate limit conservan su clasificación y no repiten el
+  inventario. Dedupe por
   `id`; conserva corridas activas antiguas. El sondeo de confirmación post-POST usa solo la consulta
   `created` de la ventana. El tramo que cubre el vencimiento espera hasta `expires_at` + 30 s,
   verifica después del margen y publica `failure` en la misma corrida sin encadenar. El presupuesto

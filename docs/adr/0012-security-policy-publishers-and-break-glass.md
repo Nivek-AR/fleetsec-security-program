@@ -114,10 +114,13 @@ permisos de escritura.
      antiguas que la ventana. Cada consulta pagina `per_page=100` con tope realista
      `inventory_max_results=200` / `inventory_max_pages=2` y hasta `inventory_query_attempts=2`
      intentos completos: cada intento exige el mismo `total_count` en todas sus páginas, IDs únicos
-     iguales a ese total, sin respuestas parciales o malformadas y dentro del tope; si el conjunto
-     cambia durante la paginación (total distinto, ID duplicado, corrida omitida) se descarta todo lo
-     leído y se reinicia la consulta desde la página 1, nunca mezclando intentos; si persiste falla
-     cerrado con error explícito. Dedupe global por `id` entre consultas; una lectura parcial nunca
+     iguales a ese total, sin respuestas parciales y dentro del tope; si el conjunto cambia durante
+     la paginación (total distinto, ID duplicado, corrida omitida) se descarta todo lo leído y se
+     reinicia la consulta desde la página 1, nunca mezclando intentos; si persiste falla cerrado con
+     error explícito. Solo las inconsistencias reales de paginación reintentan la consulta completa:
+     los errores de transporte (`TransportError`), de API (`GitHubApiError`, incluida una respuesta
+     malformada) y de rate limit (`RateLimitError`) conservan su clasificación en todas las capas y
+     no provocan otra lectura del inventario. Dedupe global por `id` entre consultas; una lectura parcial nunca
      se trata como inventario completo ni como ausencia de vigilante (contrato de
      `list_watchdog_runs`: siempre error explícito, nunca `[]` silencioso). Las completadas fuera de
      ventana se ignoran y las activas se conservan. El
@@ -141,7 +144,9 @@ permisos de escritura.
      tramo), ambos <= 800 (`1000 - 200` reservados); cadena completa 4.278 sobre 27.5 h. Fórmulas y
      supuestos en `docs/security-pipeline.md` con test derivado de la configuración real. Riesgo
      residual de plataforma: latencia de la cola entre tramos y transición de estado de una corrida
-     activa más antigua que la ventana entre consultas por status (puede quedar omitida; los
+     activa más antigua que la ventana entre consultas por status (p. ej. `queued` al ejecutarse la
+     consulta `in_progress`, luego `in_progress` al ejecutarse la consulta `queued`: queda activa pero
+     omitida; los
      consumidores solo derivan en vigilante duplicado, verificación fallida o `failure`, nunca en
      `success` sin vigilante confirmado ni escritura sobre SHA viejo). Identidad y estado
      se evalúan por separado: la confirmación exige identidad + corrida visible; el sondeo posterior al
