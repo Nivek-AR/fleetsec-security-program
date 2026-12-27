@@ -12,7 +12,7 @@ RUN dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode
 COPY lab/FleetSec.Sims/ lab/FleetSec.Sims/
 RUN dotnet publish lab/FleetSec.Sims/FleetSec.Sims.csproj -c Release -o /app --no-restore
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:222759b391a1aaf241166672c8f99b2d4ada452e7b5319f3c6e8f265a37b5ad4 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:482bca7e7729e4a3231f67968b91a9ae167943e8d9f1c9b3e8f4ec0216c3afeb AS runtime
 WORKDIR /app
 COPY --from=build /app ./
 # Only the vulnerable source file is copied so the vulnerable-zone simulation derives the
