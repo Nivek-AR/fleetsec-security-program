@@ -61,6 +61,7 @@ class FakeGitHubAPI:
         # R5 simulation hooks: per-page/attempt callbacks, call/attempt inspection.
         self.watchdog_total_count_hook = None
         self.watchdog_before_runs_page = None
+        self.watchdog_after_runs_page = None
         self.watchdog_page_transform = None
         self.watchdog_query_calls: list[dict] = []
         self.watchdog_query_attempts: dict[tuple, int] = {}
@@ -497,10 +498,13 @@ class FakeGitHubAPI:
             for run in batch
             if isinstance(run, dict) and isinstance(run.get("id"), int) and not isinstance(run.get("id"), bool)
         ]
-        return {
+        response = {
             "total_count": total_count,
             "workflow_runs": [copy.deepcopy(run) for run in batch],
         }
+        if callable(self.watchdog_after_runs_page):
+            self.watchdog_after_runs_page(context)
+        return response
 
     def _maybe_fail(self, method: str, path: str) -> None:
         parsed_path = urlparse(path).path
@@ -739,3 +743,40 @@ class FakeClock:
     def sleep_fn(self, seconds):
         self.sleeps.append(seconds)
         self.now = self.now + timedelta(seconds=float(seconds))
+
+
+def install_queued_to_in_progress_omission(api: FakeGitHubAPI, old_run: dict) -> dict:
+    """Reproduce the exact active-state transition omission sequence on every inventory.
+
+    The old active run starts ``queued`` outside the created window. The
+    ``in_progress`` status query returns without it; immediately afterwards the
+    run becomes ``in_progress`` so the ``queued`` status query also returns
+    without it. After the ``queued`` response the run is reset to ``queued`` so
+    the next inventory read in the same test reproduces the same race while the
+    run remains active and omitted.
+    """
+    state = {
+        "status_query_order": [],
+        "in_progress_observed_status": [],
+        "queued_observed_status": [],
+    }
+
+    def after_page(context: dict) -> None:
+        filters = context["filters"]
+        status = filters.get("status")
+        if status is None:
+            return
+        state["status_query_order"].append(status)
+        if status == "in_progress":
+            state["in_progress_observed_status"].append(old_run.get("status"))
+            if old_run.get("status") == "queued":
+                old_run["status"] = "in_progress"
+                old_run["conclusion"] = None
+        elif status == "queued":
+            state["queued_observed_status"].append(old_run.get("status"))
+            if old_run.get("status") == "in_progress":
+                old_run["status"] = "queued"
+                old_run["conclusion"] = None
+
+    api.watchdog_after_runs_page = after_page
+    return state

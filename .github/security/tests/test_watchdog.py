@@ -26,7 +26,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import break_glass_watchdog  # noqa: E402
 import common  # noqa: E402
 import publish_policy  # noqa: E402
-from publisher_main_support import WATCHDOG_WORKFLOW_ID, FakeClock, FakeGitHubAPI  # noqa: E402
+from publisher_main_support import (  # noqa: E402
+    WATCHDOG_WORKFLOW_ID,
+    FakeClock,
+    FakeGitHubAPI,
+    install_queued_to_in_progress_omission,
+)
 
 HEAD = "a" * 40
 MOVED_HEAD = "b" * 40
@@ -289,6 +294,62 @@ class WatchdogTestCase(unittest.TestCase):
             event=event,
             now_fn=self.clock.now_fn,
             sleep_fn=self.clock.sleep_fn,
+        )
+
+    def install_queued_omission_old_active(self, inputs, *, run_id=500, chunk=None):
+        old_created = self.iso(self.start_now - timedelta(days=4))
+        old_active = self.api.add_watchdog_run(
+            inputs["pr_number"],
+            inputs["head_sha"],
+            inputs["watchdog_key"],
+            inputs["chunk"] if chunk is None else chunk,
+            status="queued",
+            conclusion=None,
+            run_id=run_id,
+            created_at=old_created,
+        )
+        transition = install_queued_to_in_progress_omission(self.api, old_active)
+        return old_active, transition
+
+    def assert_queued_omission_sequence(self, api, transition, old_id, *, expected_cycles=None):
+        status_queries = [
+            call["filters"]["status"]
+            for call in api.watchdog_query_calls
+            if "status" in call["filters"]
+        ]
+        expected_order = ["in_progress", "pending", "queued", "requested", "waiting"]
+        self.assertTrue(status_queries)
+        self.assertEqual(len(status_queries) % len(expected_order), 0)
+        cycles = len(status_queries) // len(expected_order)
+        if expected_cycles is not None:
+            self.assertEqual(cycles, expected_cycles)
+        for index in range(0, len(status_queries), len(expected_order)):
+            self.assertEqual(
+                status_queries[index : index + len(expected_order)], expected_order
+            )
+        self.assertEqual(len(transition["in_progress_observed_status"]), cycles)
+        self.assertEqual(len(transition["queued_observed_status"]), cycles)
+        self.assertEqual(set(transition["in_progress_observed_status"]), {"queued"})
+        self.assertEqual(set(transition["queued_observed_status"]), {"in_progress"})
+        in_progress_calls = [
+            call
+            for call in api.watchdog_query_calls
+            if call["filters"].get("status") == "in_progress"
+        ]
+        queued_calls = [
+            call
+            for call in api.watchdog_query_calls
+            if call["filters"].get("status") == "queued"
+        ]
+        self.assertEqual(len(in_progress_calls), cycles)
+        self.assertEqual(len(queued_calls), cycles)
+        for call in in_progress_calls + queued_calls:
+            self.assertNotIn(old_id, call.get("returned_ids", []))
+        self.assertFalse(
+            any(
+                old_id in call.get("returned_ids", [])
+                for call in api.watchdog_query_calls
+            )
         )
 
 
@@ -840,6 +901,78 @@ class WatchdogWatchTests(WatchdogTestCase):
                     self.assertIn("missing Security Scan run for head", api.statuses[-1]["description"])
                     self.assertFalse(any(status["state"] == "success" for status in api.statuses))
 
+    def test_watch_omitted_old_active_queued_transition_not_duplicate_and_never_success(self):
+        for case in ("chain", "publish_failure"):
+            with self.subTest(case=case):
+                self.api = FakeGitHubAPI(self.policy)
+                self.clock = FakeClock(self.start_now)
+                _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+                old_active, transition = self.install_queued_omission_old_active(
+                    inputs, run_id=500
+                )
+                if case == "publish_failure":
+                    self.api.runs.clear()
+                result = self.run_watch(inputs, current_run_id=900)
+                self.assertNotEqual(result["action"], "duplicate")
+                self.assertNotEqual(result["action"], "success")
+                self.assertEqual(self.api.workflow_dispatches, [])
+                self.assertFalse(
+                    any(status["state"] == "success" for status in self.api.statuses)
+                )
+                self.assert_queued_omission_sequence(
+                    self.api, transition, old_active["id"], expected_cycles=1
+                )
+                if case == "chain":
+                    self.assertEqual(result["action"], "chain")
+                    self.assertEqual(result["next_chunk"], 2)
+                    self.assertEqual(self.clock.sleeps, [19800])
+                    self.assertEqual(self.api.statuses, [])
+                else:
+                    self.assertEqual(result["action"], "publish_failure")
+                    self.assertIn("missing Security Scan run for head", result["reason"])
+                    self.assertNotIn("next_chunk", result)
+                    self.assertEqual(self.api.statuses, [])
+                    published = self.run_publish(inputs, reason=result["reason"])
+                    self.assertEqual(published["action"], "published")
+                    self.assertEqual(published["state"], "failure")
+                    self.assertEqual(len(self.api.statuses), 1)
+                    status = self.api.statuses[-1]
+                    self.assertEqual(status["sha"], HEAD)
+                    self.assertEqual(status["state"], "failure")
+                    self.assertEqual(status["context"], "security-policy")
+                    self.assertIn("missing Security Scan run for head", status["description"])
+                    self.assertFalse(
+                        any(item["state"] == "success" for item in self.api.statuses)
+                    )
+
+    def test_watch_omitted_old_active_queued_transition_closed_or_moved_stops_without_write(self):
+        for case in ("closed", "head_moved"):
+            with self.subTest(case=case):
+                self.api = FakeGitHubAPI(self.policy)
+                self.clock = FakeClock(self.start_now)
+                _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+                old_active, transition = self.install_queued_omission_old_active(
+                    inputs, run_id=500
+                )
+                if case == "closed":
+                    self.api.pulls[inputs["pr_number"]]["state"] = "closed"
+                    expected_reason = "pr_not_open"
+                else:
+                    self.api.pulls[inputs["pr_number"]]["head"]["sha"] = MOVED_HEAD
+                    expected_reason = "head_moved"
+                result = self.run_watch(inputs, current_run_id=900)
+                self.assertEqual(result["action"], "stop")
+                self.assertEqual(result["reason"], expected_reason)
+                self.assertEqual(self.api.statuses, [])
+                self.assertEqual(self.api.workflow_dispatches, [])
+                self.assert_queued_omission_sequence(
+                    self.api, transition, old_active["id"], expected_cycles=1
+                )
+                published = self.run_publish(inputs, reason="still_valid")
+                self.assertEqual(published["action"], "skipped")
+                self.assertEqual(published["reason"], expected_reason)
+                self.assertEqual(self.api.statuses, [])
+
     def test_failed_lower_id_run_does_not_block_recovery_watcher(self):
         _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
         self.api.add_watchdog_run(
@@ -882,7 +1015,7 @@ class WatchdogWatchTests(WatchdogTestCase):
         result = self.run_watch(inputs, current_run_id=900)
         self.assertEqual(result["action"], "chain")
         self.assertEqual(result["next_chunk"], 2)
-        self.assertEqual(self.clock.sleeps, [19800])
+        self.assertEqual(self.clock.sleeps, [2.0, 19800])
         window_gets = [
             path
             for method, path in self.api.calls
@@ -1484,6 +1617,94 @@ class WatchdogSupervisorTests(WatchdogTestCase):
                     any(
                         old_active["id"] in call.get("returned_ids", [])
                         for call in api.watchdog_query_calls
+                    )
+                )
+
+    def test_supervisor_omitted_old_active_queued_transition_publishes_failure_on_exact_sha(self):
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.api = FakeGitHubAPI(self.policy)
+                self.clock = FakeClock(self.start_now)
+                _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+                supervised = self.api.add_watchdog_run(
+                    inputs["pr_number"],
+                    inputs["head_sha"],
+                    inputs["watchdog_key"],
+                    inputs["chunk"],
+                    status="completed",
+                    conclusion=conclusion,
+                    run_id=700,
+                )
+                old_active, transition = self.install_queued_omission_old_active(
+                    inputs, run_id=701, chunk=2
+                )
+                result = self.run_supervise(supervised["id"])
+                self.assertEqual(result["action"], "published")
+                self.assertEqual(result["state"], "failure")
+                self.assertIn(conclusion, result["description"])
+                self.assertEqual(len(self.api.statuses), 1)
+                status = self.api.statuses[-1]
+                self.assertEqual(status["sha"], HEAD)
+                self.assertEqual(status["state"], "failure")
+                self.assertEqual(status["context"], "security-policy")
+                self.assertIn(conclusion, status["description"])
+                self.assertFalse(
+                    any(item["state"] == "success" for item in self.api.statuses)
+                )
+                self.assert_queued_omission_sequence(
+                    self.api, transition, old_active["id"], expected_cycles=1
+                )
+        with self.subTest(conclusion="success_safe_skip"):
+            self.api = FakeGitHubAPI(self.policy)
+            self.clock = FakeClock(self.start_now)
+            _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+            supervised = self.api.add_watchdog_run(
+                inputs["pr_number"],
+                inputs["head_sha"],
+                inputs["watchdog_key"],
+                inputs["chunk"],
+                status="completed",
+                conclusion="success",
+                run_id=702,
+            )
+            result = self.run_supervise(supervised["id"])
+            self.assertEqual(result["action"], "skipped")
+            self.assertEqual(result["reason"], "conclusion_success")
+            self.assertEqual(self.api.statuses, [])
+
+    def test_supervisor_omitted_old_active_queued_transition_closed_or_moved_skips_without_write(self):
+        for case in ("closed", "head_moved"):
+            with self.subTest(case=case):
+                self.api = FakeGitHubAPI(self.policy)
+                self.clock = FakeClock(self.start_now)
+                _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+                supervised = self.api.add_watchdog_run(
+                    inputs["pr_number"],
+                    inputs["head_sha"],
+                    inputs["watchdog_key"],
+                    inputs["chunk"],
+                    status="completed",
+                    conclusion="failure",
+                    run_id=700,
+                )
+                old_active, _transition = self.install_queued_omission_old_active(
+                    inputs, run_id=701, chunk=2
+                )
+                if case == "closed":
+                    self.api.pulls[inputs["pr_number"]]["state"] = "closed"
+                    expected_reason = "pr_not_open"
+                else:
+                    self.api.pulls[inputs["pr_number"]]["head"]["sha"] = MOVED_HEAD
+                    expected_reason = "head_moved"
+                result = self.run_supervise(supervised["id"])
+                self.assertEqual(result["action"], "skipped")
+                self.assertEqual(result["reason"], expected_reason)
+                self.assertEqual(self.api.statuses, [])
+                self.assertEqual(self.api.workflow_dispatches, [])
+                self.assertFalse(
+                    any(
+                        old_active["id"] in call.get("returned_ids", [])
+                        for call in self.api.watchdog_query_calls
                     )
                 )
 
@@ -2273,8 +2494,14 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         self.assertEqual(entries, [])
         self.assertEqual(
             error,
-            "runs_unreadable: watchdog runs page 1 unreadable: PipelineError",
+            "runs_unreadable: simulated API failure: GET break-glass-watchdog.yml/runs",
         )
+        runs_calls = [
+            path
+            for method, path in api.calls
+            if method == "GET" and "break-glass-watchdog.yml/runs" in path
+        ]
+        self.assertEqual(len(runs_calls), 1)
 
     def test_real_fixture_incomplete_run_variants_fail_publisher_snapshot_without_dispatch(self):
         descriptor = self.descriptor()
@@ -2440,7 +2667,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
             self.assertFalse(result["confirmed"])
             self.assertEqual(
                 result["error"],
-                "existing_snapshot_failed: runs_unreadable: watchdog runs page 1 unreadable: PipelineError",
+                "existing_snapshot_failed: runs_unreadable: simulated API failure: GET break-glass-watchdog.yml/runs",
             )
             self.assertEqual(sleeps, [])
             self.assertEqual(api.workflow_dispatches, [])
@@ -3281,20 +3508,20 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         api.watchdog_page_failures[(2, "created=")] = common.PipelineError("simulated page 2 failure")
         entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
         self.assertEqual(entries, [])
-        self.assertEqual(
-            error, "runs_unreadable: watchdog runs page 2 unreadable: PipelineError"
-        )
+        self.assertEqual(error, "runs_unreadable: simulated page 2 failure")
         self.assertTrue(any("page=2" in path for method, path in api.calls if method == "GET"))
+        window_calls = self._window_query_calls(api)
+        self.assertEqual(
+            [(call["page"], call["attempt"]) for call in window_calls],
+            [(1, 1), (2, 1)],
+        )
         with self.assertRaises(common.PipelineError) as ctx:
             publish_policy.list_watchdog_runs(api, self.policy)
-        self.assertEqual(
-            str(ctx.exception), "watchdog runs page 2 unreadable: PipelineError"
-        )
+        self.assertEqual(str(ctx.exception), "simulated page 2 failure")
+        self.assertNotIsInstance(ctx.exception, publish_policy.InventoryQueryInconsistent)
         with self.assertRaises(common.PipelineError) as ctx:
             publish_policy.list_watchdog_runs(api, self.policy, raise_errors=True)
-        self.assertEqual(
-            str(ctx.exception), "watchdog runs page 2 unreadable: PipelineError"
-        )
+        self.assertEqual(str(ctx.exception), "simulated page 2 failure")
 
         dedupe_api = FakeGitHubAPI(self.policy)
         dedupe_api.watchdog_runs = copy.deepcopy(filler)
@@ -3333,7 +3560,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         self.assertIsNone(snapshot["run_id"])
         self.assertEqual(
             snapshot["error"],
-            "existing_snapshot_failed: runs_unreadable: watchdog runs page 2 unreadable: PipelineError",
+            "existing_snapshot_failed: runs_unreadable: simulated page 2 failure",
         )
         self.assertEqual(sleeps, [])
         self.assertEqual(snapshot_api.workflow_dispatches, [])
@@ -3840,9 +4067,13 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         )
         entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
         self.assertEqual(entries, [])
-        self.assertEqual(
-            error, "runs_unreadable: watchdog runs page 1 unreadable: PipelineError"
-        )
+        self.assertEqual(error, "runs_unreadable: simulated status query failure")
+        waiting_calls = [
+            call
+            for call in api.watchdog_query_calls
+            if call["filters"].get("status") == "waiting"
+        ]
+        self.assertEqual(len(waiting_calls), 1)
         sleeps = []
         snapshot = publish_policy.dispatch_and_confirm_watchdog(
             api,
@@ -3854,6 +4085,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         )
         self.assertFalse(snapshot["confirmed"])
         self.assertIn("existing_snapshot_failed", snapshot["error"])
+        self.assertIn("simulated status query failure", snapshot["error"])
         self.assertEqual(sleeps, [])
         self.assertEqual(api.workflow_dispatches, [])
         self.assertFalse(any(method == "POST" for method, _ in api.calls))
@@ -4291,7 +4523,16 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         for kwargs in ({}, {"raise_errors": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(common.PipelineError) as ctx:
                 publish_policy.list_watchdog_runs(error_api, self.policy, **kwargs)
-            self.assertEqual(str(ctx.exception), "watchdog runs page 1 unreadable: PipelineError")
+            self.assertEqual(
+                str(ctx.exception), "simulated API failure: GET break-glass-watchdog.yml/runs"
+            )
+            self.assertNotIsInstance(ctx.exception, publish_policy.InventoryQueryInconsistent)
+        runs_calls = [
+            path
+            for method, path in error_api.calls
+            if method == "GET" and "break-glass-watchdog.yml/runs" in path
+        ]
+        self.assertEqual(len(runs_calls), 2)
         malformed_responses = [
             {"workflow_runs": []},
             {"workflow_runs": [], "total_count": "5"},
@@ -4305,13 +4546,28 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
             api.watchdog_runs_response = copy.deepcopy(response)
             for kwargs in ({}, {"raise_errors": True}):
                 with self.subTest(response=response, kwargs=kwargs), self.assertRaises(
-                    common.PipelineError
+                    common.GitHubApiError
                 ) as ctx:
                     publish_policy.list_watchdog_runs(api, self.policy, **kwargs)
                 self.assertEqual(str(ctx.exception), "invalid watchdog runs response on page 1")
+                self.assertNotIsInstance(
+                    ctx.exception, publish_policy.InventoryQueryInconsistent
+                )
+            runs_calls = [
+                path
+                for method, path in api.calls
+                if method == "GET" and "break-glass-watchdog.yml/runs" in path
+            ]
+            self.assertEqual(len(runs_calls), 2)
             entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
             self.assertEqual(entries, [])
             self.assertEqual(error, "runs_unreadable: invalid watchdog runs response on page 1")
+            runs_calls = [
+                path
+                for method, path in api.calls
+                if method == "GET" and "break-glass-watchdog.yml/runs" in path
+            ]
+            self.assertEqual(len(runs_calls), 3)
 
     def test_action_required_status_is_damaged_and_never_confirms_duplicate_or_supervisor_write(self):
         inputs = {
@@ -4743,7 +4999,7 @@ class GitHubClientRateLimitTests(unittest.TestCase):
         responses = [_http_error(503), _http_error(503), _http_error(503)]
         with mock.patch("urllib.request.urlopen", side_effect=responses) as urlopen, \
                 mock.patch("time.sleep") as sleep:
-            with self.assertRaises(common.PipelineError) as ctx:
+            with self.assertRaises(common.GitHubApiError) as ctx:
                 self.make_client().request("GET", "/repos/x/y/actions/runs")
         self.assertIn("returned HTTP 503", str(ctx.exception))
         self.assertEqual(urlopen.call_count, common.DEFAULT_REQUEST_RETRIES)
@@ -4800,7 +5056,7 @@ class GitHubClientRateLimitTests(unittest.TestCase):
         ) as urlopen, mock.patch("time.sleep") as sleep, mock.patch(
             "time.time", return_value=1000.0
         ):
-            with self.assertRaises(common.PipelineError) as ctx:
+            with self.assertRaises(common.RateLimitError) as ctx:
                 self.make_client().request("GET", "/repos/x/y/actions/runs")
         self.assertIn("GitHub API rate limited", str(ctx.exception))
         self.assertIn("exceeds budget", str(ctx.exception))
@@ -4812,7 +5068,7 @@ class GitHubClientRateLimitTests(unittest.TestCase):
             "urllib.request.urlopen",
             side_effect=[_http_error(403, {"x-ratelimit-remaining": "0"})],
         ) as urlopen, mock.patch("time.sleep") as sleep:
-            with self.assertRaises(common.PipelineError) as ctx:
+            with self.assertRaises(common.RateLimitError) as ctx:
                 self.make_client().request("GET", "/repos/x/y/actions/runs")
         self.assertIn("GitHub API rate limited", str(ctx.exception))
         self.assertEqual(urlopen.call_count, 1)
@@ -4826,7 +5082,7 @@ class GitHubClientRateLimitTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", side_effect=responses) as urlopen, \
                 mock.patch("time.sleep") as sleep, \
                 mock.patch("time.time", return_value=1000.0):
-            with self.assertRaises(common.PipelineError) as ctx:
+            with self.assertRaises(common.RateLimitError) as ctx:
                 self.make_client().request("GET", "/repos/x/y/actions/runs")
         self.assertIn("rate limit persisted", str(ctx.exception))
         self.assertEqual(urlopen.call_count, 2)
@@ -4846,11 +5102,498 @@ class GitHubClientRateLimitTests(unittest.TestCase):
             self.assertEqual(status, 403)
             self.assertEqual(headers, {})
             self.assertEqual(data, b'{"message": "forbidden"}')
-            with self.assertRaises(common.PipelineError) as ctx:
+            with self.assertRaises(common.GitHubApiError) as ctx:
                 client.request("GET", "/repos/x/y")
             self.assertIn("returned HTTP 403", str(ctx.exception))
         self.assertEqual(urlopen.call_count, 2)
         sleep.assert_not_called()
+
+
+def _json_http_response(payload, status=200):
+    return _FakeHTTPResponse(
+        status=status,
+        body=json.dumps(payload).encode("utf-8"),
+        headers={"content-type": "application/json"},
+    )
+
+
+class _PhysicalHTTP:
+    """Mock urllib.request.urlopen callable recording every physical request."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, request, timeout=None):
+        method = request.get_method()
+        url = request.full_url
+        self.calls.append((method, url))
+        result = self.handler(method, url, len(self.calls))
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def runs_calls(self) -> list[str]:
+        return [
+            url
+            for _, url in self.calls
+            if "/break-glass-watchdog.yml/runs" in url
+        ]
+
+    def post_calls(self) -> list[tuple[str, str]]:
+        return [(method, url) for method, url in self.calls if method == "POST"]
+
+
+class InventoryErrorClassificationHTTPTests(WatchdogTestCase):
+    def make_client(self):
+        return common.GitHubClient(
+            token="test-token", repo=REPO, max_rate_limit_wait_seconds=60
+        )
+
+    def descriptor(self):
+        return {
+            "pr_number": BG5_PR,
+            "head_sha": BG5_SHA,
+            "expires_at": BG5_EXCEPTION["expires_at"],
+            "watchdog_key": BG5_KEY,
+            "chunk": 1,
+        }
+
+    def workflow_route_handler(self, runs_handler):
+        def handler(method, url, call_index):
+            if "/break-glass-watchdog.yml/runs" in url:
+                return runs_handler(method, url, call_index)
+            if url.startswith("https://api.github.com/repos/") and url.endswith(
+                "/actions/workflows/break-glass-watchdog.yml"
+            ):
+                return _json_http_response(
+                    {
+                        "id": WATCHDOG_WORKFLOW_ID,
+                        "path": ".github/workflows/break-glass-watchdog.yml",
+                        "name": "Break-glass Watchdog",
+                        "state": "active",
+                    }
+                )
+            raise AssertionError(f"unexpected physical request {method} {url}")
+
+        return handler
+
+    def test_429_over_budget_single_physical_call_and_no_inventory_retry(self):
+        client = self.make_client()
+        recorder = _PhysicalHTTP(
+            lambda method, url, index: _http_error(429, {"retry-after": "120"})
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                mock.patch("time.sleep") as sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            with self.assertRaises(common.RateLimitError) as ctx:
+                publish_policy.list_watchdog_runs(client, self.policy)
+        self.assertEqual(
+            str(ctx.exception),
+            "GitHub API rate limited (HTTP 429); wait 120.0s exceeds budget 60.0s",
+        )
+        self.assertIsInstance(ctx.exception, common.PipelineError)
+        self.assertNotIsInstance(ctx.exception, publish_policy.InventoryQueryInconsistent)
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(len(recorder.runs_calls()), 1)
+        sleep.assert_not_called()
+        self.assertEqual(
+            self.policy["break_glass"]["watchdog"]["inventory_query_attempts"], 2
+        )
+
+        fetch_recorder = _PhysicalHTTP(
+            lambda method, url, index: _http_error(429, {"retry-after": "120"})
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=fetch_recorder) as fetch_urlopen, \
+                mock.patch("time.sleep") as fetch_sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            with self.assertRaises(common.RateLimitError):
+                publish_policy._fetch_watchdog_inventory_query(
+                    client, self.policy, [("event", "workflow_dispatch")]
+                )
+        self.assertEqual(fetch_urlopen.call_count, 1)
+        self.assertEqual(len(fetch_recorder.runs_calls()), 1)
+        fetch_sleep.assert_not_called()
+
+    def test_429_over_budget_list_validated_and_dispatch_fail_closed_without_post(self):
+        client = self.make_client()
+        recorder = _PhysicalHTTP(
+            self.workflow_route_handler(
+                lambda method, url, index: _http_error(429, {"retry-after": "120"})
+            )
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                mock.patch("time.sleep") as sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            entries, error = publish_policy.list_validated_watchdog_runs(
+                client, self.policy
+            )
+        self.assertEqual(entries, [])
+        self.assertIsNotNone(error)
+        self.assertIn("rate limit", error.lower())
+        self.assertEqual(urlopen.call_count, 2)
+        self.assertEqual(len(recorder.runs_calls()), 1)
+        sleep.assert_not_called()
+
+        dispatch_recorder = _PhysicalHTTP(
+            self.workflow_route_handler(
+                lambda method, url, index: _http_error(429, {"retry-after": "120"})
+            )
+        )
+        sleeps = []
+        with mock.patch("urllib.request.urlopen", side_effect=dispatch_recorder) as dispatch_urlopen, \
+                mock.patch("time.sleep") as http_sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                client,
+                self.policy,
+                self.descriptor(),
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+            )
+        self.assertFalse(result["confirmed"])
+        self.assertFalse(result["existing"])
+        self.assertIsNone(result["run_id"])
+        self.assertIn("active_lookup_failed", result["error"])
+        self.assertIn("rate limit", result["error"].lower())
+        self.assertEqual(sleeps, [2.0, 2.0])
+        self.assertEqual(len(dispatch_recorder.runs_calls()), 3)
+        self.assertEqual(dispatch_recorder.post_calls(), [])
+        self.assertEqual(
+            dispatch_urlopen.call_count,
+            1 + len(dispatch_recorder.runs_calls()),
+        )
+        http_sleep.assert_not_called()
+
+        snapshot_recorder = _PhysicalHTTP(
+            self.workflow_route_handler(
+                lambda method, url, index: _http_error(429, {"retry-after": "120"})
+            )
+        )
+        sleeps = []
+        with mock.patch("urllib.request.urlopen", side_effect=snapshot_recorder), \
+                mock.patch("time.sleep") as http_sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            snapshot = publish_policy.dispatch_and_confirm_watchdog(
+                client,
+                self.policy,
+                self.descriptor(),
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+                allow_existing=False,
+            )
+        self.assertFalse(snapshot["confirmed"])
+        self.assertIsNone(snapshot["run_id"])
+        self.assertIn("existing_snapshot_failed", snapshot["error"])
+        self.assertIn("rate limit", snapshot["error"].lower())
+        self.assertEqual(sleeps, [])
+        self.assertEqual(len(snapshot_recorder.runs_calls()), 1)
+        self.assertEqual(snapshot_recorder.post_calls(), [])
+        http_sleep.assert_not_called()
+
+    def test_403_rate_limit_without_usable_header_single_call_no_retry(self):
+        client = self.make_client()
+        recorder = _PhysicalHTTP(
+            lambda method, url, index: _http_error(
+                403, {"x-ratelimit-remaining": "0"}
+            )
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                mock.patch("time.sleep") as sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            with self.assertRaises(common.RateLimitError) as ctx:
+                publish_policy.list_watchdog_runs(client, self.policy)
+        self.assertEqual(
+            str(ctx.exception),
+            "GitHub API rate limited (HTTP 403) without usable reset header",
+        )
+        self.assertIsInstance(ctx.exception, common.PipelineError)
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(len(recorder.runs_calls()), 1)
+        sleep.assert_not_called()
+
+        validated_recorder = _PhysicalHTTP(
+            self.workflow_route_handler(
+                lambda method, url, index: _http_error(
+                    403, {"x-ratelimit-remaining": "0"}
+                )
+            )
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=validated_recorder) as validated_urlopen, \
+                mock.patch("time.sleep") as validated_sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            entries, error = publish_policy.list_validated_watchdog_runs(
+                client, self.policy
+            )
+        self.assertEqual(entries, [])
+        self.assertIsNotNone(error)
+        self.assertIn("without usable reset header", error)
+        self.assertEqual(validated_urlopen.call_count, 2)
+        self.assertEqual(len(validated_recorder.runs_calls()), 1)
+        validated_sleep.assert_not_called()
+
+    def test_persistent_429_client_retry_only_no_inventory_retry_or_confirmation(self):
+        client = self.make_client()
+        recorder = _PhysicalHTTP(
+            lambda method, url, index: _http_error(429, {"retry-after": "5"})
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                mock.patch("time.sleep") as sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            with self.assertRaises(common.RateLimitError) as ctx:
+                publish_policy.list_watchdog_runs(client, self.policy)
+        self.assertEqual(
+            str(ctx.exception),
+            "GitHub API rate limit persisted (HTTP 429)",
+        )
+        self.assertEqual(urlopen.call_count, 2)
+        self.assertEqual(len(recorder.runs_calls()), 2)
+        self.assertEqual(sleep.call_args_list, [mock.call(5.0)])
+
+        fetch_recorder = _PhysicalHTTP(
+            lambda method, url, index: _http_error(429, {"retry-after": "5"})
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=fetch_recorder) as fetch_urlopen, \
+                mock.patch("time.sleep") as fetch_sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            with self.assertRaises(common.RateLimitError) as fetch_ctx:
+                publish_policy._fetch_watchdog_inventory_query(
+                    client, self.policy, [("event", "workflow_dispatch")]
+                )
+        self.assertEqual(str(fetch_ctx.exception), "GitHub API rate limit persisted (HTTP 429)")
+        self.assertEqual(fetch_urlopen.call_count, 2)
+        self.assertEqual(len(fetch_recorder.runs_calls()), 2)
+        self.assertEqual(fetch_sleep.call_args_list, [mock.call(5.0)])
+
+        dispatch_recorder = _PhysicalHTTP(
+            self.workflow_route_handler(
+                lambda method, url, index: _http_error(429, {"retry-after": "5"})
+            )
+        )
+        sleeps = []
+        with mock.patch("urllib.request.urlopen", side_effect=dispatch_recorder) as dispatch_urlopen, \
+                mock.patch("time.sleep") as http_sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                client,
+                self.policy,
+                self.descriptor(),
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+                allow_existing=False,
+            )
+        self.assertFalse(result["confirmed"])
+        self.assertFalse(result["existing"])
+        self.assertIsNone(result["run_id"])
+        self.assertIn("existing_snapshot_failed", result["error"])
+        self.assertIn("rate limit persisted", result["error"])
+        self.assertEqual(sleeps, [])
+        self.assertEqual(len(dispatch_recorder.runs_calls()), 2)
+        self.assertEqual(dispatch_recorder.post_calls(), [])
+        self.assertEqual(dispatch_urlopen.call_count, 3)
+        self.assertEqual(http_sleep.call_args_list, [mock.call(5.0)])
+
+    def test_transport_error_exhausted_no_inventory_retry(self):
+        client = self.make_client()
+        recorder = _PhysicalHTTP(
+            lambda method, url, index: urllib.error.URLError("network down")
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                mock.patch("time.sleep") as sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            with self.assertRaises(common.TransportError) as ctx:
+                publish_policy.list_watchdog_runs(client, self.policy)
+        self.assertEqual(str(ctx.exception), "GitHub API request failed: URLError")
+        self.assertIsInstance(ctx.exception, common.PipelineError)
+        self.assertEqual(urlopen.call_count, common.DEFAULT_REQUEST_RETRIES)
+        self.assertEqual(urlopen.call_count, 3)
+        self.assertEqual(len(recorder.runs_calls()), 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+
+    def test_persistent_503_uses_three_client_attempts_without_inventory_retry(self):
+        client = self.make_client()
+        recorder = _PhysicalHTTP(
+            lambda method, url, index: _http_error(503)
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                mock.patch("time.sleep") as sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            with self.assertRaises(common.GitHubApiError) as ctx:
+                publish_policy.list_watchdog_runs(client, self.policy)
+        self.assertIn("returned HTTP 503", str(ctx.exception))
+        self.assertIsInstance(ctx.exception, common.PipelineError)
+        self.assertNotIsInstance(ctx.exception, common.TransportError)
+        self.assertEqual(urlopen.call_count, common.DEFAULT_REQUEST_RETRIES)
+        self.assertEqual(urlopen.call_count, 3)
+        self.assertEqual(len(recorder.runs_calls()), 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+
+    def test_api_error_403_non_rate_limit_and_invalid_json_no_inventory_retry(self):
+        client = self.make_client()
+        recorder = _PhysicalHTTP(
+            lambda method, url, index: _http_error(
+                403, {}, b'{"message": "forbidden"}'
+            )
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                mock.patch("time.sleep") as sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            with self.assertRaises(common.GitHubApiError) as ctx:
+                publish_policy.list_watchdog_runs(client, self.policy)
+        self.assertIn("returned HTTP 403", str(ctx.exception))
+        self.assertNotIsInstance(ctx.exception, common.RateLimitError)
+        self.assertNotIsInstance(ctx.exception, publish_policy.InventoryQueryInconsistent)
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(len(recorder.runs_calls()), 1)
+        sleep.assert_not_called()
+
+        invalid_json_recorder = _PhysicalHTTP(
+            lambda method, url, index: _FakeHTTPResponse(200, b"{not-json")
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=invalid_json_recorder) as invalid_urlopen, \
+                mock.patch("time.sleep") as invalid_sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            with self.assertRaises(common.GitHubApiError) as invalid_ctx:
+                publish_policy.list_watchdog_runs(client, self.policy)
+        self.assertIn("invalid JSON", str(invalid_ctx.exception))
+        self.assertNotIsInstance(
+            invalid_ctx.exception, publish_policy.InventoryQueryInconsistent
+        )
+        self.assertEqual(invalid_urlopen.call_count, 1)
+        self.assertEqual(len(invalid_json_recorder.runs_calls()), 1)
+        invalid_sleep.assert_not_called()
+
+    def test_malformed_page_response_is_api_error_read_once_without_restart(self):
+        client = self.make_client()
+        variants = [
+            ("missing_workflow_runs", {}),
+            ("non_dict", "not-a-dict"),
+            ("invalid_total_count", {"workflow_runs": [], "total_count": "5"}),
+        ]
+        for name, page2_payload in variants:
+            with self.subTest(variant=name):
+                def handler(method, url, index, payload=page2_payload):
+                    query = parse_qs(urlparse(url).query)
+                    page = int((query.get("page") or ["1"])[0])
+                    if page == 1:
+                        return _json_http_response(
+                            {
+                                "total_count": 150,
+                                "workflow_runs": [
+                                    {"id": 600000 + offset} for offset in range(100)
+                                ],
+                            }
+                        )
+                    return _json_http_response(payload)
+
+                recorder = _PhysicalHTTP(handler)
+                with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                        mock.patch("time.sleep") as sleep, \
+                        mock.patch("time.time", return_value=1000.0):
+                    with self.assertRaises(common.GitHubApiError) as ctx:
+                        publish_policy.list_watchdog_runs(client, self.policy)
+                self.assertEqual(
+                    str(ctx.exception), "invalid watchdog runs response on page 2"
+                )
+                self.assertNotIsInstance(
+                    ctx.exception, publish_policy.InventoryQueryInconsistent
+                )
+                self.assertEqual(urlopen.call_count, 2)
+                self.assertEqual(len(recorder.runs_calls()), 2)
+                pages = [
+                    int(parse_qs(urlparse(url).query)["page"][0])
+                    for _, url in recorder.calls
+                ]
+                self.assertEqual(pages, [1, 2])
+                sleep.assert_not_called()
+
+    def test_pagination_inconsistency_retries_both_complete_attempts_then_succeeds(self):
+        client = self.make_client()
+        page1_calls = 0
+
+        def handler(method, url, index):
+            nonlocal page1_calls
+            query = parse_qs(urlparse(url).query)
+            page = int((query.get("page") or ["1"])[0])
+            if page == 1:
+                page1_calls += 1
+                return _json_http_response(
+                    {"total_count": 2, "workflow_runs": [{"id": 1}]}
+                )
+            if page1_calls == 1:
+                return _json_http_response(
+                    {"total_count": 3, "workflow_runs": [{"id": 2}]}
+                )
+            return _json_http_response(
+                {"total_count": 2, "workflow_runs": [{"id": 2}]}
+            )
+
+        recorder = _PhysicalHTTP(handler)
+        with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                mock.patch("time.sleep") as sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            runs = publish_policy._fetch_watchdog_inventory_query(
+                client,
+                self.policy,
+                [("event", "workflow_dispatch")],
+                per_page=1,
+            )
+        self.assertEqual([int(run["id"]) for run in runs], [1, 2])
+        self.assertEqual(urlopen.call_count, 4)
+        pages = [
+            int(parse_qs(urlparse(url).query)["page"][0])
+            for _, url in recorder.calls
+        ]
+        self.assertEqual(pages, [1, 2, 1, 2])
+        self.assertEqual(page1_calls, 2)
+        sleep.assert_not_called()
+
+    def test_persistent_pagination_inconsistency_attempts_configured_queries(self):
+        client = self.make_client()
+        for attempts in (2, 3):
+            with self.subTest(attempts=attempts):
+                policy = copy.deepcopy(self.policy)
+                policy["break_glass"]["watchdog"]["inventory_query_attempts"] = attempts
+                pages = []
+
+                def handler(method, url, index):
+                    query = parse_qs(urlparse(url).query)
+                    page = int((query.get("page") or ["1"])[0])
+                    pages.append(page)
+                    if page == 1:
+                        return _json_http_response(
+                            {"total_count": 2, "workflow_runs": [{"id": 1}]}
+                        )
+                    return _json_http_response(
+                        {"total_count": 3, "workflow_runs": [{"id": 2}]}
+                    )
+
+                recorder = _PhysicalHTTP(handler)
+                with mock.patch("urllib.request.urlopen", side_effect=recorder) as urlopen, \
+                        mock.patch("time.sleep") as sleep, \
+                        mock.patch("time.time", return_value=1000.0):
+                    with self.assertRaises(common.PipelineError) as ctx:
+                        publish_policy._fetch_watchdog_inventory_query(
+                            client,
+                            policy,
+                            [("event", "workflow_dispatch")],
+                            per_page=1,
+                        )
+                self.assertNotIsInstance(
+                    ctx.exception, publish_policy.InventoryQueryInconsistent
+                )
+                self.assertEqual(
+                    str(ctx.exception),
+                    "watchdog runs inventory total_count changed on page 2: expected 2, got 3",
+                )
+                self.assertEqual(urlopen.call_count, attempts * 2)
+                self.assertEqual(pages, [1, 2] * attempts)
+                self.assertEqual(pages.count(1), attempts)
+                self.assertEqual(
+                    pages.count(1),
+                    policy["break_glass"]["watchdog"]["inventory_query_attempts"],
+                )
+                sleep.assert_not_called()
 
 
 class RateLimitWatchdogTests(WatchdogTestCase):
@@ -4859,16 +5602,161 @@ class RateLimitWatchdogTests(WatchdogTestCase):
             super().__init__(policy)
             self.fail_after_dispatch = fail_after_dispatch
             self.dispatched = False
+            self.runs_request_count = 0
 
         def request(self, method, path, payload=None, expected=(200,)):
             if method == "POST" and path.endswith("/dispatches"):
                 self.dispatched = True
             is_runs = method == "GET" and path.split("?", 1)[0].endswith("/runs")
             if is_runs and (not self.fail_after_dispatch or self.dispatched):
-                raise common.PipelineError(
+                self.runs_request_count += 1
+                raise common.RateLimitError(
                     "GitHub API rate limited (HTTP 429); wait 120.0s exceeds budget 60.0s"
                 )
             return super().request(method, path, payload, expected)
+
+    def test_rate_limit_error_never_produces_empty_inventory_or_positive_confirmation(self):
+        verify_attempts = int(
+            self.policy["break_glass"]["watchdog"]["verify_attempts"]
+        )
+        descriptor = {
+            "pr_number": BG5_PR,
+            "head_sha": BG5_SHA,
+            "expires_at": BG5_EXCEPTION["expires_at"],
+            "watchdog_key": BG5_KEY,
+            "chunk": 1,
+        }
+        with self.subTest(case="list_watchdog_runs_raises"):
+            api = self.RateLimitedRunsAPI(self.policy, fail_after_dispatch=False)
+            with self.assertRaises(common.RateLimitError) as ctx:
+                publish_policy.list_watchdog_runs(api, self.policy)
+            self.assertIn("rate limit", str(ctx.exception).lower())
+            self.assertEqual(api.runs_request_count, 1)
+        with self.subTest(case="list_validated_explicit_error"):
+            api = self.RateLimitedRunsAPI(self.policy, fail_after_dispatch=False)
+            entries, error = publish_policy.list_validated_watchdog_runs(
+                api, self.policy
+            )
+            self.assertEqual(entries, [])
+            self.assertIsNotNone(error)
+            self.assertIn("rate limit", error.lower())
+            self.assertEqual(api.runs_request_count, 1)
+        with self.subTest(case="watch_dedupe_fails_closed"):
+            self.api = self.RateLimitedRunsAPI(self.policy, fail_after_dispatch=False)
+            self.clock = FakeClock(self.start_now)
+            _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+            sleeps = []
+            watched = self.run_watch(
+                inputs, current_run_id=900, sleep_fn=sleeps.append
+            )
+            self.assertEqual(watched["action"], "publish_failure")
+            self.assertEqual(watched["reason"], "duplicate_check_failed")
+            self.assertEqual(watched["sleep_seconds"], 0)
+            self.assertNotIn("next_chunk", watched)
+            self.assertEqual(sleeps, [2.0, 2.0])
+            self.assertEqual(self.api.runs_request_count, verify_attempts)
+            self.assertEqual(self.api.statuses, [])
+            self.assertEqual(self.api.workflow_dispatches, [])
+            self.assertFalse(
+                any(status["state"] == "success" for status in self.api.statuses)
+            )
+        with self.subTest(case="publisher_dispatch_active_lookup"):
+            api = self.RateLimitedRunsAPI(self.policy, fail_after_dispatch=False)
+            sleeps = []
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                api,
+                self.policy,
+                descriptor,
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+            )
+            self.assertFalse(result["confirmed"])
+            self.assertFalse(result["existing"])
+            self.assertIsNone(result["run_id"])
+            self.assertIn("active_lookup_failed", result["error"])
+            self.assertIn("rate limit", result["error"].lower())
+            self.assertEqual(sleeps, [2.0, 2.0])
+            self.assertEqual(api.runs_request_count, verify_attempts)
+            self.assertEqual(api.workflow_dispatches, [])
+            self.assertFalse(any(method == "POST" for method, _ in api.calls))
+            self.assertEqual(api.statuses, [])
+        with self.subTest(case="publisher_dispatch_snapshot"):
+            api = self.RateLimitedRunsAPI(self.policy, fail_after_dispatch=False)
+            sleeps = []
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                api,
+                self.policy,
+                descriptor,
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+                allow_existing=False,
+            )
+            self.assertFalse(result["confirmed"])
+            self.assertIsNone(result["run_id"])
+            self.assertIn("existing_snapshot_failed", result["error"])
+            self.assertIn("rate limit", result["error"].lower())
+            self.assertEqual(sleeps, [])
+            self.assertEqual(api.runs_request_count, 1)
+            self.assertEqual(api.workflow_dispatches, [])
+            self.assertFalse(any(method == "POST" for method, _ in api.calls))
+            self.assertEqual(api.statuses, [])
+        with self.subTest(case="publisher_confirmation_after_dispatch"):
+            api = self.RateLimitedRunsAPI(self.policy, fail_after_dispatch=True)
+            sleeps = []
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                api,
+                self.policy,
+                descriptor,
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+                allow_existing=False,
+            )
+            self.assertFalse(result["confirmed"])
+            self.assertFalse(result["existing"])
+            self.assertIsNone(result["run_id"])
+            self.assertEqual(result["error"], "watchdog_runs_unreadable")
+            self.assertEqual(sleeps, [2.0])
+            self.assertEqual(api.runs_request_count, 2)
+            self.assertEqual(len(api.workflow_dispatches), 1)
+            self.assertEqual(api.statuses, [])
+            self.assertFalse(
+                any(status["state"] == "success" for status in api.statuses)
+            )
+        with self.subTest(case="chain_dispatch_rc1"):
+            self.api = self.RateLimitedRunsAPI(self.policy, fail_after_dispatch=False)
+            self.clock = FakeClock(self.start_now)
+            _exception, inputs = self.seed(expires_in_seconds=6 * 3600, chunk=2)
+            current = self.api.add_watchdog_run(
+                inputs["pr_number"],
+                inputs["head_sha"],
+                inputs["watchdog_key"],
+                1,
+                run_id=8100,
+                status="in_progress",
+                conclusion=None,
+            )
+            env = {**self.env_for(inputs), "WATCHDOG_RUN_ID": str(current["id"])}
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = break_glass_watchdog.main(
+                    ["--mode", "dispatch", "--security-dir", str(SECURITY_DIR)],
+                    client=self.api,
+                    now_fn=self.clock.now_fn,
+                    sleep_fn=lambda _seconds: None,
+                    env=env,
+                )
+            self.assertEqual(rc, 1)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["action"], "dispatch_failed")
+            self.assertFalse(payload["confirmed"])
+            self.assertIn("next_chunk_lookup_failed", payload["error"])
+            self.assertIn("rate limit", payload["error"].lower())
+            self.assertEqual(self.api.runs_request_count, verify_attempts)
+            self.assertEqual(self.api.workflow_dispatches, [])
+            self.assertFalse(
+                any(method == "POST" for method, _ in self.api.calls)
+            )
+            self.assertEqual(self.api.statuses, [])
 
     def test_rate_limit_during_watchdog_lookup_or_confirmation_fails_closed(self):
         _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
@@ -4886,6 +5774,7 @@ class RateLimitWatchdogTests(WatchdogTestCase):
             self.assertFalse(result["existing"])
             self.assertIsNone(result["run_id"])
             self.assertIn("active_lookup_failed", result["error"])
+            self.assertIn("rate limit", result["error"].lower())
             self.assertEqual(sleeps, [2.0, 2.0])
             self.assertEqual(api.workflow_dispatches, [])
             self.assertFalse(any(method == "POST" for method, _ in api.calls))
@@ -4904,6 +5793,7 @@ class RateLimitWatchdogTests(WatchdogTestCase):
             self.assertFalse(result["confirmed"])
             self.assertIsNone(result["run_id"])
             self.assertIn("existing_snapshot_failed", result["error"])
+            self.assertIn("rate limit", result["error"].lower())
             self.assertEqual(sleeps, [])
             self.assertEqual(api.workflow_dispatches, [])
             self.assertFalse(any(method == "POST" for method, _ in api.calls))

@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (  # noqa: E402
     ARTIFACT_DOWNLOAD_HTTP_REQUESTS,
     DEFAULT_REQUEST_RETRIES,
+    GitHubApiError,
     GitHubClient,
     PipelineError,
     atomic_write_json,
@@ -750,20 +751,15 @@ def _fetch_watchdog_inventory_query_once(
     expected_total: int | None = None
     for page in range(1, max_pages + 1):
         query = urllib.parse.urlencode(filters + [("per_page", str(per_page)), ("page", str(page))])
-        try:
-            data = client.request(
-                "GET",
-                f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?{query}",
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise InventoryQueryInconsistent(
-                f"watchdog runs page {page} unreadable: {type(exc).__name__}"
-            ) from exc
+        data = client.request(
+            "GET",
+            f"/repos/{client.repo}/actions/workflows/{workflow_file}/runs?{query}",
+        )
         if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
-            raise InventoryQueryInconsistent(f"invalid watchdog runs response on page {page}")
+            raise GitHubApiError(f"invalid watchdog runs response on page {page}")
         total_value = data.get("total_count")
         if isinstance(total_value, bool) or not isinstance(total_value, int) or total_value < 0:
-            raise InventoryQueryInconsistent(f"invalid watchdog runs response on page {page}")
+            raise GitHubApiError(f"invalid watchdog runs response on page {page}")
         if total_value > max_results:
             raise PipelineError(
                 f"watchdog runs inventory truncated: total_count {total_value} exceeds {max_results}"
