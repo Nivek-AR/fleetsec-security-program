@@ -204,7 +204,7 @@ internal sealed class BrokerCertificateAuthority : IDisposable
     private readonly RSA _caKey;
     private readonly X509Certificate2 _caCert;
 
-    private BrokerCertificateAuthority(RSA caKey, X509Certificate2 caCert)
+    private BrokerCertificateAuthority(RSA caKey, X509Certificate2 caCert) // gitleaks:allow false positive on parameter names; see suppressions.json
     {
         _caKey = caKey;
         _caCert = caCert;

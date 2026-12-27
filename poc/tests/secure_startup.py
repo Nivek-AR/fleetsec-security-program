@@ -162,7 +162,7 @@ def main() -> int:
             forged_status, _ = http_json(
                 "GET",
                 base + "/api/v1/auth/me",
-                headers={"Authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIzIiwidXNlcm5hbWUiOiJhZG1pbi5kZW1vIiwicm9sZSI6ImFkbWluIiwiaXNzIjoiZmVsdHNlYyIsImF1ZCI6ImZlbHRzZWMtYXBpIiwiZXhwIjo0MTAyNDQ0ODAwfQ."},
+                headers={"Authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIzIiwidXNlcm5hbWUiOiJhZG1pbi5kZW1vIiwicm9sZSI6ImFkbWluIiwiaXNzIjoiZmVsdHNlYyIsImF1ZCI6ImZlbHRzZWMtYXBpIiwiZXhwIjo0MTAyNDQ0ODAwfQ."},  # gitleaks:allow synthetic alg:none test vector
             )
         ok = (
             healthy

@@ -1,0 +1,14 @@
+// FleetSec code ownership.
+//
+// Two candidate-owned accounts demonstrate the technical control only: they are two identities
+// of the same person, not real separation of duties. They own every path that can alter a
+// security result, plus the whole repository so break-glass approvals are always verifiable.
+* @jeralingfree-alt @jeralingpro-alt
+
+/.github/CODEOWNERS @jeralingfree-alt @jeralingpro-alt
+/.github/workflows/ @jeralingfree-alt @jeralingpro-alt
+/.github/security/ @jeralingfree-alt @jeralingpro-alt
+/.github/ci/ @jeralingfree-alt @jeralingpro-alt
+/.pre-commit-config.yaml @jeralingfree-alt @jeralingpro-alt
+/.gitleaks.toml @jeralingfree-alt @jeralingpro-alt
+/docs/security-pipeline.md @jeralingfree-alt @jeralingpro-alt
