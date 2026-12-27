@@ -138,6 +138,32 @@ class BreakGlassValidationTests(unittest.TestCase):
         )
         self.assertTrue(self.validate())
 
+    def test_comment_after_approval_keeps_approval(self):
+        approver = self.policy["break_glass"]["approvers"][0]
+        self.client.reviews.append(
+            {
+                "id": 9998,
+                "state": "COMMENTED",
+                "commit_id": self.head,
+                "submitted_at": "2026-12-27T11:30:00Z",
+                "user": {"login": approver["login"], "id": approver["id"]},
+            }
+        )
+        self.assertEqual(self.validate(), [])
+
+    def test_dismissed_after_approval_invalidates_approval(self):
+        approver = self.policy["break_glass"]["approvers"][0]
+        self.client.reviews.append(
+            {
+                "id": 9997,
+                "state": "DISMISSED",
+                "commit_id": self.head,
+                "submitted_at": "2026-12-27T11:30:00Z",
+                "user": {"login": approver["login"], "id": approver["id"]},
+            }
+        )
+        self.assertTrue(self.validate())
+
     def test_closed_critical_issue_fails(self):
         self.client.issue["state"] = "closed"
         self.assertTrue(self.validate())

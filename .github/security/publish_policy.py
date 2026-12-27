@@ -371,8 +371,9 @@ def validate_exception(
             errors.append("break-glass cannot verify CODEOWNERS over zero changed files")
         reviews = client.paginate(f"/repos/{client.repo}/pulls/{pr['number']}/reviews")
         latest_by_user: dict[int, dict] = {}
+        state_changing = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
         for review in reviews:
-            if not isinstance(review, dict) or review.get("state") == "PENDING":
+            if not isinstance(review, dict) or review.get("state") not in state_changing:
                 continue
             user = review.get("user") or {}
             uid = user.get("id")
