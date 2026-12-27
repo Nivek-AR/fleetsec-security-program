@@ -13,6 +13,11 @@
     "publisher_workflow": ".github/workflows/security-policy.yml"
   },
   "status_context": "security-policy",
+  "api_limits": {
+    "scan_jobs_max_pages": 1,
+    "scan_artifacts_max_pages": 1,
+    "validation_max_pages": 2
+  },
   "required_jobs": [
     {
       "name": "build-and-test",
@@ -237,12 +242,13 @@
       "max_chunk_minutes": 330,
       "max_chunks": 5,
       "inventory_margin_hours": 2,
-      "inventory_max_pages": 10,
-      "inventory_max_results": 1000,
+      "inventory_max_pages": 2,
+      "inventory_max_results": 200,
+      "inventory_query_attempts": 2,
       "expiry_verify_margin_seconds": 30,
       "api_hourly_limit": 1000,
       "api_reserve_requests": 200,
-      "confirm_attempts": 10,
+      "confirm_attempts": 5,
       "confirm_delay_seconds": 2,
       "verify_attempts": 3,
       "verify_delay_seconds": 2

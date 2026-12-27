@@ -52,12 +52,18 @@ class FakeGitHubAPI:
         self.api_errors: list[str] = []
         self.watchdog_runs: list[dict] = []
         self.watchdog_runs_response: object = _UNSET
-        self.watchdog_page_failures: dict[int, Exception | str] = {}
-        self.watchdog_page_responses: dict[int, object] = {}
-        self.watchdog_query_failures: dict[str, Exception | str] = {}
-        self.watchdog_query_responses: dict[str, object] = {}
+        self.watchdog_page_failures: dict[object, Exception | str] = {}
+        self.watchdog_page_responses: dict[object, object] = {}
+        self.watchdog_query_failures: dict[object, Exception | str] = {}
+        self.watchdog_query_responses: dict[object, object] = {}
         self.watchdog_total_count_override: int | None = None
         self.watchdog_page_size: int | None = None
+        # R5 simulation hooks: per-page/attempt callbacks, call/attempt inspection.
+        self.watchdog_total_count_hook = None
+        self.watchdog_before_runs_page = None
+        self.watchdog_page_transform = None
+        self.watchdog_query_calls: list[dict] = []
+        self.watchdog_query_attempts: dict[tuple, int] = {}
         self.workflow_lookup_id = WATCHDOG_WORKFLOW_ID
         self.workflow_lookup_path: str | None = None
         self.workflow_lookup_response: object = _UNSET
@@ -368,30 +374,93 @@ class FakeGitHubAPI:
         except Exception:  # noqa: BLE001
             return True
 
+    @staticmethod
+    def _watchdog_query_text_matches(key: str, path: str, raw_query: str, decoded: str) -> bool:
+        return key in path or key in raw_query or key in decoded
+
+    def _watchdog_key_matches(self, key: object, context: dict) -> bool:
+        """Match a legacy page int, query substring, tuple of matchers, or callable."""
+        if isinstance(key, bool):
+            return False
+        if isinstance(key, int):
+            return key == context["page"]
+        if isinstance(key, str):
+            return self._watchdog_query_text_matches(
+                key, context["path"], context["raw_query"], context["decoded_query"]
+            )
+        if isinstance(key, tuple):
+            return all(self._watchdog_part_matches(part, context) for part in key)
+        if callable(key):
+            return bool(key(context))
+        return False
+
+    def _watchdog_part_matches(self, part: object, context: dict) -> bool:
+        if isinstance(part, bool):
+            return False
+        if isinstance(part, int):
+            return part == context["page"]
+        if isinstance(part, str):
+            return self._watchdog_query_text_matches(
+                part, context["path"], context["raw_query"], context["decoded_query"]
+            )
+        if callable(part):
+            return bool(part(context))
+        return False
+
+    @staticmethod
+    def _watchdog_response(value: object, context: dict) -> object:
+        if callable(value):
+            value = value(context)
+        return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+
     def _workflow_runs_page(self, path: str, raw_query: str, q: dict) -> dict:
         page = int((q.get("page") or ["1"])[0])
         per_page = int((q.get("per_page") or ["100"])[0])
         if self.watchdog_page_size is not None:
             per_page = int(self.watchdog_page_size)
+        decoded_query = unquote(raw_query)
+        filters = {
+            str(key): values[0]
+            for key, values in q.items()
+            if key not in ("page", "per_page") and values
+        }
+        filter_key = tuple(sorted((str(key), tuple(values)) for key, values in q.items() if key not in ("page", "per_page")))
+        if page == 1:
+            self.watchdog_query_attempts[filter_key] = self.watchdog_query_attempts.get(filter_key, 0) + 1
+        attempt = max(1, self.watchdog_query_attempts.get(filter_key, 0))
+        context = {
+            "api": self,
+            "path": path,
+            "raw_query": raw_query,
+            "decoded_query": decoded_query,
+            "q": q,
+            "filters": filters,
+            "filter_key": filter_key,
+            "page": page,
+            "per_page": per_page,
+            "attempt": attempt,
+        }
+        self.watchdog_query_calls.append(context)
         for key, failure in self.watchdog_query_failures.items():
-            if key in path or key in raw_query or key in unquote(raw_query):
+            if self._watchdog_key_matches(key, context):
                 if isinstance(failure, BaseException):
                     raise failure
                 raise common.PipelineError(str(failure))
-        if page in self.watchdog_page_failures:
-            failure = self.watchdog_page_failures[page]
-            if isinstance(failure, BaseException):
-                raise failure
-            raise common.PipelineError(str(failure))
-        if page in self.watchdog_page_responses:
-            response = self.watchdog_page_responses[page]
-            return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
+        for key, failure in self.watchdog_page_failures.items():
+            if self._watchdog_key_matches(key, context):
+                if isinstance(failure, BaseException):
+                    raise failure
+                raise common.PipelineError(str(failure))
+        for key, response in self.watchdog_page_responses.items():
+            if self._watchdog_key_matches(key, context):
+                return self._watchdog_response(response, context)
         if self.watchdog_runs_response is not _UNSET and page == 1:
-            response = self.watchdog_runs_response
-            return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
+            return self._watchdog_response(self.watchdog_runs_response, context)
         for key, response in self.watchdog_query_responses.items():
-            if key in path or key in raw_query or key in unquote(raw_query):
-                return copy.deepcopy(response) if isinstance(response, (dict, list)) else response
+            if self._watchdog_key_matches(key, context):
+                return self._watchdog_response(response, context)
+        if callable(self.watchdog_before_runs_page):
+            self.watchdog_before_runs_page(context)
         event = (q.get("event") or [None])[0]
         status = (q.get("status") or [None])[0]
         created_filter = (q.get("created") or [None])[0]
@@ -408,10 +477,26 @@ class FakeGitHubAPI:
                 continue
             filtered.append(run)
         total_count = len(filtered)
+        if callable(self.watchdog_total_count_hook):
+            override = self.watchdog_total_count_hook(context)
+            if override is not None:
+                total_count = int(override)
         if self.watchdog_total_count_override is not None:
             total_count = int(self.watchdog_total_count_override)
         start = max(0, (page - 1) * per_page)
         batch = filtered[start : start + per_page]
+        if callable(self.watchdog_page_transform):
+            transformed = self.watchdog_page_transform(context, copy.deepcopy(batch))
+            if isinstance(transformed, list):
+                batch = transformed
+            else:
+                batch = list(transformed)
+        context["total_count"] = total_count
+        context["returned_ids"] = [
+            int(run["id"])
+            for run in batch
+            if isinstance(run, dict) and isinstance(run.get("id"), int) and not isinstance(run.get("id"), bool)
+        ]
         return {
             "total_count": total_count,
             "workflow_runs": [copy.deepcopy(run) for run in batch],
@@ -618,6 +703,14 @@ class FakeGitHubAPI:
                 label = unquote(label)
             return self._issue_list(label)
         raise AssertionError(f"unexpected paginate {path}")
+
+    def paginate_strict(self, path: str, max_pages: int):
+        self.calls.append(("PAGINATE_STRICT", path))
+        results = self.paginate(path, max_pages=max_pages)
+        limit = max(1, int(max_pages)) * 100
+        if len(results) > limit:
+            raise common.PipelineError(f"GitHub paginated response exceeded {max_pages} pages")
+        return results
 
     def download_artifact_zip(self, artifact_id: int) -> bytes:
         self.calls.append(("DOWNLOAD", str(artifact_id)))

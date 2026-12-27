@@ -376,37 +376,179 @@ class WatchdogKeyTests(WatchdogTestCase):
 class WatchdogApiBudgetTests(WatchdogTestCase):
     def test_watchdog_api_budget_uses_real_policy_and_detects_excess(self):
         budget = publish_policy.watchdog_api_budget(self.policy)
-        self.assertEqual(budget["inventory_queries"], 6)
-        self.assertEqual(budget["pages_per_query"], 10)
-        self.assertEqual(budget["inventory_calls"], 60)
-        self.assertEqual(budget["per_poll"], 60)
-        self.assertEqual(budget["per_dispatch"], 722)
-        self.assertEqual(budget["chain_dispatch"], 723)
-        self.assertEqual(budget["per_chunk"], 559)
-        self.assertEqual(budget["publish_run"], 271)
-        self.assertEqual(budget["full_chain_calls"], 6951)
+        cfg = self.policy["break_glass"]["watchdog"]
+        bg = self.policy["break_glass"]
+        api_limits = self.policy["api_limits"]
+        transport = common.DEFAULT_REQUEST_RETRIES
+        artifact_http = common.ARTIFACT_DOWNLOAD_HTTP_REQUESTS
+        pages_per_query = min(
+            max(1, int(cfg["inventory_max_pages"])),
+            max(1, math.ceil(max(1, int(cfg["inventory_max_results"])) / 100)),
+        )
+        query_attempts = max(1, int(cfg["inventory_query_attempts"]))
+        inventory_queries_all = 1 + len(publish_policy.ACTIVE_WATCHDOG_STATUSES)
+        inventory_all_http = inventory_queries_all * pages_per_query * transport * query_attempts
+        inventory_window_http = pages_per_query * transport * query_attempts
+        resolve_http = transport
+        verify_attempts = max(1, int(cfg["verify_attempts"]))
+        confirm_attempts = max(1, int(cfg["confirm_attempts"]))
+        per_poll = inventory_window_http
+        snapshot_http = inventory_all_http
+        per_dispatch = max(
+            resolve_http
+            + inventory_all_http
+            + snapshot_http
+            + transport
+            + confirm_attempts * per_poll,
+            resolve_http + verify_attempts * inventory_all_http,
+            resolve_http + inventory_all_http + snapshot_http,
+        )
+        chain_dispatch = max(
+            resolve_http
+            + transport
+            + inventory_all_http
+            + snapshot_http
+            + transport
+            + confirm_attempts * per_poll,
+            resolve_http + transport + verify_attempts * inventory_all_http,
+        )
+        reload_http = verify_attempts * 2 * transport
+        jobs_pages = max(1, int(api_limits["scan_jobs_max_pages"]))
+        artifacts_pages = max(1, int(api_limits["scan_artifacts_max_pages"]))
+        validation_pages = max(1, int(api_limits["validation_max_pages"]))
+        downloads = len(self.policy["required_jobs"]) + len(self.policy.get("extra_artifacts", []))
+        approvers = len(bg["approvers"])
+        eval_logical = (
+            1
+            + 1
+            + jobs_pages
+            + artifacts_pages
+            + 1
+            + 1
+            + validation_pages
+            + validation_pages
+            + approvers * 2
+        )
+        eval_attempt_http = eval_logical * transport + downloads * artifact_http
+        eval_http = verify_attempts * eval_attempt_http
+        duplicate_success = resolve_http + inventory_all_http
+        duplicate_error = verify_attempts * (resolve_http + inventory_all_http)
+        chunk_watch_http = max(
+            duplicate_success + reload_http + eval_http + reload_http + eval_http,
+            duplicate_error,
+        )
+        publish_status_http = (1 + 20 + 1) * transport
+        publish_run_http = reload_http + eval_http + publish_status_http
+        plan_http = eval_attempt_http + transport
+        workflow_plan_http = plan_http + (1 + 20) * transport
+        chunks = max(1, int(cfg["max_chunks"]))
+        chain_hours = chunks * int(cfg["max_chunk_minutes"]) / 60.0
+        full_chain_http = (
+            per_dispatch
+            + chunks * chunk_watch_http
+            + (chunks - 1) * chain_dispatch
+            + 2 * publish_run_http
+        )
+        final_revalidation_http = reload_http + eval_http
+        next_chunk_start_http = duplicate_success + reload_http + eval_http
+        peak_chain_tail = final_revalidation_http + chain_dispatch + next_chunk_start_http
+        publish_revalidation_http = resolve_http + inventory_all_http
+        publisher_run_http = workflow_plan_http + per_dispatch + publish_revalidation_http + publish_status_http
+        peak_initial = publisher_run_http + next_chunk_start_http
+        max_single = max(
+            per_poll,
+            per_dispatch,
+            chain_dispatch,
+            chunk_watch_http,
+            publish_run_http,
+            workflow_plan_http,
+        )
+        hourly_limit = max(1, int(cfg["api_hourly_limit"]))
+        reserve = max(0, int(cfg["api_reserve_requests"]))
+        expected = {
+            "transport_attempts": transport,
+            "artifact_http_requests": artifact_http,
+            "inventory_queries_all": inventory_queries_all,
+            "pages_per_query": pages_per_query,
+            "query_attempts": query_attempts,
+            "inventory_all_http": inventory_all_http,
+            "inventory_window_http": inventory_window_http,
+            "per_poll": per_poll,
+            "per_dispatch": per_dispatch,
+            "chain_dispatch": chain_dispatch,
+            "per_chunk": chunk_watch_http,
+            "publish_run": publish_run_http,
+            "workflow_plan": workflow_plan_http,
+            "final_revalidation": final_revalidation_http,
+            "next_chunk_start": next_chunk_start_http,
+            "peak_chain_tail": peak_chain_tail,
+            "peak_initial": peak_initial,
+            "max_single": max_single,
+            "full_chain_calls": full_chain_http,
+            "chain_hours": chain_hours,
+            "hourly_limit": hourly_limit,
+            "reserve_requests": reserve,
+            "margin_single_operation": hourly_limit - max_single,
+            "available_for_other_workflows": hourly_limit - max_single - reserve,
+        }
+        for field, value in expected.items():
+            self.assertEqual(budget[field], value, field)
+
+        self.assertEqual(budget["transport_attempts"], 3)
+        self.assertEqual(budget["artifact_http_requests"], 2)
+        self.assertEqual(budget["inventory_queries_all"], 6)
+        self.assertEqual(budget["pages_per_query"], 2)
+        self.assertEqual(budget["query_attempts"], 2)
+        self.assertEqual(budget["inventory_all_http"], 72)
+        self.assertEqual(budget["inventory_window_http"], 12)
+        self.assertEqual(budget["per_poll"], 12)
+        self.assertEqual(budget["per_dispatch"], 219)
+        self.assertEqual(budget["chain_dispatch"], 222)
+        self.assertEqual(budget["per_chunk"], 519)
+        self.assertEqual(budget["publish_run"], 288)
+        self.assertEqual(budget["workflow_plan"], 134)
+        self.assertEqual(budget["final_revalidation"], 222)
+        self.assertEqual(budget["next_chunk_start"], 297)
+        self.assertEqual(budget["peak_chain_tail"], 741)
+        self.assertEqual(budget["peak_initial"], 791)
+        self.assertEqual(budget["max_single"], 519)
+        self.assertEqual(budget["full_chain_calls"], 4278)
         self.assertAlmostEqual(budget["chain_hours"], 27.5)
         self.assertEqual(budget["hourly_limit"], 1000)
         self.assertEqual(budget["reserve_requests"], 200)
-        self.assertEqual(budget["margin_single_operation"], 278)
-        self.assertEqual(budget["available_for_other_workflows"], 78)
+        self.assertEqual(budget["margin_single_operation"], 481)
+        self.assertEqual(budget["available_for_other_workflows"], 281)
 
         available = budget["hourly_limit"] - budget["reserve_requests"]
-        for key in ("per_poll", "per_dispatch", "per_chunk"):
+        for key in ("max_single", "peak_chain_tail", "peak_initial"):
             self.assertLessEqual(budget[key], available, key)
-        self.assertGreaterEqual(budget["margin_single_operation"], budget["reserve_requests"])
         self.assertLessEqual(
             budget["full_chain_calls"],
             available * math.ceil(budget["chain_hours"]),
         )
         self.assertGreaterEqual(budget["available_for_other_workflows"], 0)
 
-        overloaded = copy.deepcopy(self.policy)
-        overloaded["break_glass"]["watchdog"]["confirm_attempts"] = 50
-        exceeded = publish_policy.watchdog_api_budget(overloaded)
-        self.assertGreater(exceeded["per_dispatch"], available)
-        self.assertLess(exceeded["margin_single_operation"], exceeded["reserve_requests"])
-        self.assertLess(exceeded["available_for_other_workflows"], 0)
+        overload_cases = (
+            ("confirm_attempts", {"confirm_attempts": 20}),
+            (
+                "inventory_pages_results",
+                {"inventory_max_pages": 3, "inventory_max_results": 400},
+            ),
+            ("query_attempts", {"inventory_query_attempts": 3}),
+        )
+        for label, changes in overload_cases:
+            with self.subTest(overload=label):
+                overloaded = copy.deepcopy(self.policy)
+                overloaded["break_glass"]["watchdog"].update(changes)
+                exceeded = publish_policy.watchdog_api_budget(overloaded)
+                self.assertGreater(
+                    max(
+                        exceeded["max_single"],
+                        exceeded["peak_chain_tail"],
+                        exceeded["peak_initial"],
+                    ),
+                    available,
+                )
 
 
 class WatchdogWatchTests(WatchdogTestCase):
@@ -637,6 +779,67 @@ class WatchdogWatchTests(WatchdogTestCase):
                 self.assertEqual(self.api.statuses, [])
                 self.assertEqual(self.api.workflow_dispatches, [])
 
+    def test_watch_omitted_old_active_watcher_not_duplicate_and_never_publishes_success(self):
+        """Omitted old active watcher skips dedupe (duplicate watcher possible), never success."""
+        for case in ("chain", "publish_failure"):
+            with self.subTest(case=case):
+                self.api = FakeGitHubAPI(self.policy)
+                self.clock = FakeClock(self.start_now)
+                _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+                old_created = self.iso(self.start_now - timedelta(days=4))
+                old_active = self.api.add_watchdog_run(
+                    inputs["pr_number"],
+                    inputs["head_sha"],
+                    inputs["watchdog_key"],
+                    inputs["chunk"],
+                    status="waiting",
+                    conclusion=None,
+                    run_id=500,
+                    created_at=old_created,
+                )
+                api = self.api
+
+                def transition_before_waiting_query(context):
+                    if (
+                        context["filters"].get("status") == "waiting"
+                        and old_active.get("status") == "waiting"
+                    ):
+                        old_active["status"] = "completed"
+                        old_active["conclusion"] = "failure"
+
+                api.watchdog_before_runs_page = transition_before_waiting_query
+                if case == "publish_failure":
+                    api.runs.clear()
+                result = self.run_watch(inputs, current_run_id=900)
+                self.assertNotEqual(result["action"], "duplicate")
+                self.assertNotEqual(result["action"], "success")
+                self.assertEqual(api.workflow_dispatches, [])
+                self.assertFalse(any(status["state"] == "success" for status in api.statuses))
+                self.assertFalse(
+                    any(
+                        old_active["id"] in call.get("returned_ids", [])
+                        for call in api.watchdog_query_calls
+                    )
+                )
+                if case == "chain":
+                    self.assertEqual(result["action"], "chain")
+                    self.assertEqual(result["next_chunk"], 2)
+                    self.assertEqual(self.clock.sleeps, [19800])
+                    self.assertEqual(api.statuses, [])
+                else:
+                    self.assertEqual(result["action"], "publish_failure")
+                    self.assertIn("missing Security Scan run for head", result["reason"])
+                    self.assertNotIn("next_chunk", result)
+                    self.assertEqual(api.statuses, [])
+                    published = self.run_publish(inputs, reason=result["reason"])
+                    self.assertEqual(published["action"], "published")
+                    self.assertEqual(published["state"], "failure")
+                    self.assertTrue(api.statuses)
+                    self.assertTrue(all(status["sha"] == HEAD for status in api.statuses))
+                    self.assertEqual(api.statuses[-1]["state"], "failure")
+                    self.assertIn("missing Security Scan run for head", api.statuses[-1]["description"])
+                    self.assertFalse(any(status["state"] == "success" for status in api.statuses))
+
     def test_failed_lower_id_run_does_not_block_recovery_watcher(self):
         _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
         self.api.add_watchdog_run(
@@ -679,7 +882,25 @@ class WatchdogWatchTests(WatchdogTestCase):
         result = self.run_watch(inputs, current_run_id=900)
         self.assertEqual(result["action"], "chain")
         self.assertEqual(result["next_chunk"], 2)
-        self.assertEqual(self.clock.sleeps, [2, 19800])
+        self.assertEqual(self.clock.sleeps, [19800])
+        window_gets = [
+            path
+            for method, path in self.api.calls
+            if method == "GET"
+            and "/actions/workflows/break-glass-watchdog.yml/runs" in path
+            and "created=" in path
+        ]
+        self.assertEqual(len(window_gets), 2)
+        self.assertTrue(all("page=1" in path for path in window_gets))
+        window_calls = [
+            call
+            for call in self.api.watchdog_query_calls
+            if "created" in call["filters"]
+        ]
+        self.assertEqual(
+            [(call["page"], call["attempt"]) for call in window_calls],
+            [(1, 1)],
+        )
 
     def test_temporary_policy_evaluation_failure_retries_and_continues(self):
         _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
@@ -1213,6 +1434,59 @@ class WatchdogSupervisorTests(WatchdogTestCase):
         self.assertEqual(result["reason"], "active_watcher_exists")
         self.assertEqual(self.api.statuses, [])
 
+    def test_supervisor_omitted_old_active_watcher_publishes_failure_on_exact_sha(self):
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.api = FakeGitHubAPI(self.policy)
+                self.clock = FakeClock(self.start_now)
+                _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+                supervised = self.api.add_watchdog_run(
+                    inputs["pr_number"],
+                    inputs["head_sha"],
+                    inputs["watchdog_key"],
+                    inputs["chunk"],
+                    status="completed",
+                    conclusion=conclusion,
+                    run_id=700,
+                )
+                old_created = self.iso(self.start_now - timedelta(days=4))
+                old_active = self.api.add_watchdog_run(
+                    inputs["pr_number"],
+                    inputs["head_sha"],
+                    inputs["watchdog_key"],
+                    2,
+                    status="waiting",
+                    conclusion=None,
+                    run_id=701,
+                    created_at=old_created,
+                )
+                api = self.api
+
+                def transition_before_waiting_query(context):
+                    if (
+                        context["filters"].get("status") == "waiting"
+                        and old_active.get("status") == "waiting"
+                    ):
+                        old_active["status"] = "completed"
+                        old_active["conclusion"] = "failure"
+
+                api.watchdog_before_runs_page = transition_before_waiting_query
+                result = self.run_supervise(supervised["id"])
+                self.assertEqual(result["action"], "published")
+                self.assertEqual(result["state"], "failure")
+                self.assertIn(conclusion, result["description"])
+                self.assertEqual(len(api.statuses), 1)
+                self.assertEqual(api.statuses[-1]["state"], "failure")
+                self.assertEqual(api.statuses[-1]["sha"], HEAD)
+                self.assertTrue(all(status["sha"] == HEAD for status in api.statuses))
+                self.assertFalse(any(status["state"] == "success" for status in api.statuses))
+                self.assertFalse(
+                    any(
+                        old_active["id"] in call.get("returned_ids", [])
+                        for call in api.watchdog_query_calls
+                    )
+                )
+
     def test_supervisor_unreadable_run_and_pr_fail_visible(self):
         with self.subTest("run_unreadable"):
             self.api = FakeGitHubAPI(self.policy)
@@ -1555,6 +1829,209 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         self.assertEqual(sent["expires_at"], BG5_EXCEPTION["expires_at"])
         self.assertEqual(sent["watchdog_key"], BG5_KEY)
         self.assertEqual(sent["chunk"], "1")
+
+    def _assert_confirmation_poll_window_only(self, api: FakeGitHubAPI) -> None:
+        calls = list(api.calls)
+        dispatch_index = next(
+            index
+            for index, (method, path) in enumerate(calls)
+            if method == "POST" and path.endswith("/dispatches")
+        )
+        pre_runs = [
+            path
+            for method, path in calls[:dispatch_index]
+            if method == "GET" and "break-glass-watchdog.yml/runs" in path
+        ]
+        post_runs = [
+            path
+            for method, path in calls[dispatch_index + 1 :]
+            if method == "GET" and "break-glass-watchdog.yml/runs" in path
+        ]
+        self.assertTrue(pre_runs)
+        self.assertTrue(post_runs)
+        pre_queries = [parse_qs(urlparse(path).query) for path in pre_runs]
+        self.assertTrue(
+            any(
+                "created" in query
+                and "status" not in query
+                and query.get("event") == ["workflow_dispatch"]
+                for query in pre_queries
+            )
+        )
+        pre_statuses = {
+            query["status"][0] for query in pre_queries if "status" in query
+        }
+        self.assertEqual(pre_statuses, publish_policy.ACTIVE_WATCHDOG_STATUSES)
+        for path in post_runs:
+            query = parse_qs(urlparse(path).query)
+            self.assertEqual(query.get("event"), ["workflow_dispatch"])
+            self.assertIn("created", query)
+            self.assertNotIn("status", query)
+
+    def test_confirmation_poll_uses_only_created_window_query_publisher_and_chain(self):
+        with self.subTest(dispatch="publisher"):
+            self.seed_bg5()
+            sleeps = []
+            result = publish_policy.dispatch_and_confirm_watchdog(
+                self.api,
+                self.policy,
+                self.descriptor(),
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+            )
+            self.assertTrue(result["confirmed"])
+            self.assertFalse(result["existing"])
+            self.assertEqual(result["run_id"], 9000)
+            self.assertEqual(sleeps, [])
+            self._assert_confirmation_poll_window_only(self.api)
+
+        with self.subTest(dispatch="chain"):
+            self.seed_bg5()
+            self.api.watchdog_runs.append(copy.deepcopy(self.fixture))
+            inputs_next = {
+                "pr_number": BG5_PR,
+                "head_sha": BG5_SHA,
+                "expires_at": BG5_EXCEPTION["expires_at"],
+                "watchdog_key": BG5_KEY,
+                "chunk": 2,
+            }
+            env = {
+                **self.env_for(inputs_next),
+                "WATCHDOG_RUN_ID": str(BG5_RUN_ID),
+            }
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = break_glass_watchdog.main(
+                    ["--mode", "dispatch", "--security-dir", str(SECURITY_DIR)],
+                    client=self.api,
+                    now_fn=self.clock.now_fn,
+                    sleep_fn=lambda _seconds: None,
+                    env=env,
+                )
+            self.assertEqual(rc, 0)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["action"], "dispatched")
+            self.assertTrue(result["confirmed"])
+            self.assertFalse(result["existing"])
+            self.assertEqual(result["run_id"], 9000)
+            self._assert_confirmation_poll_window_only(self.api)
+
+    def test_confirmation_poll_window_only_confirms_new_run_without_status_query(self):
+        self.seed_bg5()
+        old_id = 52150000000
+        old_created = self.iso_from(self.clock.now - timedelta(days=10))
+        old_active = self.make_valid_fixture_run(run_id=old_id, created_at=old_created)
+        old_active["status"] = "in_progress"
+        old_active["conclusion"] = None
+        self.api.watchdog_runs.append(copy.deepcopy(old_active))
+        post_dispatch_calls: list[dict] = []
+        unexpected_status_queries: list[dict] = []
+
+        def observe_runs_query(context):
+            if self.api.workflow_dispatches:
+                post_dispatch_calls.append(context)
+                if "status" in context["filters"]:
+                    unexpected_status_queries.append(context)
+                    raise common.PipelineError("unexpected status query after dispatch")
+
+        self.api.watchdog_before_runs_page = observe_runs_query
+        sleeps = []
+        result = publish_policy.dispatch_and_confirm_watchdog(
+            self.api,
+            self.policy,
+            self.descriptor(),
+            sleep_fn=sleeps.append,
+            max_attempts=2,
+            allow_existing=False,
+        )
+        self.assertTrue(result["confirmed"])
+        self.assertFalse(result["existing"])
+        self.assertEqual(result["run_id"], 9000)
+        self.assertNotEqual(result["run_id"], old_id)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(unexpected_status_queries, [])
+        self.assertTrue(post_dispatch_calls)
+        for call in post_dispatch_calls:
+            self.assertIn("created", call["filters"])
+            self.assertNotIn("status", call["filters"])
+            self.assertEqual(call["filters"].get("event"), "workflow_dispatch")
+        self.assertTrue(any(9000 in call.get("returned_ids", []) for call in post_dispatch_calls))
+        self.assertFalse(any(old_id in call.get("returned_ids", []) for call in post_dispatch_calls))
+
+    def test_snapshot_omitted_old_active_cannot_be_falsely_confirmed_and_publishes_failure(self):
+        self.seed_bg5()
+        old_id = 52150000000
+        old_created = self.iso_from(self.clock.now - timedelta(days=10))
+        old_active = self.make_valid_fixture_run(run_id=old_id, created_at=old_created)
+        old_active["status"] = "waiting"
+        old_active["conclusion"] = None
+        self.api.watchdog_runs.append(old_active)
+        api = self.api
+
+        def transition_before_waiting_query(context):
+            if (
+                context["filters"].get("status") == "waiting"
+                and old_active.get("status") == "waiting"
+            ):
+                old_active["status"] = "completed"
+                old_active["conclusion"] = "failure"
+
+        api.watchdog_before_runs_page = transition_before_waiting_query
+        api.dispatch_creates_run = False
+        plan = publish_policy.build_plan(
+            api,
+            self.policy,
+            "pull_request_review",
+            {"pull_request": {"number": BG5_PR}},
+            common.iso_now(),
+        )
+        self.assertEqual(plan["items"][0]["state"], "success")
+        confirmations = publish_policy.dispatch_plan_confirmations(
+            api, self.policy, plan, sleep_fn=lambda _seconds: None
+        )
+        self.assertEqual(len(confirmations), 1)
+        self.assertFalse(confirmations[0]["confirmed"])
+        self.assertFalse(confirmations[0]["existing"])
+        self.assertIsNone(confirmations[0]["run_id"])
+        self.assertEqual(confirmations[0]["error"], "watchdog_run_not_visible")
+        self.assertEqual(len(api.workflow_dispatches), 1)
+        self.assertEqual(len(api.watchdog_runs), 1)
+        self.assertEqual(api.watchdog_runs[0]["id"], old_id)
+        self.assertEqual(api.watchdog_runs[0]["status"], "completed")
+        self.assertEqual(api.watchdog_runs[0]["conclusion"], "failure")
+        self.assertFalse(
+            any(
+                old_id in call.get("returned_ids", [])
+                for call in api.watchdog_query_calls
+            )
+        )
+        calls = list(api.calls)
+        dispatch_index = next(
+            index
+            for index, (method, path) in enumerate(calls)
+            if method == "POST" and path.endswith("/dispatches")
+        )
+        post_poll_queries = [
+            parse_qs(urlparse(path).query)
+            for method, path in calls[dispatch_index + 1 :]
+            if method == "GET" and "break-glass-watchdog.yml/runs" in path
+        ]
+        self.assertEqual(len(post_poll_queries), 5)
+        for query in post_poll_queries:
+            self.assertEqual(query.get("event"), ["workflow_dispatch"])
+            self.assertIn("created", query)
+            self.assertNotIn("status", query)
+        published = publish_policy.publish_plan(api, self.policy, plan, confirmations)
+        self.assertEqual(published["results"][0]["state"], "failure")
+        self.assertEqual(published["results"][0]["watchdog"], "not_confirmed")
+        self.assertTrue(api.statuses)
+        self.assertTrue(all(status["sha"] == BG5_SHA for status in api.statuses))
+        self.assertFalse(any(status["state"] == "success" for status in api.statuses))
+        self.assertEqual(api.statuses[-1]["state"], "failure")
+        self.assertIn(
+            "blocked: break-glass watchdog not confirmed",
+            api.statuses[-1]["description"],
+        )
 
     def test_real_fixture_publisher_reuses_existing_active_run_without_dispatch(self):
         _exception, inputs = self.seed_bg5()
@@ -2717,9 +3194,12 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
             "watchdog_key": BG5_KEY,
             "chunk": 1,
         }
-        for label, fixture_index in (("later_page", 150), ("last_page", 249)):
+        for label, fixture_index, total in (
+            ("later_page", 150, 200),
+            ("last_page", 149, 150),
+        ):
             with self.subTest(case=label):
-                runs = self.inventory_with_fixture_at(fixture_index, total=250)
+                runs = self.inventory_with_fixture_at(fixture_index, total=total)
                 api = FakeGitHubAPI(self.policy)
                 api.watchdog_runs = copy.deepcopy(runs)
                 entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
@@ -2727,6 +3207,12 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
                 self.assertEqual([entry["run"]["id"] for entry in entries], [BG5_RUN_ID])
                 self.assertEqual(entries[0]["identity"], expected_identity)
                 self.assertTrue(
+                    any(
+                        method == "GET" and "page=2" in path
+                        for method, path in api.calls
+                    )
+                )
+                self.assertFalse(
                     any(
                         method == "GET" and "page=3" in path
                         for method, path in api.calls
@@ -2751,7 +3237,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
                 self.assertFalse(any(method == "POST" for method, _ in existing_api.calls))
 
         _exception, inputs = self.seed_bg5()
-        self.api.watchdog_runs = self.inventory_with_fixture_at(249, total=250)
+        self.api.watchdog_runs = self.inventory_with_fixture_at(149, total=150)
         result = self.run_watch(inputs, current_run_id=BG5_RUN_ID + 1)
         self.assertEqual(result["action"], "duplicate")
         self.assertEqual(result["reason"], "duplicate")
@@ -2792,7 +3278,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         filler = [self.make_filler_run(600000 + index) for index in range(150)]
         api = FakeGitHubAPI(self.policy)
         api.watchdog_runs = copy.deepcopy(filler)
-        api.watchdog_page_failures[2] = common.PipelineError("simulated page 2 failure")
+        api.watchdog_page_failures[(2, "created=")] = common.PipelineError("simulated page 2 failure")
         entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
         self.assertEqual(entries, [])
         self.assertEqual(
@@ -2812,7 +3298,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
 
         dedupe_api = FakeGitHubAPI(self.policy)
         dedupe_api.watchdog_runs = copy.deepcopy(filler)
-        dedupe_api.watchdog_page_failures[2] = common.PipelineError("simulated page 2 failure")
+        dedupe_api.watchdog_page_failures[(2, "created=")] = common.PipelineError("simulated page 2 failure")
         sleeps = []
         result = break_glass_watchdog.run_watch(
             dedupe_api,
@@ -2832,7 +3318,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
 
         snapshot_api = FakeGitHubAPI(self.policy)
         snapshot_api.watchdog_runs = copy.deepcopy(filler)
-        snapshot_api.watchdog_page_failures[2] = common.PipelineError("simulated page 2 failure")
+        snapshot_api.watchdog_page_failures[(2, "created=")] = common.PipelineError("simulated page 2 failure")
         sleeps = []
         snapshot = publish_policy.dispatch_and_confirm_watchdog(
             snapshot_api,
@@ -2933,6 +3419,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
     def test_inventory_page_limit_exceeded_fails_closed_everywhere(self):
         policy = copy.deepcopy(self.policy)
         policy["break_glass"]["watchdog"]["inventory_max_pages"] = 2
+        policy["break_glass"]["watchdog"]["inventory_max_results"] = 1000
         runs = [self.make_filler_run(600000 + index) for index in range(201)]
         inputs = {
             "pr_number": BG5_PR,
@@ -3154,32 +3641,41 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         self.assertEqual(self.api.statuses, [])
         self.assertEqual(self.api.workflow_dispatches, [])
 
-    def test_inventory_deduplicates_runs_across_pages_without_dropping_distinct(self):
-        duplicate = self.make_filler_run(700001)
-        page1 = [copy.deepcopy(duplicate)] + [
-            self.make_filler_run(700100 + index) for index in range(99)
-        ]
-        page2 = [copy.deepcopy(duplicate)] + [
-            self.make_filler_run(700200 + index) for index in range(98)
-        ]
-        page2.append(self.make_valid_fixture_run())
+    def test_inventory_duplicate_run_id_across_pages_fails_closed_without_partial(self):
+        runs = [self.make_filler_run(700100 + index) for index in range(150)]
+        duplicate_id = int(runs[10]["id"])
+        runs[120] = copy.deepcopy(runs[10])
         api = FakeGitHubAPI(self.policy)
-        api.watchdog_runs = page1 + page2
+        api.watchdog_runs = copy.deepcopy(runs)
 
-        runs = publish_policy.list_watchdog_runs(api, self.policy, raise_errors=True)
-        ids = [int(run["id"]) for run in runs]
-        self.assertEqual(len(ids), 199)
-        self.assertEqual(len(set(ids)), 199)
-        self.assertEqual(ids[0], 700001)
-        self.assertEqual(ids.count(700001), 1)
-        expected_ids = {
-            700001,
-            *range(700100, 700199),
-            *range(700200, 700298),
-            BG5_RUN_ID,
-        }
-        self.assertEqual(set(ids), expected_ids)
+        message = f"watchdog runs inventory duplicate run id {duplicate_id} on page 2"
+        with self.assertRaises(common.PipelineError) as ctx:
+            publish_policy.list_watchdog_runs(api, self.policy)
+        self.assertEqual(str(ctx.exception), message)
+        window_calls = [
+            call
+            for call in api.watchdog_query_calls
+            if "created" in call["filters"]
+        ]
+        self.assertEqual(
+            [(call["page"], call["attempt"]) for call in window_calls],
+            [(1, 1), (2, 1), (1, 2), (2, 2)],
+        )
+        entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
+        self.assertEqual(entries, [])
+        self.assertEqual(error, f"runs_unreadable: {message}")
 
+    def test_inventory_distinct_runs_across_pages_returned_once(self):
+        runs = [self.make_filler_run(700100 + index) for index in range(149)]
+        runs.insert(130, self.make_valid_fixture_run())
+        api = FakeGitHubAPI(self.policy)
+        api.watchdog_runs = copy.deepcopy(runs)
+
+        result = publish_policy.list_watchdog_runs(api, self.policy, raise_errors=True)
+        ids = [int(run["id"]) for run in result]
+        self.assertEqual(len(ids), 150)
+        self.assertEqual(len(set(ids)), 150)
+        self.assertEqual(ids.count(BG5_RUN_ID), 1)
         entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
         self.assertIsNone(error)
         self.assertEqual([entry["run"]["id"] for entry in entries], [BG5_RUN_ID])
@@ -3277,69 +3773,65 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         )
 
     def test_inventory_total_count_over_limit_fails_closed_everywhere(self):
-        self.api = FakeGitHubAPI(self.policy)
-        _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
-        self.api.watchdog_runs.extend(
-            self.make_filler_run(600000 + index) for index in range(1000)
-        )
-        self.api.watchdog_total_count_override = 1001
-        with self.assertRaises(common.PipelineError) as ctx:
-            publish_policy.list_watchdog_runs(self.api, self.policy)
-        self.assertEqual(
-            str(ctx.exception),
-            "watchdog runs inventory truncated: total_count 1001 exceeds 1000",
-        )
-        with self.assertRaises(common.PipelineError) as ctx:
-            publish_policy.list_watchdog_runs(self.api, self.policy, raise_errors=True)
-        self.assertEqual(
-            str(ctx.exception),
-            "watchdog runs inventory truncated: total_count 1001 exceeds 1000",
-        )
-        entries, error = publish_policy.list_validated_watchdog_runs(self.api, self.policy)
-        self.assertEqual(entries, [])
-        self.assertEqual(
-            error,
-            "runs_unreadable: watchdog runs inventory truncated: total_count 1001 exceeds 1000",
-        )
-        sleeps = []
-        result = break_glass_watchdog.run_watch(
-            self.api,
-            self.policy,
-            inputs,
-            now_fn=self.clock.now_fn,
-            sleep_fn=sleeps.append,
-            current_run_id=BG5_RUN_ID + 1,
-        )
-        self.assertEqual(result["action"], "publish_failure")
-        self.assertEqual(result["reason"], "duplicate_check_failed")
-        self.assertEqual(result["sleep_seconds"], 0)
-        self.assertNotIn("next_chunk", result)
-        self.assertEqual(sleeps, [2.0, 2.0])
-        self.assertEqual(self.api.statuses, [])
-        self.assertEqual(self.api.workflow_dispatches, [])
+        for total_count in (201, 1001):
+            with self.subTest(total_count=total_count):
+                self.api = FakeGitHubAPI(self.policy)
+                self.clock = FakeClock(self.start_now)
+                _exception, inputs = self.seed(expires_in_seconds=6 * 3600)
+                self.api.watchdog_total_count_override = total_count
+                message = (
+                    f"watchdog runs inventory truncated: total_count {total_count} exceeds 200"
+                )
+                with self.assertRaises(common.PipelineError) as ctx:
+                    publish_policy.list_watchdog_runs(self.api, self.policy)
+                self.assertEqual(str(ctx.exception), message)
+                with self.assertRaises(common.PipelineError) as ctx:
+                    publish_policy.list_watchdog_runs(self.api, self.policy, raise_errors=True)
+                self.assertEqual(str(ctx.exception), message)
+                entries, error = publish_policy.list_validated_watchdog_runs(self.api, self.policy)
+                self.assertEqual(entries, [])
+                self.assertEqual(error, f"runs_unreadable: {message}")
+                sleeps = []
+                result = break_glass_watchdog.run_watch(
+                    self.api,
+                    self.policy,
+                    inputs,
+                    now_fn=self.clock.now_fn,
+                    sleep_fn=sleeps.append,
+                    current_run_id=BG5_RUN_ID + 1,
+                )
+                self.assertEqual(result["action"], "publish_failure")
+                self.assertEqual(result["reason"], "duplicate_check_failed")
+                self.assertEqual(result["sleep_seconds"], 0)
+                self.assertNotIn("next_chunk", result)
+                self.assertEqual(sleeps, [2.0, 2.0])
+                self.assertEqual(self.api.statuses, [])
+                self.assertEqual(self.api.workflow_dispatches, [])
 
-        descriptor = {
-            key: inputs[key]
-            for key in ("pr_number", "head_sha", "expires_at", "watchdog_key", "chunk")
-        }
-        sleeps = []
-        dispatch = publish_policy.dispatch_and_confirm_watchdog(
-            self.api,
-            self.policy,
-            descriptor,
-            sleep_fn=sleeps.append,
-            max_attempts=2,
-            allow_existing=False,
-        )
-        self.assertFalse(dispatch["confirmed"])
-        self.assertIsNone(dispatch["run_id"])
-        self.assertIn("existing_snapshot_failed", dispatch["error"])
-        self.assertIn("truncated", dispatch["error"])
-        self.assertEqual(sleeps, [])
-        self.assertEqual(self.api.workflow_dispatches, [])
-        self.assertFalse(
-            any(method == "POST" and path.endswith("/dispatches") for method, path in self.api.calls)
-        )
+                descriptor = {
+                    key: inputs[key]
+                    for key in ("pr_number", "head_sha", "expires_at", "watchdog_key", "chunk")
+                }
+                sleeps = []
+                dispatch = publish_policy.dispatch_and_confirm_watchdog(
+                    self.api,
+                    self.policy,
+                    descriptor,
+                    sleep_fn=sleeps.append,
+                    max_attempts=2,
+                    allow_existing=False,
+                )
+                self.assertFalse(dispatch["confirmed"])
+                self.assertIsNone(dispatch["run_id"])
+                self.assertEqual(
+                    dispatch["error"],
+                    f"existing_snapshot_failed: runs_unreadable: {message}",
+                )
+                self.assertEqual(sleeps, [])
+                self.assertEqual(self.api.workflow_dispatches, [])
+                self.assertFalse(
+                    any(method == "POST" and path.endswith("/dispatches") for method, path in self.api.calls)
+                )
 
     def test_inventory_status_query_failure_fails_closed_without_confirming_or_dispatch(self):
         api = FakeGitHubAPI(self.policy)
@@ -3457,6 +3949,333 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
         self.assertTrue(any(BG5_RUN_ID in ids for ids in window_entries))
         self.assertTrue(any(BG5_RUN_ID in ids for ids in status_entries))
         self.assertEqual(len(runs), 1)
+
+    def _window_query_calls(self, api: FakeGitHubAPI) -> list[dict]:
+        return [
+            call
+            for call in api.watchdog_query_calls
+            if "created" in call["filters"] and "status" not in call["filters"]
+        ]
+
+    def test_inventory_total_count_changes_between_pages_restarts_then_succeeds(self):
+        runs = [self.make_valid_fixture_run()] + [
+            self.make_filler_run(650000 + index) for index in range(149)
+        ]
+        original_ids = [int(run["id"]) for run in runs]
+        api = FakeGitHubAPI(self.policy)
+        api.watchdog_runs = copy.deepcopy(runs)
+
+        def total_count_hook(context):
+            if (
+                "created" in context["filters"]
+                and context["page"] == 2
+                and context["attempt"] == 1
+            ):
+                return 149
+            return None
+
+        api.watchdog_total_count_hook = total_count_hook
+        entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
+        self.assertIsNone(error)
+        self.assertEqual([entry["run"]["id"] for entry in entries], [BG5_RUN_ID])
+        window_calls = self._window_query_calls(api)
+        self.assertEqual(
+            [(call["page"], call["attempt"]) for call in window_calls[:4]],
+            [(1, 1), (2, 1), (1, 2), (2, 2)],
+        )
+        self.assertEqual(
+            [call["total_count"] for call in window_calls[:4]],
+            [150, 149, 150, 150],
+        )
+        full = publish_policy.list_watchdog_runs(api, self.policy, raise_errors=True)
+        ids = [int(run["id"]) for run in full]
+        self.assertEqual(len(ids), 150)
+        self.assertEqual(len(set(ids)), 150)
+        self.assertEqual(set(ids), set(original_ids))
+        self.assertIn(BG5_RUN_ID, ids)
+
+    def test_inventory_retry_stabilizes_after_first_attempt_duplicate(self):
+        runs = [self.make_filler_run(650000 + index) for index in range(119)] + [
+            self.make_valid_fixture_run()
+        ] + [self.make_filler_run(650200 + index) for index in range(30)]
+        original_ids = [int(run["id"]) for run in runs]
+        page1_last = copy.deepcopy(runs[99])
+        api = FakeGitHubAPI(self.policy)
+        api.watchdog_runs = copy.deepcopy(runs)
+
+        def transform(context, batch):
+            if (
+                "created" in context["filters"]
+                and context["page"] == 2
+                and context["attempt"] == 1
+            ):
+                return batch + [copy.deepcopy(page1_last)]
+            return batch
+
+        api.watchdog_page_transform = transform
+        entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
+        self.assertIsNone(error)
+        self.assertEqual([entry["run"]["id"] for entry in entries], [BG5_RUN_ID])
+        window_calls = self._window_query_calls(api)
+        self.assertEqual(
+            [(call["page"], call["attempt"]) for call in window_calls[:4]],
+            [(1, 1), (2, 1), (1, 2), (2, 2)],
+        )
+        first_page2 = window_calls[1]
+        self.assertEqual(first_page2["returned_ids"].count(int(page1_last["id"])), 1)
+        self.assertIn(int(page1_last["id"]), window_calls[0]["returned_ids"])
+        self.assertEqual(len(window_calls[3]["returned_ids"]), 50)
+        full = publish_policy.list_watchdog_runs(api, self.policy, raise_errors=True)
+        ids = [int(run["id"]) for run in full]
+        self.assertEqual(len(ids), 150)
+        self.assertEqual(len(set(ids)), 150)
+        self.assertEqual(set(ids), set(original_ids))
+
+    def test_inventory_insertion_shift_detected_restarted_and_stable_inventory_returned(self):
+        with self.subTest(case="same_total_count_duplicate"):
+            runs = [self.make_valid_fixture_run()] + [
+                self.make_filler_run(650000 + index) for index in range(149)
+            ]
+            duplicate_id = int(runs[99]["id"])
+            removed_id = int(runs[-1]["id"])
+            api = FakeGitHubAPI(self.policy)
+            api.watchdog_runs = copy.deepcopy(runs)
+            inserted = self.make_filler_run(699999)
+
+            def shift_same_total(context):
+                if (
+                    "created" in context["filters"]
+                    and context["page"] == 2
+                    and context["attempt"] == 1
+                ):
+                    api.watchdog_runs.insert(0, copy.deepcopy(inserted))
+                    api.watchdog_runs.pop()
+
+            api.watchdog_before_runs_page = shift_same_total
+            entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
+            self.assertIsNone(error)
+            self.assertEqual([entry["run"]["id"] for entry in entries], [BG5_RUN_ID])
+            window_calls = self._window_query_calls(api)
+            self.assertEqual(
+                [(call["page"], call["attempt"]) for call in window_calls[:4]],
+                [(1, 1), (2, 1), (1, 2), (2, 2)],
+            )
+            self.assertIn(duplicate_id, window_calls[0]["returned_ids"])
+            self.assertEqual(window_calls[1]["returned_ids"][0], duplicate_id)
+            full = publish_policy.list_watchdog_runs(api, self.policy, raise_errors=True)
+            ids = [int(run["id"]) for run in full]
+            expected_ids = [int(run["id"]) for run in api.watchdog_runs]
+            self.assertEqual(ids, expected_ids)
+            self.assertEqual(len(ids), 150)
+            self.assertEqual(len(set(ids)), 150)
+            self.assertIn(699999, ids)
+            self.assertNotIn(removed_id, ids)
+
+        with self.subTest(case="changed_total_count"):
+            runs = [self.make_valid_fixture_run()] + [
+                self.make_filler_run(650000 + index) for index in range(149)
+            ]
+            original_ids = [int(run["id"]) for run in runs]
+            api = FakeGitHubAPI(self.policy)
+            api.watchdog_runs = copy.deepcopy(runs)
+            inserted = self.make_filler_run(699998)
+
+            def shift_changed_total(context):
+                if (
+                    "created" in context["filters"]
+                    and context["page"] == 2
+                    and context["attempt"] == 1
+                ):
+                    api.watchdog_runs.insert(0, copy.deepcopy(inserted))
+
+            api.watchdog_before_runs_page = shift_changed_total
+            entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
+            self.assertIsNone(error)
+            self.assertEqual([entry["run"]["id"] for entry in entries], [BG5_RUN_ID])
+            window_calls = self._window_query_calls(api)
+            self.assertEqual(
+                [(call["page"], call["attempt"]) for call in window_calls[:4]],
+                [(1, 1), (2, 1), (1, 2), (2, 2)],
+            )
+            self.assertEqual(
+                [call["total_count"] for call in window_calls[:4]],
+                [150, 151, 151, 151],
+            )
+            full = publish_policy.list_watchdog_runs(api, self.policy, raise_errors=True)
+            ids = [int(run["id"]) for run in full]
+            self.assertEqual(len(ids), 151)
+            self.assertEqual(len(set(ids)), 151)
+            self.assertEqual(set(ids), set(original_ids) | {699998})
+
+        with self.subTest(case="persistent_shift_fails_closed"):
+            runs = [self.make_valid_fixture_run()] + [
+                self.make_filler_run(650000 + index) for index in range(149)
+            ]
+
+            def make_shift_api():
+                api = FakeGitHubAPI(self.policy)
+                api.watchdog_runs = copy.deepcopy(runs)
+
+                def persistent_shift(context):
+                    if "created" in context["filters"] and context["page"] == 2:
+                        inserted = self.make_filler_run(699000 + int(context["attempt"]))
+                        api.watchdog_runs.insert(0, inserted)
+                        api.watchdog_runs.pop()
+
+                api.watchdog_before_runs_page = persistent_shift
+                return api
+
+            api = make_shift_api()
+            with self.assertRaises(common.PipelineError) as ctx:
+                publish_policy.list_watchdog_runs(api, self.policy)
+            message = str(ctx.exception)
+            self.assertIn("watchdog runs inventory duplicate run id", message)
+            self.assertIn("on page 2", message)
+            entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
+            self.assertEqual(entries, [])
+            self.assertTrue(
+                error.startswith("runs_unreadable: watchdog runs inventory duplicate run id")
+            )
+
+            watch_api = make_shift_api()
+            sleeps = []
+            watched = break_glass_watchdog.run_watch(
+                watch_api,
+                self.policy,
+                {
+                    "pr_number": BG5_PR,
+                    "head_sha": BG5_SHA,
+                    "expires_at": BG5_EXCEPTION["expires_at"],
+                    "watchdog_key": BG5_KEY,
+                    "chunk": 1,
+                },
+                now_fn=self.clock.now_fn,
+                sleep_fn=sleeps.append,
+                current_run_id=BG5_RUN_ID + 1,
+            )
+            self.assertEqual(watched["action"], "publish_failure")
+            self.assertEqual(watched["reason"], "duplicate_check_failed")
+            self.assertEqual(sleeps, [2.0, 2.0])
+            self.assertEqual(watch_api.statuses, [])
+
+            snapshot_api = make_shift_api()
+            sleeps = []
+            snapshot = publish_policy.dispatch_and_confirm_watchdog(
+                snapshot_api,
+                self.policy,
+                self.descriptor(),
+                sleep_fn=sleeps.append,
+                max_attempts=2,
+                allow_existing=False,
+            )
+            self.assertFalse(snapshot["confirmed"])
+            self.assertIsNone(snapshot["run_id"])
+            self.assertTrue(snapshot["error"].startswith("existing_snapshot_failed"))
+            self.assertIn("duplicate run id", snapshot["error"])
+            self.assertEqual(snapshot_api.workflow_dispatches, [])
+            self.assertFalse(any(method == "POST" for method, _ in snapshot_api.calls))
+
+    def test_inventory_persistent_inconsistency_fails_closed_everywhere(self):
+        runs = [self.make_valid_fixture_run()] + [
+            self.make_filler_run(650000 + index) for index in range(149)
+        ]
+        expected_error = "watchdog runs inventory total_count changed on page 2: expected 150, got 149"
+
+        def make_api():
+            api = FakeGitHubAPI(self.policy)
+            api.watchdog_runs = copy.deepcopy(runs)
+
+            def total_count_hook(context):
+                if "created" in context["filters"] and context["page"] == 2:
+                    return 149
+                return None
+
+            api.watchdog_total_count_hook = total_count_hook
+            return api
+
+        api = make_api()
+        with self.assertRaises(common.PipelineError) as ctx:
+            publish_policy.list_watchdog_runs(api, self.policy)
+        self.assertEqual(str(ctx.exception), expected_error)
+        window_calls = self._window_query_calls(api)
+        self.assertEqual(
+            [(call["page"], call["attempt"]) for call in window_calls],
+            [(1, 1), (2, 1), (1, 2), (2, 2)],
+        )
+        with self.assertRaises(common.PipelineError) as ctx:
+            publish_policy.list_watchdog_runs(api, self.policy, raise_errors=True)
+        self.assertEqual(str(ctx.exception), expected_error)
+        entries, error = publish_policy.list_validated_watchdog_runs(api, self.policy)
+        self.assertEqual(entries, [])
+        self.assertEqual(error, f"runs_unreadable: {expected_error}")
+
+        snapshot_api = make_api()
+        sleeps = []
+        snapshot = publish_policy.dispatch_and_confirm_watchdog(
+            snapshot_api,
+            self.policy,
+            self.descriptor(),
+            sleep_fn=sleeps.append,
+            max_attempts=2,
+            allow_existing=False,
+        )
+        self.assertFalse(snapshot["confirmed"])
+        self.assertFalse(snapshot["existing"])
+        self.assertIsNone(snapshot["run_id"])
+        self.assertEqual(
+            snapshot["error"],
+            f"existing_snapshot_failed: runs_unreadable: {expected_error}",
+        )
+        self.assertEqual(sleeps, [])
+        self.assertEqual(snapshot_api.workflow_dispatches, [])
+        self.assertFalse(any(method == "POST" for method, _ in snapshot_api.calls))
+        self.assertEqual(snapshot_api.statuses, [])
+
+        lookup_api = make_api()
+        sleeps = []
+        lookup = publish_policy.dispatch_and_confirm_watchdog(
+            lookup_api,
+            self.policy,
+            self.descriptor(),
+            sleep_fn=sleeps.append,
+            max_attempts=2,
+        )
+        self.assertFalse(lookup["confirmed"])
+        self.assertFalse(lookup["existing"])
+        self.assertIsNone(lookup["run_id"])
+        self.assertEqual(
+            lookup["error"],
+            f"active_lookup_failed: runs_unreadable: {expected_error}",
+        )
+        self.assertEqual(sleeps, [2.0, 2.0])
+        self.assertEqual(lookup_api.workflow_dispatches, [])
+        self.assertFalse(any(method == "POST" for method, _ in lookup_api.calls))
+        self.assertEqual(lookup_api.statuses, [])
+
+        watch_api = make_api()
+        sleeps = []
+        watched = break_glass_watchdog.run_watch(
+            watch_api,
+            self.policy,
+            {
+                "pr_number": BG5_PR,
+                "head_sha": BG5_SHA,
+                "expires_at": BG5_EXCEPTION["expires_at"],
+                "watchdog_key": BG5_KEY,
+                "chunk": 1,
+            },
+            now_fn=self.clock.now_fn,
+            sleep_fn=sleeps.append,
+            current_run_id=BG5_RUN_ID + 1,
+        )
+        self.assertEqual(watched["action"], "publish_failure")
+        self.assertEqual(watched["reason"], "duplicate_check_failed")
+        self.assertEqual(watched["sleep_seconds"], 0)
+        self.assertNotIn("next_chunk", watched)
+        self.assertEqual(sleeps, [2.0, 2.0])
+        self.assertEqual(watch_api.statuses, [])
+        self.assertEqual(watch_api.workflow_dispatches, [])
+        self.assertFalse(any(status["state"] == "success" for status in watch_api.statuses))
 
     def test_list_watchdog_runs_contract_empty_inventory_vs_explicit_errors(self):
         empty_api = FakeGitHubAPI(self.policy)
@@ -3736,7 +4555,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
             "watchdog_key": BG5_KEY,
             "chunk": 1,
         }
-        cross_page = [self.make_filler_run(800000 + index) for index in range(250)]
+        cross_page = [self.make_filler_run(800000 + index) for index in range(200)]
         cross_page[5] = self.make_filler_run(52151666411)
         cross_page[50] = self.make_valid_fixture_run()
         cross_page[150] = self.fixture_variant(head_branch=MISSING, id=52151666410)
@@ -3902,6 +4721,48 @@ class GitHubClientRateLimitTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             client = common.GitHubClient(token="test-token", repo=REPO)
         self.assertEqual(client.max_rate_limit_wait_seconds, 60.0)
+
+    def test_default_request_retries_and_artifact_http_requests_constants(self):
+        self.assertEqual(common.DEFAULT_REQUEST_RETRIES, 3)
+        self.assertEqual(common.ARTIFACT_DOWNLOAD_HTTP_REQUESTS, 2)
+
+    def test_transport_retries_use_total_attempts_semantics(self):
+        responses = [
+            _http_error(503),
+            _http_error(502),
+            _FakeHTTPResponse(),
+        ]
+        with mock.patch("urllib.request.urlopen", side_effect=responses) as urlopen, \
+                mock.patch("time.sleep") as sleep:
+            result = self.make_client().request("GET", "/repos/x/y/actions/runs")
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(urlopen.call_count, common.DEFAULT_REQUEST_RETRIES)
+        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+
+    def test_persistent_transport_errors_stop_after_total_attempts(self):
+        responses = [_http_error(503), _http_error(503), _http_error(503)]
+        with mock.patch("urllib.request.urlopen", side_effect=responses) as urlopen, \
+                mock.patch("time.sleep") as sleep:
+            with self.assertRaises(common.PipelineError) as ctx:
+                self.make_client().request("GET", "/repos/x/y/actions/runs")
+        self.assertIn("returned HTTP 503", str(ctx.exception))
+        self.assertEqual(urlopen.call_count, common.DEFAULT_REQUEST_RETRIES)
+        self.assertEqual(len(responses), common.DEFAULT_REQUEST_RETRIES)
+        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+
+    def test_rate_limit_retry_consumes_one_total_attempt(self):
+        responses = [
+            _http_error(429, {"retry-after": "5"}),
+            _http_error(503),
+            _FakeHTTPResponse(),
+        ]
+        with mock.patch("urllib.request.urlopen", side_effect=responses) as urlopen, \
+                mock.patch("time.sleep") as sleep, \
+                mock.patch("time.time", return_value=1000.0):
+            result = self.make_client().request("GET", "/repos/x/y/actions/runs")
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(urlopen.call_count, common.DEFAULT_REQUEST_RETRIES)
+        self.assertEqual(sleep.call_args_list, [mock.call(5.0), mock.call(2)])
 
     def test_403_rate_limit_with_reset_within_budget_sleeps_once_and_retries(self):
         responses = [

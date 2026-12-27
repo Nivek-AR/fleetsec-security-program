@@ -13,6 +13,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlparse
 
 SECURITY_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SECURITY_DIR.parents[1]
@@ -122,6 +123,44 @@ class PublisherMainCase(unittest.TestCase):
         if module is publish_policy and self.result_path.is_file():
             result = json.loads(self.result_path.read_text(encoding="utf-8"))
         return rc, stdout.getvalue(), stderr.getvalue(), result
+
+    def seed_omitted_old_active_watcher(self):
+        self.api = FakeGitHubAPI(self.policy)
+        exception = self.add_valid_break_glass()
+        key = publish_policy.break_glass_watchdog_key(
+            17, HEAD, exception["expires_at"], exception
+        )
+        now = common.utcnow().replace(microsecond=0)
+        old_created = (now - timedelta(days=4)).isoformat().replace("+00:00", "Z")
+        old_run = self.api.add_watchdog_run(
+            17,
+            HEAD,
+            key,
+            1,
+            status="waiting",
+            conclusion=None,
+            run_id=8000,
+            created_at=old_created,
+        )
+        api = self.api
+
+        def transition_before_waiting_query(context):
+            if (
+                context["filters"].get("status") == "waiting"
+                and old_run.get("status") == "waiting"
+            ):
+                old_run["status"] = "completed"
+                old_run["conclusion"] = "failure"
+
+        api.watchdog_before_runs_page = transition_before_waiting_query
+        descriptor = {
+            "pr_number": 17,
+            "head_sha": HEAD,
+            "expires_at": exception["expires_at"],
+            "watchdog_key": key,
+            "chunk": 1,
+        }
+        return api, old_run, descriptor
 
 
 class PublishPolicyMainTests(PublisherMainCase):
@@ -386,6 +425,162 @@ class PublishPolicyMainTests(PublisherMainCase):
                         for status in self.api.statuses
                     )
                 )
+
+    def test_dispatch_omitted_old_active_watcher_new_not_visible_fails_closed(self):
+        api, old_run, descriptor = self.seed_omitted_old_active_watcher()
+        api.dispatch_creates_run = False
+        sleeps = []
+        direct = publish_policy.dispatch_and_confirm_watchdog(
+            api,
+            self.policy,
+            descriptor,
+            sleep_fn=sleeps.append,
+            max_attempts=2,
+        )
+        self.assertFalse(direct["confirmed"])
+        self.assertFalse(direct["existing"])
+        self.assertIsNone(direct["run_id"])
+        self.assertEqual(direct["error"], "watchdog_run_not_visible")
+        self.assertEqual(sleeps, [2.0])
+        self.assertEqual(len(api.workflow_dispatches), 1)
+        self.assertEqual(len(api.watchdog_runs), 1)
+        self.assertEqual(api.watchdog_runs[0]["id"], old_run["id"])
+        self.assertEqual(api.watchdog_runs[0]["status"], "completed")
+        self.assertEqual(api.watchdog_runs[0]["conclusion"], "failure")
+        self.assertEqual(api.statuses, [])
+        self.assertFalse(
+            any(
+                old_run["id"] in call.get("returned_ids", [])
+                for call in api.watchdog_query_calls
+            )
+        )
+
+        api, old_run, _descriptor = self.seed_omitted_old_active_watcher()
+        api.dispatch_creates_run = False
+        rc, out, err, result = self.call_main(
+            publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(result["results"][0]["state"], "failure")
+        self.assertEqual(result["results"][0]["watchdog"], "not_confirmed")
+        self.assertTrue(
+            any(
+                "watchdog confirmation failed" in error
+                and "watchdog_run_not_visible" in error
+                for error in result["errors"]
+            )
+        )
+        self.assertEqual(len(api.workflow_dispatches), 1)
+        self.assertTrue(api.statuses)
+        self.assertTrue(all(status["sha"] == HEAD for status in api.statuses))
+        self.assertFalse(any(status["state"] == "success" for status in api.statuses))
+        self.assertEqual(api.statuses[-1]["state"], "failure")
+        self.assertIn(
+            "blocked: break-glass watchdog not confirmed",
+            api.statuses[-1]["description"],
+        )
+        self.assertFalse(
+            any(
+                old_run["id"] in call.get("returned_ids", [])
+                for call in api.watchdog_query_calls
+            )
+        )
+        calls = list(api.calls)
+        dispatch_index = next(
+            index
+            for index, (method, path) in enumerate(calls)
+            if method == "POST" and path.endswith("/dispatches")
+        )
+        status_index = next(
+            index
+            for index, (method, path) in enumerate(calls)
+            if index > dispatch_index
+            and method == "POST"
+            and "/statuses/" in path
+        )
+        confirm_gets = [
+            path
+            for method, path in calls[dispatch_index + 1 : status_index]
+            if method == "GET" and "break-glass-watchdog.yml/runs" in path
+        ]
+        self.assertEqual(len(confirm_gets), 5)
+        for path in confirm_gets:
+            query = parse_qs(urlparse(path).query)
+            self.assertEqual(query.get("event"), ["workflow_dispatch"])
+            self.assertIn("created", query)
+            self.assertNotIn("status", query)
+
+    def test_dispatch_omitted_old_active_watcher_new_visible_confirms_only_new_run(self):
+        api, old_run, descriptor = self.seed_omitted_old_active_watcher()
+        sleeps = []
+        direct = publish_policy.dispatch_and_confirm_watchdog(
+            api,
+            self.policy,
+            descriptor,
+            sleep_fn=sleeps.append,
+            max_attempts=2,
+        )
+        new_runs = [run for run in api.watchdog_runs if run["id"] != old_run["id"]]
+        self.assertEqual(len(new_runs), 1)
+        new_id = int(new_runs[0]["id"])
+        self.assertTrue(direct["confirmed"])
+        self.assertFalse(direct["existing"])
+        self.assertEqual(direct["run_id"], new_id)
+        self.assertNotEqual(direct["run_id"], old_run["id"])
+        self.assertEqual(sleeps, [])
+        self.assertEqual(len(api.workflow_dispatches), 1)
+        self.assertFalse(
+            any(
+                old_run["id"] in call.get("returned_ids", [])
+                for call in api.watchdog_query_calls
+            )
+        )
+        self.assertTrue(
+            any(
+                new_id in call.get("returned_ids", [])
+                and "created" in call["filters"]
+                and "status" not in call["filters"]
+                for call in api.watchdog_query_calls
+            )
+        )
+
+        api, old_run, _descriptor = self.seed_omitted_old_active_watcher()
+        rc, out, err, result = self.call_main(
+            publish_policy, "pull_request_review", {"pull_request": {"number": 17}}
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["results"][0]["state"], "success")
+        self.assertEqual(result["results"][0]["watchdog"], "dispatch_required")
+        self.assertEqual(len(api.workflow_dispatches), 1)
+        new_runs = [run for run in api.watchdog_runs if run["id"] != old_run["id"]]
+        self.assertEqual(len(new_runs), 1)
+        new_id = int(new_runs[0]["id"])
+        self.assertEqual(new_runs[0]["status"], "queued")
+        self.assertNotEqual(new_id, old_run["id"])
+        success_statuses = [s for s in api.statuses if s["state"] == "success"]
+        self.assertTrue(success_statuses)
+        self.assertTrue(all(status["sha"] == HEAD for status in api.statuses))
+        self.assertTrue(
+            any(
+                "break-glass until" in status["description"]
+                for status in success_statuses
+            )
+        )
+        self.assertFalse(
+            any(
+                old_run["id"] in call.get("returned_ids", [])
+                for call in api.watchdog_query_calls
+            )
+        )
+        self.assertTrue(
+            any(
+                new_id in call.get("returned_ids", [])
+                and "created" in call["filters"]
+                and "status" not in call["filters"]
+                for call in api.watchdog_query_calls
+            )
+        )
 
     def test_staged_plan_dispatch_confirm_publish_order_and_exact_sha(self):
         exception = self.add_valid_break_glass()

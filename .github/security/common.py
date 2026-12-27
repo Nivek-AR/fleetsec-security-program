@@ -20,6 +20,8 @@ REPORT_SCHEMA = "fleetsec.scan-report.v1"
 SUPPRESSIONS_SCHEMA = "fleetsec.suppressions.v1"
 MAX_REPORT_BYTES = 5 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
+DEFAULT_REQUEST_RETRIES = 3  # total attempts inside _request_raw (initial + 2 retries)
+ARTIFACT_DOWNLOAD_HTTP_REQUESTS = 2  # API request + redirected storage download
 
 SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._:/@\[\]{}+\-]")
 JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
@@ -432,7 +434,7 @@ class GitHubClient:
         body: bytes | None = None,
         headers: dict[str, str] | None = None,
         timeout: int = 30,
-        retries: int = 3,
+        retries: int = DEFAULT_REQUEST_RETRIES,
     ) -> tuple[int, dict[str, str], bytes]:
         if not url.startswith("https://"):
             raise PipelineError("refusing non-HTTPS GitHub API URL")
@@ -514,6 +516,18 @@ class GitHubClient:
             if len(batch) < 100:
                 break
         return results
+
+    def paginate_strict(self, path: str, max_pages: int) -> list[Any]:
+        results: list[Any] = []
+        separator = "&" if "?" in path else "?"
+        for page in range(1, max_pages + 1):
+            batch = self.request("GET", f"{path}{separator}per_page=100&page={page}")
+            if not isinstance(batch, list):
+                raise PipelineError("GitHub paginated response is not a list")
+            results.extend(batch)
+            if len(batch) < 100:
+                return results
+        raise PipelineError(f"GitHub paginated response exceeded {max_pages} pages")
 
     def get_file_bytes(self, path: str, ref: str, max_bytes: int = 1024 * 1024) -> bytes | None:
         quoted_path = urllib.parse.quote(path, safe="/")
