@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import GitHubClient, PipelineError, load_policy, sanitize_markdown, sanitize_text  # noqa: E402
 from evaluate_core import json_compact  # noqa: E402
-from publish_medium_issues import ensure_label, list_labeled_issues  # noqa: E402
-from publish_policy import get_pr, load_event, verify_run  # noqa: E402
+from publish_medium_issues import _fresh_guard, ensure_label, list_labeled_issues, publisher_lock  # noqa: E402
+from publish_policy import StaleRunError, load_event, resolve_pull_request_for_run, verify_run  # noqa: E402
 
 
 def collect_blockers(client: GitHubClient, policy: dict, run_id: int, target_sha: str) -> list[dict]:
@@ -50,49 +50,21 @@ def collect_blockers(client: GitHubClient, policy: dict, run_id: int, target_sha
     return blocking_findings
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--security-dir", default=".github/security")
-    args = parser.parse_args()
-    repo_root = Path(__file__).resolve().parents[2]
-    security_dir = Path(args.security_dir)
-    if not security_dir.is_absolute():
-        security_dir = repo_root / security_dir
-    policy = load_policy(security_dir)
-    client = GitHubClient()
-    event_name, event = load_event()
-    if event_name != "workflow_run":
-        print("critical publisher only runs on workflow_run")
-        return 0
-    wf = event.get("workflow_run") or {}
-    run_id = int(wf.get("id") or 0)
-    run = verify_run(client, policy, run_id)
-    if run.get("event") not in ("pull_request", "push"):
-        print("critical publisher: unsupported source event, skipping")
-        return 0
-
-    target_sha = str(run.get("head_sha") or "")
-    pr_number: int | None = None
-    if run.get("event") == "pull_request":
-        prs = wf.get("pull_requests") if isinstance(wf.get("pull_requests"), list) else []
-        if not prs:
-            raise PipelineError("workflow_run missing pull_requests")
-        pr = get_pr(client, int(prs[0]["number"]))
-        pr_number = pr["number"]
-        target_sha = pr["head"]["sha"]
-
-    blockers = collect_blockers(client, policy, run_id, target_sha)
+def publish_critical_issue(
+    client: GitHubClient,
+    policy: dict,
+    run_id: int,
+    target_sha: str,
+    pr_number: int | None,
+    blockers: list[dict],
+    *,
+    lock_path: str | Path | None = None,
+) -> dict | None:
     if not blockers:
-        print("critical publisher: no blocking findings")
-        return 0
+        return None
     finding_ids = sorted({str(f["id"]) for f in blockers})
     marker_pr = f"<!-- fleetsec-security:critical:pr-{pr_number} -->" if pr_number is not None else f"<!-- fleetsec-security:critical:commit-{target_sha[:12]} -->"
     marker_findings = f"<!-- fleetsec-security:findings:{json_compact(finding_ids)} -->"
-    ensure_label(client, "security/critical", "b60205", "FleetSec CRITICAL blocking findings and break-glass audit issue")
-    existing = list_labeled_issues(client, "security/critical")
-    matching = [issue for issue in existing if marker_pr in str(issue.get("body") or "")]
-    if len(matching) > 1:
-        raise PipelineError("duplicate critical issues detected for PR")
     title_target = f"PR #{pr_number}" if pr_number is not None else f"commit {target_sha[:12]}"
     title = sanitize_text(f"[SECURITY][CRITICAL] {title_target}: blocking findings require break-glass", 120)
     lines = [
@@ -120,15 +92,47 @@ def main() -> int:
         ]
     )
     body = "\n".join(lines)[:65000]
-    if matching:
-        issue = matching[0]
-        client.request(
-            "PATCH",
-            f"/repos/{client.repo}/issues/{int(issue['number'])}",
-            {"title": title, "body": body},
-        )
-        print(f"critical issue updated #{issue['number']} findings={len(finding_ids)}")
-    else:
+    with publisher_lock("critical", client.repo, lock_path):
+        _fresh_guard(client, pr_number, target_sha)
+        ensure_label(client, "security/critical", "b60205", "FleetSec CRITICAL blocking findings and break-glass audit issue")
+        existing = list_labeled_issues(client, "security/critical")
+        matching = [issue for issue in existing if marker_pr in str(issue.get("body") or "")]
+        if len(matching) > 1:
+            raise PipelineError("duplicate critical issues detected for PR")
+        if matching:
+            issue = matching[0]
+            issue_number = int(issue["number"])
+            was_closed = str(issue.get("state") or "").lower() == "closed"
+            _fresh_guard(client, pr_number, target_sha)
+            payload = {"title": title, "body": body}
+            if was_closed:
+                payload["state"] = "open"
+            updated = client.request(
+                "PATCH",
+                f"/repos/{client.repo}/issues/{issue_number}",
+                payload,
+            )
+            if was_closed:
+                comment = (
+                    f"Reopened automatically: CRITICAL blocking findings remain active for {title_target} "
+                    f"in source run https://github.com/{client.repo}/actions/runs/{run_id}."
+                )
+                _fresh_guard(client, pr_number, target_sha)
+                client.request(
+                    "POST",
+                    f"/repos/{client.repo}/issues/{issue_number}/comments",
+                    {"body": sanitize_markdown(comment, 1000)},
+                    expected=(201,),
+                )
+                print(f"critical issue reopened #{issue_number} findings={len(finding_ids)}")
+                action = "reopened"
+            else:
+                print(f"critical issue updated #{issue_number} findings={len(finding_ids)}")
+                action = "updated"
+            if isinstance(updated, dict):
+                issue.update(updated)
+            return {"action": action, "number": issue_number, "findings": len(finding_ids)}
+        _fresh_guard(client, pr_number, target_sha)
         created = client.request(
             "POST",
             f"/repos/{client.repo}/issues",
@@ -136,6 +140,53 @@ def main() -> int:
             expected=(201,),
         )
         print(f"critical issue created #{created['number']} findings={len(finding_ids)}")
+        return {"action": "created", "number": int(created["number"]), "findings": len(finding_ids)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--security-dir", default=".github/security")
+    args = parser.parse_args()
+    repo_root = Path(__file__).resolve().parents[2]
+    security_dir = Path(args.security_dir)
+    if not security_dir.is_absolute():
+        security_dir = repo_root / security_dir
+    policy = load_policy(security_dir)
+    client = GitHubClient()
+    event_name, event = load_event()
+    if event_name != "workflow_run":
+        print("critical publisher only runs on workflow_run")
+        return 0
+    wf = event.get("workflow_run") or {}
+    run_id = int(wf.get("id") or 0)
+    run = verify_run(client, policy, run_id)
+    if run.get("event") not in ("pull_request", "push"):
+        print("critical publisher: unsupported source event, skipping")
+        return 0
+
+    target_sha = str(run.get("head_sha") or "")
+    pr_number: int | None = None
+    if run.get("event") == "pull_request":
+        try:
+            pr = resolve_pull_request_for_run(client, policy, run)
+        except StaleRunError:
+            print("critical publisher: stale run skipped without publishing")
+            return 0
+        pr_number = pr["number"]
+        target_sha = pr["head"]["sha"]
+
+    blockers = collect_blockers(client, policy, run_id, target_sha)
+    if not blockers:
+        print("critical publisher: no blocking findings")
+        return 0
+    try:
+        publish_critical_issue(client, policy, run_id, target_sha, pr_number, blockers)
+    except StaleRunError:
+        print("critical publisher: stale run skipped before publishing")
+        return 0
+    except PipelineError as exc:
+        print(f"critical publisher failed: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

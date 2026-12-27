@@ -1,5 +1,6 @@
 {
   "schema": "fleetsec.security-policy.v1",
+  "default_branch": "main",
   "trusted_workflow": {
     "name": "Security Scan",
     "path": ".github/workflows/security-scan.yml",

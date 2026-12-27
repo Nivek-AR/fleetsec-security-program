@@ -207,10 +207,58 @@ def evaluate_source_run(
     }
 
 
+class StaleRunError(PipelineError):
+    """Verified run head SHA does not match the current pull request head."""
+
+
 def get_pr(client: GitHubClient, number: int) -> dict:
     pr = client.request("GET", f"/repos/{client.repo}/pulls/{number}")
     if not isinstance(pr, dict):
         raise PipelineError("invalid pull request response")
+    return pr
+
+
+def ensure_pr_head(client: GitHubClient, pr_number: int, expected_sha: str) -> dict:
+    pr = get_pr(client, pr_number)
+    current_sha = str((pr.get("head") or {}).get("sha") or "")
+    if current_sha != expected_sha:
+        raise StaleRunError("pull request head advanced past verified run")
+    return pr
+
+
+def resolve_pull_request_for_run(client: GitHubClient, policy: dict, run: dict) -> dict:
+    """Resolve exactly one open PR for a verified pull_request run, including forks."""
+    if run.get("event") != "pull_request":
+        raise PipelineError("verified run is not a pull_request run")
+    target_repo = str((run.get("repository") or {}).get("full_name") or "")
+    source_repo = str((run.get("head_repository") or {}).get("full_name") or "")
+    head_branch = str(run.get("head_branch") or "")
+    head_sha = str(run.get("head_sha") or "")
+    if target_repo != client.repo:
+        raise PipelineError("verified run target repository mismatch")
+    if not source_repo or not head_branch or not head_sha:
+        raise PipelineError("verified run missing source repository, branch or head SHA")
+    base_branch = str(policy.get("default_branch") or "main")
+    quoted_base = urllib.parse.quote(base_branch, safe="")
+    pulls = client.paginate(f"/repos/{client.repo}/pulls?state=open&base={quoted_base}")
+    matches: list[dict] = []
+    for pr in pulls:
+        if not isinstance(pr, dict) or pr.get("state") != "open":
+            continue
+        base = pr.get("base") or {}
+        head = pr.get("head") or {}
+        base_repo = (base.get("repo") or {}).get("full_name")
+        head_repo = (head.get("repo") or {}).get("full_name")
+        if base.get("ref") != base_branch or base_repo != client.repo:
+            continue
+        if head.get("ref") != head_branch or head_repo != source_repo:
+            continue
+        matches.append(pr)
+    if len(matches) != 1:
+        raise PipelineError(f"verified run matched {len(matches)} open pull requests; expected exactly 1")
+    pr = matches[0]
+    if str((pr.get("head") or {}).get("sha") or "") != head_sha:
+        raise StaleRunError("verified run head SHA does not match current pull request head")
     return pr
 
 
@@ -223,32 +271,31 @@ def find_latest_scan_run(client: GitHubClient, policy: dict, pr: dict) -> dict |
     runs = data.get("workflow_runs") if isinstance(data, dict) else None
     if not isinstance(runs, list):
         return None
-    head_sha = pr["head"]["sha"]
-    pr_number = pr["number"]
+    head_sha = str((pr.get("head") or {}).get("sha") or "")
+    head_ref = str((pr.get("head") or {}).get("ref") or "")
+    head_repo = str(((pr.get("head") or {}).get("repo") or {}).get("full_name") or "")
+    pr_number = pr.get("number")
     candidates: list[dict] = []
     for run in runs:
         if not isinstance(run, dict):
             continue
         if run.get("name") != policy["trusted_workflow"]["name"] or run.get("path") != policy["trusted_workflow"]["path"]:
             continue
-        if run.get("status") != "completed":
+        if run.get("status") != "completed" or run.get("event") != "pull_request":
+            continue
+        if str(run.get("head_sha") or "") != head_sha:
+            continue
+        if str(run.get("head_branch") or "") != head_ref:
+            continue
+        if str((run.get("head_repository") or {}).get("full_name") or "") != head_repo:
+            continue
+        if str((run.get("repository") or {}).get("full_name") or "") != client.repo:
             continue
         pull_requests = run.get("pull_requests") if isinstance(run.get("pull_requests"), list) else []
         numbers = [p.get("number") for p in pull_requests if isinstance(p, dict)]
         if numbers and pr_number not in numbers:
             continue
-        matches_head = run.get("head_sha") == head_sha
-        if pull_requests:
-            matches_head = matches_head or any(
-                isinstance(p, dict) and p.get("number") == pr_number and ((p.get("head") or {}).get("sha") == head_sha)
-                for p in pull_requests
-            )
-        if not matches_head:
-            # The run may have executed against the PR merge commit; branch + PR number are still correlated.
-            if numbers and pr_number in numbers:
-                matches_head = True
-        if matches_head:
-            candidates.append(run)
+        candidates.append(run)
     if not candidates:
         return None
     candidates.sort(key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)), reverse=True)
@@ -487,6 +534,9 @@ def evaluate_pr_decision(
     """Return (state, description, target_url)."""
     try:
         run = verify_run(client, policy, run_id)
+        run_head = str(run.get("head_sha") or "")
+        if run_head != str(pr["head"]["sha"]):
+            raise StaleRunError("verified run head SHA does not match current pull request head")
         result = evaluate_source_run(client, policy, run_id, pr["head"]["sha"])
         source_url = str(run.get("html_url") or f"https://github.com/{client.repo}/actions/runs/{run_id}")
         hard_failures = list(result["hard_failures"])
@@ -519,6 +569,8 @@ def evaluate_pr_decision(
         if blockers or gate_failures:
             return "failure", f"blocked: {len(blockers)} security finding(s) require break-glass", source_url
         return "success", "security gate passed", source_url
+    except StaleRunError:
+        raise
     except Exception as exc:  # noqa: BLE001
         return "failure", f"blocked: policy evaluation failed ({type(exc).__name__})", f"https://github.com/{client.repo}/actions/runs/{run_id}"
 
@@ -561,27 +613,29 @@ def main() -> int:
         try:
             wf = event.get("workflow_run") or {}
             run_id = int(wf.get("id") or 0)
-            run_event = str(wf.get("event") or "")
+            run = verify_run(client, policy, run_id)
+            run_event = str(run.get("event") or "")
             if run_event == "pull_request":
-                prs = wf.get("pull_requests") if isinstance(wf.get("pull_requests"), list) else []
-                if not prs:
-                    raise PipelineError("workflow_run pull_request missing pull_requests")
-                pr_number = int(prs[0]["number"])
-                pr = get_pr(client, pr_number)
-                state, description, target_url = evaluate_pr_decision(client, policy, pr, run_id, evaluation_started_at)
-                outcome = publish_status(
-                    client,
-                    policy,
-                    pr["head"]["sha"],
-                    state,
-                    description,
-                    target_url,
-                    pr_number=pr_number,
-                    evaluation_started_at=evaluation_started_at,
-                )
-                results.append({"event": event_name, "pr": pr_number, "sha": pr["head"]["sha"], "state": state, "publish": outcome})
+                try:
+                    pr = resolve_pull_request_for_run(client, policy, run)
+                except StaleRunError:
+                    results.append({"event": event_name, "run": run_id, "publish": "stale_run_skipped"})
+                    pr = None
+                if pr is not None:
+                    pr_number = int(pr["number"])
+                    state, description, target_url = evaluate_pr_decision(client, policy, pr, run_id, evaluation_started_at)
+                    outcome = publish_status(
+                        client,
+                        policy,
+                        pr["head"]["sha"],
+                        state,
+                        description,
+                        target_url,
+                        pr_number=pr_number,
+                        evaluation_started_at=evaluation_started_at,
+                    )
+                    results.append({"event": event_name, "pr": pr_number, "sha": pr["head"]["sha"], "state": state, "publish": outcome})
             elif run_event in ("push", "schedule"):
-                run = verify_run(client, policy, run_id)
                 sha = str(run["head_sha"])
                 state, description, target_url = evaluate_commit_decision(client, policy, run_id, sha)
                 outcome = publish_status(
@@ -597,8 +651,10 @@ def main() -> int:
                 results.append({"event": event_name, "sha": sha, "state": state, "publish": outcome})
             else:
                 raise PipelineError("unsupported workflow_run event")
+        except StaleRunError:
+            results.append({"event": event_name, "publish": "stale_run_skipped"})
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"workflow_run handler failed: {type(exc).__name__}: {str(exc)[:160]}")
+            errors.append(f"workflow_run handler failed: {type(exc).__name__}: {sanitize_description(str(exc))}")
     elif event_name == "pull_request_review":
         try:
             pr_payload = event.get("pull_request") or {}
