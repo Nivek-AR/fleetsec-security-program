@@ -635,6 +635,28 @@ class CheckovRunnerTests(unittest.TestCase):
         )
         self.assertIs(evaluate_core.validate_trusted_report(job, ok, "a" * 40, self.policy), ok)
 
+    def test_fixture_specs_supports_base_policy_shape(self) -> None:
+        legacy = {
+            "unsafe_fixtures": ["unsafe-22.tf", "unsafe-3389-ipv6.tf"],
+            "safe_fixtures": ["safe.tf"],
+        }
+        self.assertEqual(
+            run_checkov.fixture_specs(legacy),
+            [
+                ("unsafe-22.tf", True, ["CKV_AWS_24"]),
+                ("unsafe-3389-ipv6.tf", True, ["CKV_AWS_25"]),
+                ("safe.tf", False, None),
+            ],
+        )
+        structured = {
+            "unsafe_fixtures": [{"file": "u.tf", "expected_checks": ["CKV_AWS_25", "CKV_AWS_24"]}],
+            "safe_fixtures": ["safe.tf"],
+        }
+        self.assertEqual(
+            run_checkov.fixture_specs(structured),
+            [("u.tf", True, ["CKV_AWS_24", "CKV_AWS_25"]), ("safe.tf", False, None)],
+        )
+
     def test_resolve_real_roots_declared_and_legacy_discovery(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

@@ -22,6 +22,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, atomic_write_json, load_policy, make_finding, make_report, normalize_path  # noqa: E402
 
 TIMEOUT_SECONDS = 300
+# Transitional expectations for the base-branch policy shape (plain fixture names without
+# expected_checks); removed when the block 4a policy is the base branch policy.
+LEGACY_FIXTURE_EXPECTED = {
+    "unsafe-22.tf": ["CKV_AWS_24"],
+    "unsafe-3389.tf": ["CKV_AWS_25"],
+    "unsafe-22-ipv6.tf": ["CKV_AWS_24"],
+    "unsafe-3389-ipv6.tf": ["CKV_AWS_25"],
+}
 LEGACY_EXCLUDED_PREFIXES = (
     ".github/security/fixtures/",
     ".security-config/",
@@ -178,6 +186,20 @@ def fixture_case(name: str, is_unsafe: bool, expected_ids: list[str] | None, res
     return {"case": name, "expected": expected, "actual": actual or "clean", "ok": ok}
 
 
+def fixture_specs(cfg: dict) -> list[tuple[str, bool, list[str] | None]]:
+    specs: list[tuple[str, bool, list[str] | None]] = []
+    for item in cfg.get("unsafe_fixtures") or []:
+        if isinstance(item, str):
+            specs.append((item, True, LEGACY_FIXTURE_EXPECTED.get(item, [])))
+        else:
+            specs.append((str(item.get("file") or ""), True, sorted(str(x) for x in (item.get("expected_checks") or []))))
+    for item in cfg.get("safe_fixtures") or []:
+        name = item if isinstance(item, str) else str(item.get("file") or "")
+        specs.append((name, False, None))
+    return specs
+
+
+
 def resolve_real_roots(repo: Path, cfg: dict) -> list[str]:
     """Declared real Terraform roots; transitional discovery for the base-branch policy shape."""
     declared = cfg.get("real_terraform_roots")
@@ -227,7 +249,7 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     policy = load_policy(security_dir)
     cfg = policy["checkov"]
-    fixture_checks = list(cfg.get("fixture_checks") or [])
+    fixture_checks = list(cfg.get("fixture_checks") or cfg.get("checks") or [])
     findings: list[dict] = []
     blocking: list[str] = []
     errors: list[str] = []
@@ -250,14 +272,7 @@ def main() -> int:
                 fixtures_dir = repo / ".github/security/fixtures/terraform"
 
             # --- Control fixtures: exact expected check sets -----------------------------------
-            fixture_specs = [(item, True) for item in cfg.get("unsafe_fixtures", [])]
-            fixture_specs += [(item, False) for item in cfg.get("safe_fixtures", [])]
-            for spec, is_unsafe in fixture_specs:
-                if isinstance(spec, str):
-                    name, expected_ids = spec, None
-                else:
-                    name = str(spec.get("file") or "")
-                    expected_ids = sorted(str(x) for x in (spec.get("expected_checks") or []))
+            for name, is_unsafe, expected_ids in fixture_specs(cfg):
                 fixture = fixtures_dir / name
                 if not fixture.is_file():
                     errors.append(f"missing Checkov fixture: {name}")
