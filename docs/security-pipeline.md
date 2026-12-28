@@ -367,18 +367,20 @@ desconocidos y fuentes oficiales en `docs/terraform-baseline.md`; decisiones en
 `docs/adr/0016-terraform-security-baseline-4a.md` y
 `docs/adr/0017-terraform-plan-gate-and-trust-zone.md`.
 
-Evidencia del PR 4a (run `52367882570`, head `8b9d95ee2b3be60b427a9355ae773122b5629a2b`, 2026-12-28):
+Evidencia del PR 4a (run `52383171557`, head `130108f7327c72ff81ec0b7a88409576e3233aba`, 2026-12-28):
 
-- Security Scan `success` con 13/13 jobs: `terraform` 72 s, `checkov` 39 s, `dast-zap` 91 s (job más
-  largo); publisher `52368218404` publicó `security-policy` `success` a los 148 s del inicio del scan
-  (2,47 min, objetivo ≤ 15 min), medido con `measure_duration.py --pr 41 --label con_cache`.
-- `checkov`: `complete=true`, 5/5 fixtures ok, `real_terraform_coverage=scanned:80`, 139 checks
+- Security Scan `success` con 13/13 jobs: `terraform` 61 s, `checkov` 39 s, `dast-zap` 91 s (job más
+  largo); publisher `52383484317` publicó `security-policy` `success` a los 155 s del inicio del scan
+  (2,58 min, objetivo ≤ 15 min), medido con `measure_duration.py --pr 41 --label con_cache`.
+- `checkov`: `complete=true`, 5/5 fixtures ok, `real_terraform_coverage=scanned:82`, 139 checks
   pasados, 0 fallidos, 10 skips inline justificados (dos raíces × 5 checks documentados). El JSON
-  completo quedó como artefacto `checkov-raw` (SHA-256 `3d6aeb796915404e686117ff97deba55f3a494ad45aac33bd4cd0f37da3380fd`).
+  completo quedó como artefacto `checkov-raw` (SHA-256 `01f6900da3b72c98550433bac6e2e8aa18ef098ed9b88c371c9afd0fb3871ff7`).
 - `terraform` (candidato): `policy_source=head-candidate`, plan offline dentro de
-  `sudo -n unshare -n` con 40 recursos, gate `status=clean`, 19 fixtures ok (18 variantes + raíz
-  `port-variable`), y Checkov sobre la raíz `port-variable` con 0 hallazgos (`CKV_AWS_24` no la
-  detecta) mientras el gate la marca `SG_OPEN_WORLD`.
+  `sudo -n unshare -n` con 41 recursos, gate `status=clean`, 35 fixtures ok (34 variantes + raíz
+  `port-variable`), Checkov sobre la raíz `port-variable` validado con su código real 0, JSON
+  completo, `resource_count=1`, `parsing_errors=0` y 0 hallazgos (`CKV_AWS_24` no la detecta)
+  mientras el gate la marca `SG_OPEN_WORLD`; la evidencia del paso guarda el código real y la salida
+  completa.
 - Evidencia resumida versionada en `evidence/block4a-pr/`: `terraform-validate.txt`,
   `terraform-test.txt`, `plan-summary.json` (recuento por tipo, sin valores), `checkov-summary.txt`,
   `checkov-report.json`, `gate-report.json`, `run-metadata.txt`, `artifact-hashes.txt` y

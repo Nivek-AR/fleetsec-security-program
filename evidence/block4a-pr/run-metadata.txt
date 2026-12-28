@@ -1,20 +1,20 @@
-run_id=52367882570
-url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52367882570
-head_sha=8b9d95ee2b3be60b427a9355ae773122b5629a2b
+run_id=52383171557
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52383171557
+head_sha=130108f7327c72ff81ec0b7a88409576e3233aba
 conclusion=success
-started_at=2026-12-28T19:23:15Z
-updated_at=2026-12-28T19:25:09Z
+started_at=2026-12-28T20:52:00Z
+updated_at=2026-12-28T20:53:52Z
 jobs:
-  trivy-image	success	2026-12-28T19:23:21Z	2026-12-28T19:24:05Z
-  gitleaks	success	2026-12-28T19:23:33Z	2026-12-28T19:23:46Z
-  terraform	success	2026-12-28T19:23:22Z	2026-12-28T19:24:34Z
-  expected-detection	success	2026-12-28T19:23:21Z	2026-12-28T19:23:40Z
-  trivy-fs	success	2026-12-28T19:23:37Z	2026-12-28T19:23:50Z
-  image-pin-check	success	2026-12-28T19:23:22Z	2026-12-28T19:23:31Z
-  semgrep	success	2026-12-28T19:23:22Z	2026-12-28T19:23:44Z
-  checkov	success	2026-12-28T19:23:21Z	2026-12-28T19:24:00Z
-  build-and-test	success	2026-12-28T19:23:21Z	2026-12-28T19:23:57Z
-  python-static	success	2026-12-28T19:23:22Z	2026-12-28T19:23:32Z
-  dast-zap	success	2026-12-28T19:23:22Z	2026-12-28T19:24:53Z
-  sbom	success	2026-12-28T19:23:21Z	2026-12-28T19:23:35Z
-  policy-evaluator	success	2026-12-28T19:24:59Z	2026-12-28T19:25:08Z
+  semgrep	success	2026-12-28T20:52:23Z	2026-12-28T20:52:50Z
+  build-and-test	success	2026-12-28T20:52:08Z	2026-12-28T20:52:51Z
+  terraform	success	2026-12-28T20:52:18Z	2026-12-28T20:53:19Z
+  image-pin-check	success	2026-12-28T20:52:07Z	2026-12-28T20:52:16Z
+  sbom	success	2026-12-28T20:52:07Z	2026-12-28T20:52:21Z
+  trivy-image	success	2026-12-28T20:52:08Z	2026-12-28T20:52:46Z
+  gitleaks	success	2026-12-28T20:52:07Z	2026-12-28T20:52:17Z
+  expected-detection	success	2026-12-28T20:52:07Z	2026-12-28T20:52:26Z
+  trivy-fs	success	2026-12-28T20:52:08Z	2026-12-28T20:52:26Z
+  python-static	success	2026-12-28T20:52:08Z	2026-12-28T20:52:16Z
+  checkov	success	2026-12-28T20:52:07Z	2026-12-28T20:52:46Z
+  dast-zap	success	2026-12-28T20:52:06Z	2026-12-28T20:53:37Z
+  policy-evaluator	success	2026-12-28T20:53:44Z	2026-12-28T20:53:51Z

@@ -1,14 +1,17 @@
 {
   "blocking": [],
-  "commit": "8b9d95ee2b3be60b427a9355ae773122b5629a2b",
+  "commit": "130108f7327c72ff81ec0b7a88409576e3233aba",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-28T19:24:27Z",
+  "generated_at": "2026-12-28T20:53:15Z",
   "metadata": {
     "checkov_port_variable": {
+      "errors": [],
       "failed_checks": [],
+      "raw_output": "{\n    \"check_type\": \"terraform\",\n    \"results\": {\n        \"failed_checks\": []\n    },\n    \"summary\": {\n        \"passed\": 2,\n        \"failed\": 0,\n        \"skipped\": 0,\n        \"parsing_errors\": 0,\n        \"resource_count\": 1,\n        \"checkov_version\": \"3.4.17\"\n    }\n}\n",
       "returncode": 0,
+      "stderr": "",
       "summary": {
         "checkov_version": "3.4.17",
         "failed": 0,
@@ -26,6 +29,15 @@
         "expected_rules": [],
         "match": "exact",
         "note": "complete 4a baseline plan passes every gate rule",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "positive-exception-order",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "exception resources and policy resources in reversed order still match one-to-one",
         "ok": true
       },
       {
@@ -199,12 +211,14 @@
       },
       {
         "actual_rules": [
-          "IGW_ROUTE_NOT_PUBLIC"
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
         ],
         "case": "igw-route-app",
         "expect": "fail",
         "expected_rules": [
-          "IGW_ROUTE_NOT_PUBLIC"
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
         ],
         "match": "exact",
         "note": "internet route attached to app route table",
@@ -253,14 +267,218 @@
       },
       {
         "actual_rules": [
+          "ROUTE_TABLE_ASSOCIATION_MISMATCH"
+        ],
+        "case": "subnet-app-public-table",
+        "expect": "fail",
+        "expected_rules": [
+          "ROUTE_TABLE_ASSOCIATION_MISMATCH"
+        ],
+        "match": "exact",
+        "note": "app subnet associated with the public route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ROUTE_TABLE_ASSOCIATION_DUPLICATE",
+          "ROUTE_TABLE_ASSOCIATION_MISSING"
+        ],
+        "case": "association-cross-index",
+        "expect": "fail",
+        "expected_rules": [
+          "ROUTE_TABLE_ASSOCIATION_DUPLICATE",
+          "ROUTE_TABLE_ASSOCIATION_MISSING"
+        ],
+        "match": "exact",
+        "note": "count association resolves crossed explicit index [1], duplicating one subnet and omitting another",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "case": "route-block-app",
+        "expect": "fail",
+        "expected_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "match": "exact",
+        "note": "inline route block in the app route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "case": "route-aws-route-data",
+        "expect": "fail",
+        "expected_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "match": "exact",
+        "note": "explicit aws_route targeting the data route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "case": "route-nat-app",
+        "expect": "fail",
+        "expected_rules": [
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "match": "exact",
+        "note": "NAT route in an app route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ROUTE_TABLE_ASSOCIATION_MISSING"
+        ],
+        "case": "subnet-data-missing-association",
+        "expect": "fail",
+        "expected_rules": [
+          "ROUTE_TABLE_ASSOCIATION_MISSING"
+        ],
+        "match": "exact",
+        "note": "data subnet [1] without an explicit route table association",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NACL_DATA_MISSING"
+        ],
+        "case": "data-nacl-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "NACL_DATA_MISSING"
+        ],
+        "match": "exact",
+        "note": "data tier NACL absent",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NACL_DATA_ASSOCIATION_MISMATCH"
+        ],
+        "case": "data-nacl-missing-subnet",
+        "expect": "fail",
+        "expected_rules": [
+          "NACL_DATA_ASSOCIATION_MISMATCH"
+        ],
+        "match": "exact",
+        "note": "data tier NACL missing data subnet [1]",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NACL_DATA_WRONG_ASSOCIATION"
+        ],
+        "case": "data-subnet-other-nacl",
+        "expect": "fail",
+        "expected_rules": [
+          "NACL_DATA_WRONG_ASSOCIATION"
+        ],
+        "match": "exact",
+        "note": "data subnet associated with another NACL through aws_network_acl_association",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "DEFAULT_SG_MISSING"
+        ],
+        "case": "vpc-without-default-sg",
+        "expect": "fail",
+        "expected_rules": [
+          "DEFAULT_SG_MISSING"
+        ],
+        "match": "exact",
+        "note": "VPC without aws_default_security_group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_VERSIONING_MISSING"
+        ],
+        "case": "second-bucket-missing-control",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_VERSIONING_MISSING"
+        ],
+        "match": "exact",
+        "note": "second bucket without versioning control",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDTRAIL_HARDENING"
+        ],
+        "case": "cloudtrail-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDTRAIL_HARDENING"
+        ],
+        "match": "exact",
+        "note": "CloudTrail absent",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "WILDCARD_EXCEPTION_MISMATCH",
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "exception-condition-other-account",
+        "expect": "fail",
+        "expected_rules": [
+          "WILDCARD_EXCEPTION_MISMATCH",
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "exception condition with another account",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING",
+          "WILDCARD_EXCEPTION_MISMATCH"
+        ],
+        "case": "key-policy-missing-describe",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING",
+          "WILDCARD_EXCEPTION_MISMATCH"
+        ],
+        "match": "exact",
+        "note": "CloudTrail key policy without DescribeKey",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NON_CREATE_ACTION"
+        ],
+        "case": "plan-non-create-action",
+        "expect": "fail",
+        "expected_rules": [
+          "NON_CREATE_ACTION"
+        ],
+        "match": "exact",
+        "note": "plan with an action other than create",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDTRAIL_HARDENING",
+          "DEFAULT_SG_MISSING",
           "FLOW_LOGS_MISSING",
+          "KMS_ROTATION_DISABLED",
           "PASSWORD_POLICY_WEAK",
           "PUBLIC_ACCESS_BLOCK_INCOMPLETE",
-          "S3_LIFECYCLE_MISSING",
-          "S3_OBJECT_LOCK_MISSING",
-          "S3_SSE_MISSING",
-          "S3_TLS_DENY_MISSING",
-          "S3_VERSIONING_MISSING",
+          "S3_BUCKET_MISSING",
           "SG_OPEN_WORLD",
           "SUBNET_TIER_COVERAGE",
           "WILDCARD_EXCEPTION_MISMATCH"
@@ -288,6 +506,7 @@
       "aws_internet_gateway": 1,
       "aws_kms_alias": 2,
       "aws_kms_key": 2,
+      "aws_kms_key_policy": 1,
       "aws_network_acl": 1,
       "aws_route": 1,
       "aws_route_table": 3,
@@ -304,7 +523,7 @@
       "aws_subnet": 6,
       "aws_vpc": 1
     },
-    "resources_checked": 40,
+    "resources_checked": 41,
     "status": "clean",
     "tolerated_unknowns_used": [
       "module.security_baseline.aws_cloudtrail.main#kms_key_id",
@@ -312,6 +531,7 @@
       "module.security_baseline.aws_default_security_group.default#egress",
       "module.security_baseline.aws_default_security_group.default#ingress",
       "module.security_baseline.aws_iam_role.flow_logs#managed_policy_arns",
+      "module.security_baseline.aws_kms_key_policy.s3#policy",
       "module.security_baseline.aws_network_acl.data#egress",
       "module.security_baseline.aws_network_acl.data#ingress",
       "module.security_baseline.aws_s3_bucket_server_side_encryption_configuration.logs#rule"
@@ -320,6 +540,7 @@
       "iam-flow-logs-describe-groups": 1,
       "iam-flow-logs-log-streams": 1,
       "kms-cloudtrail-decrypt": 1,
+      "kms-cloudtrail-describe": 1,
       "kms-cloudtrail-encrypt": 1,
       "kms-key-administration": 2,
       "kms-logs-flow-logs-role": 1,

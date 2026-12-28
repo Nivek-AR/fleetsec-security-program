@@ -10,6 +10,7 @@
     "aws_internet_gateway": 1,
     "aws_kms_alias": 2,
     "aws_kms_key": 2,
+    "aws_kms_key_policy": 1,
     "aws_network_acl": 1,
     "aws_route": 1,
     "aws_route_table": 3,
@@ -26,5 +27,5 @@
     "aws_subnet": 6,
     "aws_vpc": 1
   },
-  "resources_checked": 40
+  "resources_checked": 41
 }

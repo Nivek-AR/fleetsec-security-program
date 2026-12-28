@@ -7,6 +7,9 @@ tests/security_baseline.tftest.hcl... in progress
   run "kms_keys_rotate_annually"... pass
   run "kms_key_policies_never_allow_aws_wildcard_principal"... pass
   run "kms_s3_key_policy_service_conditions"... pass
+  run "kms_s3_key_policy_cloudtrail_required_sections"... pass
+  run "subnet_route_table_associations_match_layer"... pass
+  run "app_and_data_route_tables_have_no_routes"... pass
   run "kms_logs_key_policy_cloudwatch_conditions"... pass
   run "vpc_three_tiers_in_two_azs"... pass
   run "default_security_group_and_data_nacl_have_no_rules"... pass
@@ -23,4 +26,4 @@ tests/security_baseline.tftest.hcl... in progress
 tests/security_baseline.tftest.hcl... tearing down
 tests/security_baseline.tftest.hcl... pass
 
-Success! 21 passed, 0 failed.
+Success! 24 passed, 0 failed.
