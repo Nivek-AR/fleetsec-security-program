@@ -362,6 +362,140 @@ jobs:
           path: checkov-report/report.json
           if-no-files-found: ignore
           retention-days: 14
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: checkov-raw
+          path: checkov-report/checkov-raw.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  terraform:
+    name: terraform
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AWS_EC2_METADATA_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Restore pip cache
+        id: pip-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-checkov-3.4.17
+          restore-keys: |
+            pip-${{ runner.os }}-3.12-
+      - name: Install pinned Checkov
+        run: python -m pip install --disable-pip-version-check -q checkov==3.4.17
+      - name: Save pip cache
+        if: success() && steps.pip-cache.outputs.cache-hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-3.12-checkov-3.4.17
+      - name: Install pinned Terraform CLI
+        run: |
+          set -euo pipefail
+          python .github/security/install_tool.py --tool terraform --version 1.17.3 --dest "$HOME/.cache/fleetsec-tools"
+          echo "$HOME/.cache/fleetsec-tools/bin" >> "$GITHUB_PATH"
+      - name: Select terraform gate policy (trusted base or candidate)
+        id: policy
+        run: |
+          set -euo pipefail
+          python .github/security/trusted_config.py --dest .security-config
+          if python -c 'import json,sys; d=json.load(open(".security-config/.github/security/policy.json")); sys.exit(0 if "terraform_gate" in d else 1)'; then
+            echo "dir=.security-config/.github/security" >> "$GITHUB_OUTPUT"
+            echo "source=base-trusted" >> "$GITHUB_OUTPUT"
+            echo "NOTICE: terraform gate policy comes from the base branch (trusted authority)."
+          else
+            echo "dir=.github/security" >> "$GITHUB_OUTPUT"
+            echo "source=head-candidate" >> "$GITHUB_OUTPUT"
+            echo "::warning::Base branch has no terraform_gate policy yet: running the CANDIDATE gate policy and gate code from this PR (trust-zone transition; becomes authority only with the merge)."
+          fi
+      - name: Terraform format check
+        run: terraform fmt -check -recursive -diff modules/security-baseline infra/staging
+      - name: Init providers with readonly lock (only network step)
+        run: |
+          set -euo pipefail
+          terraform -chdir=modules/security-baseline init -backend=false -input=false -lockfile=readonly -no-color
+          terraform -chdir=infra/staging init -backend=false -input=false -lockfile=readonly -no-color
+          terraform -chdir=.github/security/fixtures/terraform-gate/port-variable init -backend=false -input=false -lockfile=readonly -no-color
+      - name: Validate module and root
+        run: |
+          set -euo pipefail
+          mkdir -p terraform-artifacts
+          { terraform -chdir=modules/security-baseline validate -no-color; terraform -chdir=infra/staging validate -no-color; } | tee terraform-artifacts/validate.txt
+      - name: Terraform test with mock provider (no credentials)
+        run: |
+          set -euo pipefail
+          terraform -chdir=modules/security-baseline test -no-color | tee terraform-artifacts/terraform-test.txt
+      - name: Plan offline inside an isolated network namespace
+        run: |
+          set -euo pipefail
+          mkdir -p terraform-artifacts gate-generated
+          TF_BIN="$(command -v terraform)"
+          sudo -n unshare -n -- bash -euo pipefail -c '
+            ip link set lo up 2>/dev/null || true
+            export AWS_ACCESS_KEY_ID=offline-plan AWS_SECRET_ACCESS_KEY=offline-plan
+            export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true
+            WS="$1"
+            TF="$2"
+            cd "$WS/infra/staging"
+            "$TF" plan -refresh=false -input=false -lock=false -no-color -out="$WS/terraform-artifacts/plan.tfplan"
+            "$TF" show -json "$WS/terraform-artifacts/plan.tfplan" > "$WS/terraform-artifacts/plan.json"
+            cd "$WS/.github/security/fixtures/terraform-gate/port-variable"
+            "$TF" plan -refresh=false -input=false -lock=false -no-color -var ssh_port=22 -out="$WS/gate-generated/port-variable.tfplan"
+            "$TF" show -json "$WS/gate-generated/port-variable.tfplan" > "$WS/gate-generated/port-variable-plan.json"
+          ' "$GITHUB_WORKSPACE" "$TF_BIN"
+      - name: Checkov on the port-variable fixture (documented false negative)
+        run: |
+          set -euo pipefail
+          set +e
+          checkov -d .github/security/fixtures/terraform-gate/port-variable --framework terraform --check CKV_AWS_24,CKV_AWS_25 --output json --quiet --compact > gate-generated/port-variable-checkov-raw.json 2> gate-generated/port-variable-checkov.err
+          code=$?
+          set -e
+          python - <<'PY'
+          import json
+          import pathlib
+          raw = pathlib.Path("gate-generated/port-variable-checkov-raw.json")
+          data = json.loads(raw.read_text(encoding="utf-8"))
+          failed = sorted({str(f.get("check_id")) for f in data.get("results", {}).get("failed_checks", [])})
+          out = {"returncode": 0 if not failed else 1, "failed_checks": failed, "summary": data.get("summary", {})}
+          pathlib.Path("gate-generated/port-variable-checkov.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
+          print("checkov port-variable fixture failed_checks:", failed)
+          PY
+      - name: Run plan gate and gate self-check fixtures
+        run: |
+          set -euo pipefail
+          python .github/security/terraform_gate.py --plan terraform-artifacts/plan.json --security-dir "${{ steps.policy.outputs.dir }}" --output-dir terraform-report --commit "$SCAN_COMMIT" --policy-source "${{ steps.policy.outputs.source }}" --summary-out terraform-artifacts/plan-summary.json --plan-fixtures --generated-dir gate-generated
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: terraform-report
+          path: terraform-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: terraform-plan-artifacts
+          path: terraform-artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: terraform-gate-fixtures
+          path: gate-generated/
+          if-no-files-found: ignore
+          retention-days: 14
 
   gitleaks:
     name: gitleaks
@@ -543,6 +677,7 @@ jobs:
       - image-pin-check
       - trivy-image
       - checkov
+      - terraform
       - gitleaks
       - expected-detection
       - dast-zap

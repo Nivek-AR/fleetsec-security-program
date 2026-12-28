@@ -606,7 +606,7 @@ class CheckovRunnerTests(unittest.TestCase):
                 self.checkov_report(
                     {
                         "real_terraform_coverage": "scanned:0",
-                        "real_terraform": {"status": "clean", "resources": 0},
+                        "real_terraform": {"status": "clean", "resources": 0, "inline_skips": []},
                         "fixtures": [{"case": "safe.tf", "ok": True}],
                     }
                 ),
@@ -619,7 +619,7 @@ class CheckovRunnerTests(unittest.TestCase):
                 self.checkov_report(
                     {
                         "real_terraform_coverage": "scanned:40",
-                        "real_terraform": {"status": "clean", "resources": 40},
+                        "real_terraform": {"status": "clean", "resources": 40, "inline_skips": []},
                         "fixtures": [{"case": "unsafe-22.tf", "ok": False}],
                     }
                 ),
@@ -629,7 +629,7 @@ class CheckovRunnerTests(unittest.TestCase):
         ok = self.checkov_report(
             {
                 "real_terraform_coverage": "scanned:40",
-                "real_terraform": {"status": "clean", "resources": 40},
+                "real_terraform": {"status": "clean", "resources": 40, "inline_skips": []},
                 "fixtures": [{"case": "safe.tf", "ok": True}],
             }
         )

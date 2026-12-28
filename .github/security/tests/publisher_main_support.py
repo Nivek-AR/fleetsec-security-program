@@ -299,7 +299,7 @@ class FakeGitHubAPI:
             elif tool == "checkov":
                 metadata = {
                     "real_terraform_coverage": "scanned:40",
-                    "real_terraform": {"status": "clean", "roots": ["modules/security-baseline"], "resources": 40},
+                    "real_terraform": {"status": "clean", "roots": ["modules/security-baseline"], "resources": 40, "inline_skips": []},
                     "fixtures": [{"case": "safe.tf", "ok": True}],
                 }
             elif tool == "terraform-gate":

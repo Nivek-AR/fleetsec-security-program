@@ -59,7 +59,6 @@ def run_checkov(
         "terraform",
         "--output",
         "json",
-        "--quiet",
         "--compact",
     ]
     if checks:
@@ -252,6 +251,8 @@ def main() -> int:
                 errors.append("no real Terraform root declared in policy")
             min_resources = int(cfg.get("min_real_resources") or 1)
             real_meta = {"status": "clean", "roots": [], "resources": 0, "passed": 0, "failed": 0, "skipped": 0}
+            inline_skips: set[tuple[str, str]] = set()
+            raw_runs: list[dict] = []
             for root_rel in roots:
                 root = (repo / root_rel).resolve()
                 if not root.is_dir():
@@ -265,6 +266,7 @@ def main() -> int:
                 code, data, stderr, timed_out = run_checkov(binary, repo, root, None, tmp)
                 result = classify(code, data, stderr, timed_out)
                 real_meta["roots"].append(root_rel)
+                raw_runs.append({"target": root_rel, "returncode": code, "raw": data})
                 if result["status"] == "error":
                     errors.append(f"Checkov error for {root_rel}: {result['error']}")
                     real_meta["status"] = "error"
@@ -277,6 +279,15 @@ def main() -> int:
                 real_meta["passed"] += result["passed"]
                 real_meta["failed"] += len(result["failed_ids"])
                 real_meta["skipped"] += result["skipped"]
+                results_obj = data.get("results") if isinstance(data, dict) else None
+                for skipped in (results_obj or {}).get("skipped_checks") or []:
+                    if isinstance(skipped, dict):
+                        inline_skips.add(
+                            (
+                                str(skipped.get("check_id") or ""),
+                                str(skipped.get("resource") or ""),
+                            )
+                        )
                 if result["status"] == "findings":
                     real_meta["status"] = "findings"
                     for item in result["failed_checks"]:
@@ -301,6 +312,13 @@ def main() -> int:
                         seen_finding_ids.add(finding["id"])
                         findings.append(finding)
                         blocking.append(finding["id"])
+            real_meta["inline_skips"] = [
+                {"check_id": check_id, "resource": resource} for check_id, resource in sorted(inline_skips)
+            ]
+            if raw_runs:
+                (output_dir / "checkov-raw.json").write_text(
+                    json.dumps({"runs": raw_runs}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+                )
             metadata["real_terraform"] = real_meta
             metadata["real_terraform_coverage"] = (
                 f"scanned:{real_meta['resources']}" if real_meta["status"] != "error" else "error"

@@ -127,6 +127,8 @@ def validate_trusted_report(
             raise PipelineError("checkov evaluated zero real terraform resources")
         if real.get("status") not in ("clean", "findings"):
             raise PipelineError("checkov real terraform execution status is not classified")
+        if not isinstance(real.get("inline_skips"), list):
+            raise PipelineError("checkov inline skip inventory is missing")
         fixtures = metadata.get("fixtures")
         if not isinstance(fixtures, list) or not fixtures or not all(isinstance(c, dict) and c.get("ok") is True for c in fixtures):
             raise PipelineError("checkov fixture report has failing cases")

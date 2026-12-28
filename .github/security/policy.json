@@ -68,6 +68,12 @@
       "tool": "checkov"
     },
     {
+      "name": "terraform",
+      "artifact": "terraform-report",
+      "allow_break_glass": false,
+      "tool": "terraform-gate"
+    },
+    {
       "name": "gitleaks",
       "artifact": "gitleaks-report",
       "allow_break_glass": true,
