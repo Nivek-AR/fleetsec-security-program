@@ -17,7 +17,13 @@ rama por defecto; los PR de fork no deben recibir escritura ni secretos.
    `statuses: write` para `security-policy`, `issues: write` para Issues MEDIUM/CRITICAL y lectura de
    `actions`, `checks`, `pull-requests`/`issues` según necesidad. No existe `pull_request_target`.
 2. **Acciones y herramientas fijadas:** todas las `uses:` se fijan por SHA completo de 40 hex y se
-   validan con `image-pin-check`; las imágenes externas de Docker se fijan por digest (`@sha256:`), se
+   validan con `image-pin-check`; además usan releases oficiales que declaran `runs.using: node24`
+   (GitHub retiró Node 20 de los runners el 23-09-2026), verificando tag oficial, commit, SHA de 40
+   hex y `action.yml` en ese mismo commit: `actions/checkout` v5.1.0, `actions/setup-python` v6.3.0,
+   `actions/setup-dotnet` v5.4.0, `actions/cache/restore`/`save` v5.1.0,
+   `actions/upload-artifact` v6.0.0 y `actions/download-artifact` v7.0.0. Un test de workflows falla si
+   una Action vuelve a un pin node20 o pierde el SHA completo. No cambian las versiones de Node,
+   .NET ni Python de los jobs ni las imágenes de la aplicación. Las imágenes externas de Docker se fijan por digest (`@sha256:`), se
    rechaza `:latest` y las imágenes sin digest; Trivy y Gitleaks se descargan por versión con SHA-256
    verificado. Semgrep y Checkov se instalan por versión exacta de PyPI.
 3. **Forks:** un PR de fork ejecuta escaneos con `GITHUB_TOKEN` de solo lectura, sin secretos, sin
