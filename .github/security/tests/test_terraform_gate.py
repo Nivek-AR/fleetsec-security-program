@@ -215,6 +215,57 @@ class TerraformGateTests(unittest.TestCase):
         result = terraform_gate.evaluate_plan({}, self.gate_cfg)
         self.assertTrue(result["errors"])
 
+    def test_arn_pattern_contexts_require_the_complete_official_statement(self) -> None:
+        cases = {
+            "logs-pattern-iam-policy": ["ARN_WILDCARD_NOT_ALLOWED"],
+            "logs-pattern-other-principal": ["ARN_WILDCARD_NOT_ALLOWED"],
+            "flow-logs-trust-other-principal": ["FLOW_LOGS_TRUST_POLICY"],
+            "delivery-source-account-extra": ["ARN_WILDCARD_NOT_ALLOWED"],
+            "delivery-extra-condition": ["ARN_WILDCARD_NOT_ALLOWED"],
+            "delivery-invalid-action": ["ARN_WILDCARD_NOT_ALLOWED"],
+            "delivery-key-policy-resource": ["ARN_WILDCARD_NOT_ALLOWED"],
+            "bucket-acl-extra-condition": ["ARN_WILDCARD_NOT_ALLOWED"],
+        }
+        for name, expected in cases.items():
+            with self.subTest(variant=name):
+                result = terraform_gate.evaluate_plan(fixtures.build_plan(name), self.gate_cfg)
+                self.assertEqual(sorted({item["rule"] for item in result["findings"]}), expected)
+
+    def test_not_elements_and_statement_shape_are_enforced_in_every_policy(self) -> None:
+        cases = {
+            "not-action-allow": ["NOT_ACTION_NOT_ALLOWED"],
+            "not-resource-allow": ["NOT_RESOURCE_NOT_ALLOWED"],
+            "not-principal-allow": ["POLICY_UNPARSEABLE"],
+            "mutually-exclusive-action": ["POLICY_UNPARSEABLE"],
+            "mutually-exclusive-resource": ["POLICY_UNPARSEABLE"],
+            "mutually-exclusive-principal": ["POLICY_UNPARSEABLE"],
+            "not-principal-deny-identity": ["NOT_PRINCIPAL_NOT_ALLOWED"],
+            "not-principal-deny-trust": ["NOT_PRINCIPAL_NOT_ALLOWED"],
+            "not-principal-deny-key-policy": ["NOT_PRINCIPAL_NOT_ALLOWED"],
+            "statement-non-object-element": ["POLICY_UNPARSEABLE"],
+            "statement-empty-list": ["POLICY_UNPARSEABLE"],
+            "statement-not-object": ["POLICY_UNPARSEABLE"],
+        }
+        for name, expected in cases.items():
+            with self.subTest(variant=name):
+                result = terraform_gate.evaluate_plan(fixtures.build_plan(name), self.gate_cfg)
+                self.assertEqual(sorted({item["rule"] for item in result["findings"]}), expected)
+        allowed = terraform_gate.evaluate_plan(fixtures.build_plan("positive-not-elements"), self.gate_cfg)
+        self.assertEqual(allowed["findings"], [])
+
+    def test_non_object_statement_does_not_hide_valid_statement_findings(self) -> None:
+        plan = fixtures.build_plan("statement-non-object-element")
+        for change in plan["resource_changes"]:
+            if change["address"] == "module.security_baseline.aws_iam_policy.extra":
+                policy = json.loads(change["change"]["after"]["policy"])
+                policy["Statement"][0]["Resource"] = "*"
+                change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+        result = terraform_gate.evaluate_plan(plan, self.gate_cfg)
+        self.assertEqual(
+            sorted({item["rule"] for item in result["findings"]}),
+            ["POLICY_UNPARSEABLE", "WILDCARD_NOT_ALLOWED"],
+        )
+
     def test_self_check_runs_all_variants_without_generated_plan(self) -> None:
         manifest = terraform_gate.load_manifest(SECURITY_DIR, self.gate_cfg)
         result = terraform_gate.run_self_check(self.gate_cfg, manifest, None, SECURITY_DIR)

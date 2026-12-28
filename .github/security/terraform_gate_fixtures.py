@@ -677,6 +677,75 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
             if statement["Sid"] == "AllowLogStreamWrites":
                 statement["Resource"] = list(reversed(statement["Resource"]))
         role_policy["change"]["after"]["policy"] = json.dumps(document, sort_keys=True)
+    elif variant == "positive-not-elements":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "DenyNotActionAllowed",
+                                    "Effect": "Deny",
+                                    "NotAction": "s3:DeleteBucket",
+                                    "Resource": BUCKET_ARN,
+                                },
+                                {
+                                    "Sid": "DenyNotResourceAllowed",
+                                    "Effect": "Deny",
+                                    "Action": "s3:GetObject",
+                                    "NotResource": BUCKET_ARN,
+                                },
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+        changes.append(
+            _change(
+                "aws_iam_policy.single_statement",
+                "aws_iam_policy",
+                {
+                    "name": "single",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": {
+                                "Sid": "ObjectStatementAllowed",
+                                "Effect": "Deny",
+                                "Action": "s3:GetObject",
+                                "Resource": BUCKET_ARN,
+                            },
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.single_statement"] = _config(
+            "aws_iam_policy.single_statement", "aws_iam_policy"
+        )
+        bucket = find("aws_s3_bucket_policy.logs")
+        policy = json.loads(bucket["change"]["after"]["policy"])
+        policy["Statement"].append(
+            {
+                "Sid": "DenyNotPrincipalBucketAllowed",
+                "Effect": "Deny",
+                "NotPrincipal": {"AWS": ROOT_ARN},
+                "Action": "s3:GetObject",
+                "Resource": BUCKET_ARN,
+            }
+        )
+        bucket["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
     elif variant in ("port-22-literal", "port-variable"):
         changes.append(
             _change(
@@ -1271,6 +1340,315 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
         for change in changes:
             if change["address"] == f"module.security_baseline.aws_subnet.data[1]":
                 change["change"]["after"]["availability_zone_id"] = "use1-az1"
+    elif variant == "logs-pattern-iam-policy":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "LogsPatternOutsideDelivery",
+                                    "Effect": "Allow",
+                                    "Action": "s3:GetObject",
+                                    "Resource": BUCKET_ARN,
+                                    "Condition": {
+                                        "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                                        "ArnLike": {"aws:SourceArn": LOGS_SERVICE_ARN},
+                                    },
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "logs-pattern-other-principal":
+        change = find("aws_kms_key.s3")
+        policy = json.loads(change["change"]["after"]["policy"])
+        for statement in policy["Statement"]:
+            if statement["Sid"] == "AllowVendedLogsDeliveryToS3":
+                statement["Principal"] = {"Service": "cloudtrail.amazonaws.com"}
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "flow-logs-trust-other-principal":
+        change = find("aws_iam_role.flow_logs")
+        policy = json.loads(change["change"]["after"]["assume_role_policy"])
+        policy["Statement"][0]["Principal"] = {"Service": "ec2.amazonaws.com"}
+        change["change"]["after"]["assume_role_policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "delivery-source-account-extra":
+        change = find("aws_kms_key.s3")
+        policy = json.loads(change["change"]["after"]["policy"])
+        for statement in policy["Statement"]:
+            if statement["Sid"] == "AllowVendedLogsDeliveryToS3":
+                statement["Condition"]["StringEquals"]["aws:SourceAccount"] = [ACCOUNT, "999999999999"]
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "delivery-extra-condition":
+        change = find("aws_kms_key.s3")
+        policy = json.loads(change["change"]["after"]["policy"])
+        for statement in policy["Statement"]:
+            if statement["Sid"] == "AllowVendedLogsDeliveryToS3":
+                statement["Condition"]["Bool"] = {"aws:SecureTransport": "true"}
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "delivery-invalid-action":
+        change = find("aws_kms_key.s3")
+        policy = json.loads(change["change"]["after"]["policy"])
+        for statement in policy["Statement"]:
+            if statement["Sid"] == "AllowVendedLogsDeliveryToS3":
+                statement["Action"].append("kms:ScheduleKeyDeletion")
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "delivery-key-policy-resource":
+        change = find("aws_kms_key.s3")
+        policy = json.loads(change["change"]["after"]["policy"])
+        for statement in policy["Statement"]:
+            if statement["Sid"] == "AllowVendedLogsDeliveryToS3":
+                statement["Resource"] = "arn:aws:kms:us-east-1:111122223333:key/11111111-1111-1111-1111-111111111111"
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "bucket-acl-extra-condition":
+        change = find("aws_s3_bucket_policy.logs")
+        policy = json.loads(change["change"]["after"]["policy"])
+        for statement in policy["Statement"]:
+            if statement["Sid"] == "AWSLogDeliveryAclCheck":
+                statement["Condition"]["Bool"] = {"aws:SecureTransport": "true"}
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "not-action-allow":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "AllowNotAction",
+                                    "Effect": "Allow",
+                                    "NotAction": "s3:DeleteBucket",
+                                    "Resource": BUCKET_ARN,
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "not-resource-allow":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "AllowNotResource",
+                                    "Effect": "Allow",
+                                    "Action": "s3:GetObject",
+                                    "NotResource": BUCKET_ARN,
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "not-principal-allow":
+        change = find("aws_s3_bucket_policy.logs")
+        policy = json.loads(change["change"]["after"]["policy"])
+        policy["Statement"].append(
+            {
+                "Sid": "AllowNotPrincipal",
+                "Effect": "Allow",
+                "NotPrincipal": {"AWS": ROOT_ARN},
+                "Action": "s3:GetObject",
+                "Resource": BUCKET_ARN,
+            }
+        )
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "mutually-exclusive-action":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "ConflictAction",
+                                    "Effect": "Deny",
+                                    "Action": "s3:GetObject",
+                                    "NotAction": "s3:PutObject",
+                                    "Resource": BUCKET_ARN,
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "mutually-exclusive-resource":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "ConflictResource",
+                                    "Effect": "Allow",
+                                    "Action": "s3:GetObject",
+                                    "Resource": BUCKET_ARN,
+                                    "NotResource": f"{BUCKET_ARN}/*",
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "mutually-exclusive-principal":
+        change = find("aws_s3_bucket_policy.logs")
+        policy = json.loads(change["change"]["after"]["policy"])
+        policy["Statement"].append(
+            {
+                "Sid": "ConflictPrincipal",
+                "Effect": "Deny",
+                "Principal": {"AWS": ROOT_ARN},
+                "NotPrincipal": {"AWS": ROOT_ARN},
+                "Action": "s3:GetObject",
+                "Resource": BUCKET_ARN,
+            }
+        )
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "not-principal-deny-identity":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "DenyNotPrincipalIdentity",
+                                    "Effect": "Deny",
+                                    "NotPrincipal": {"AWS": ROOT_ARN},
+                                    "Action": "s3:GetObject",
+                                    "Resource": BUCKET_ARN,
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "not-principal-deny-trust":
+        change = find("aws_iam_role.flow_logs")
+        policy = json.loads(change["change"]["after"]["assume_role_policy"])
+        policy["Statement"].append(
+            {
+                "Sid": "DenyNotPrincipalTrust",
+                "Effect": "Deny",
+                "NotPrincipal": {"AWS": ROOT_ARN},
+                "Action": "sts:AssumeRole",
+            }
+        )
+        change["change"]["after"]["assume_role_policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "not-principal-deny-key-policy":
+        change = find("aws_kms_key.s3")
+        policy = json.loads(change["change"]["after"]["policy"])
+        policy["Statement"].append(
+            {
+                "Sid": "DenyNotPrincipalKey",
+                "Effect": "Deny",
+                "NotPrincipal": {"AWS": ROOT_ARN},
+                "Action": "kms:Decrypt",
+                "Resource": "*",
+            }
+        )
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "statement-non-object-element":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "ValidStatement",
+                                    "Effect": "Allow",
+                                    "Action": "s3:GetObject",
+                                    "Resource": BUCKET_ARN,
+                                },
+                                "not-an-object",
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "statement-empty-list":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {"name": "extra", "policy": json.dumps({"Version": "2012-10-17", "Statement": []}, sort_keys=True)},
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "statement-not-object":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {"name": "extra", "policy": json.dumps({"Version": "2012-10-17", "Statement": "not-an-object"}, sort_keys=True)},
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
     else:
         raise KeyError(f"unknown gate fixture variant: {variant}")
 

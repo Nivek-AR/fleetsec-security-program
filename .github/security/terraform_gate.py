@@ -149,7 +149,7 @@ def parse_statements(document: Any) -> list[Any] | None:
     statements = document.get("Statement") if isinstance(document, dict) else None
     if isinstance(statements, dict):
         return [statements]
-    if isinstance(statements, list):
+    if isinstance(statements, list) and statements:
         return statements
     return None
 
@@ -672,21 +672,191 @@ def condition_matches(expected: Any, actual: Any, ctx: PlanContext) -> bool:
     return True
 
 
+def _single_string(value: Any) -> str | None:
+    if isinstance(value, list):
+        if len(value) != 1:
+            return None
+        value = value[0]
+    return value if isinstance(value, str) else None
+
+
+def _string_list(value: Any) -> list[str] | None:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    return None
+
+
+def _principal_is_service(statement: dict[str, Any], service: str) -> bool:
+    if "NotPrincipal" in statement:
+        return False
+    principal = statement.get("Principal")
+    if not isinstance(principal, dict) or set(principal.keys()) != {"Service"}:
+        return False
+    return _single_string(principal.get("Service")) == service
+
+
+def _conditions_exact(
+    conditions: Any,
+    string_equals_expected: dict[str, str],
+    arn_like_expected: str,
+) -> bool:
+    if not isinstance(conditions, dict) or set(conditions.keys()) != {"StringEquals", "ArnLike"}:
+        return False
+    string_equals = conditions.get("StringEquals")
+    arn_like = conditions.get("ArnLike")
+    if not isinstance(string_equals, dict) or set(string_equals.keys()) != set(string_equals_expected):
+        return False
+    if not isinstance(arn_like, dict) or set(arn_like.keys()) != {"aws:SourceArn"}:
+        return False
+    for key, expected in string_equals_expected.items():
+        if _single_string(string_equals.get(key)) != expected:
+            return False
+    return _single_string(arn_like.get("aws:SourceArn")) == arn_like_expected
+
+
+def _statement_fields_exact(
+    statement: dict[str, Any],
+    allowed_keys: set[str],
+    required_keys: set[str],
+) -> bool:
+    keys = set(statement.keys())
+    return required_keys <= keys <= allowed_keys
+
+
+def _flow_logs_trust_context(
+    statement: dict[str, Any],
+    resource_type: str,
+    policy_kind: str,
+    ctx: PlanContext,
+) -> bool:
+    if resource_type != "aws_iam_role" or policy_kind != "trust_policy":
+        return False
+    if not _statement_fields_exact(
+        statement,
+        {"Sid", "Effect", "Principal", "Action", "Condition"},
+        {"Effect", "Principal", "Action", "Condition"},
+    ):
+        return False
+    if statement.get("Effect") != "Allow":
+        return False
+    if not _principal_is_service(statement, "vpc-flow-logs.amazonaws.com"):
+        return False
+    if "Action" not in statement or "NotAction" in statement:
+        return False
+    if _string_list(statement.get("Action")) != ["sts:AssumeRole"]:
+        return False
+    return _conditions_exact(
+        statement.get("Condition"),
+        {"aws:SourceAccount": ctx.account_id},
+        ctx.templates["flow_log_arn_scope"],
+    )
+
+
+LOGS_DELIVERY_SERVICE = "delivery.logs.amazonaws.com"
+LOGS_DELIVERY_KMS_ACTIONS = frozenset(
+    {
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "kms:GenerateDataKey*",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:DescribeKey",
+    }
+)
+BUCKET_ACL_ACTIONS = frozenset({"s3:GetBucketAcl", "s3:ListBucket"})
+
+
+def _key_policy_delivery_context(statement: dict[str, Any], ctx: PlanContext) -> bool:
+    if not _statement_fields_exact(
+        statement,
+        {"Sid", "Effect", "Principal", "Action", "Resource", "Condition"},
+        {"Effect", "Principal", "Action", "Resource", "Condition"},
+    ):
+        return False
+    if statement.get("Effect") != "Allow":
+        return False
+    if not _principal_is_service(statement, LOGS_DELIVERY_SERVICE):
+        return False
+    if "Action" not in statement or "NotAction" in statement:
+        return False
+    actions = _string_list(statement.get("Action"))
+    if not actions or any(action not in LOGS_DELIVERY_KMS_ACTIONS for action in actions):
+        return False
+    if "Resource" not in statement or "NotResource" in statement:
+        return False
+    if _string_list(statement.get("Resource")) != ["*"]:
+        return False
+    return _conditions_exact(
+        statement.get("Condition"),
+        {"aws:SourceAccount": ctx.account_id},
+        ctx.templates["logs_service_arn"],
+    )
+
+
+def _bucket_policy_delivery_context(statement: dict[str, Any], ctx: PlanContext) -> bool:
+    if not _statement_fields_exact(
+        statement,
+        {"Sid", "Effect", "Principal", "Action", "Resource", "Condition"},
+        {"Effect", "Principal", "Action", "Resource", "Condition"},
+    ):
+        return False
+    if statement.get("Effect") != "Allow":
+        return False
+    if not _principal_is_service(statement, LOGS_DELIVERY_SERVICE):
+        return False
+    if "Action" not in statement or "NotAction" in statement:
+        return False
+    actions = _string_list(statement.get("Action"))
+    if not actions:
+        return False
+    if "Resource" not in statement or "NotResource" in statement:
+        return False
+    resources = _string_list(statement.get("Resource"))
+    if resources is None:
+        return False
+    bucket_arn = ctx.templates["logs_bucket_arn"]
+    if set(actions) <= BUCKET_ACL_ACTIONS:
+        if resources != [bucket_arn]:
+            return False
+        return _conditions_exact(
+            statement.get("Condition"),
+            {"aws:SourceAccount": ctx.account_id},
+            ctx.templates["logs_service_arn"],
+        )
+    if actions == ["s3:PutObject"]:
+        expected_resource = f"{bucket_arn}/AWSLogs/{ctx.account_id}/*"
+        if resources != [expected_resource]:
+            return False
+        return _conditions_exact(
+            statement.get("Condition"),
+            {
+                "aws:SourceAccount": ctx.account_id,
+                "s3:x-amz-acl": "bucket-owner-full-control",
+            },
+            ctx.templates["logs_service_arn"],
+        )
+    return False
+
+
 def validate_condition_arns(
     address: str,
     resource_type: str,
     policy_kind: str,
     sid: str,
-    conditions: Any,
+    statement: dict[str, Any],
     ctx: PlanContext,
     add,
 ) -> None:
+    conditions = statement.get("Condition")
     if not isinstance(conditions, dict):
         return
-    source_account = None
-    string_equals = conditions.get("StringEquals")
-    if isinstance(string_equals, dict):
-        source_account = string_equals.get("aws:SourceAccount")
     for operator, entries in conditions.items():
         if not isinstance(entries, dict):
             continue
@@ -722,28 +892,38 @@ def validate_condition_arns(
                     )
                     continue
                 resource = parsed["resource"]
-                if wildcard_in(resource):
-                    if value == ctx.templates["flow_log_arn_scope"]:
-                        if not (
-                            resource_type == "aws_iam_role"
-                            and policy_kind == "trust_policy"
-                            and key == "aws:SourceArn"
-                            and source_account == ctx.account_id
-                        ):
-                            add(
-                                "FLOW_LOGS_TRUST_POLICY",
-                                path,
-                                "Flow Logs trust policy must scope vpc-flow-log/* with exact aws:SourceAccount",
-                            )
-                    elif value == ctx.templates["logs_service_arn"]:
-                        pass
-                    else:
+                if not wildcard_in(resource):
+                    continue
+                if value == ctx.templates["flow_log_arn_scope"]:
+                    if not _flow_logs_trust_context(statement, resource_type, policy_kind, ctx):
+                        add(
+                            "FLOW_LOGS_TRUST_POLICY",
+                            path,
+                            "vpc-flow-log/* is only admitted in the official aws_iam_role trust statement "
+                            "(Allow, vpc-flow-logs.amazonaws.com, sts:AssumeRole, exact SourceAccount and ArnLike SourceArn)",
+                        )
+                elif value == ctx.templates["logs_service_arn"]:
+                    valid = (
+                        (policy_kind == "key_policy" and _key_policy_delivery_context(statement, ctx))
+                        or (
+                            policy_kind == "bucket_policy"
+                            and resource_type == "aws_s3_bucket_policy"
+                            and _bucket_policy_delivery_context(statement, ctx)
+                        )
+                    )
+                    if not valid:
                         add(
                             "ARN_WILDCARD_NOT_ALLOWED",
                             path,
-                            f"ARN wildcard is not admitted in conditions: {value}",
+                            "arn:aws:logs:<region>:<account>:* is only admitted in the official "
+                            "delivery.logs.amazonaws.com key-policy or bucket-policy statement",
                         )
-
+                else:
+                    add(
+                        "ARN_WILDCARD_NOT_ALLOWED",
+                        path,
+                        f"ARN wildcard is not admitted in conditions: {value}",
+                    )
 
 def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
     findings: list[dict[str, Any]] = []
@@ -833,13 +1013,60 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
                 continue
             statements = parse_statements(document)
             if statements is None:
-                add("POLICY_UNPARSEABLE", f"{res.address}#{attr}", f"{kind} has no Statement list")
+                add(
+                    "POLICY_UNPARSEABLE",
+                    f"{res.address}#{attr}",
+                    f"{kind} Statement must be an object or a non-empty list of objects",
+                )
                 continue
             for statement in statements:
                 if not isinstance(statement, dict):
+                    add(
+                        "POLICY_UNPARSEABLE",
+                        f"{res.address}#{attr}",
+                        f"{kind} Statement contains a non-object element",
+                    )
                     continue
                 sid = str(statement.get("Sid") or "")
                 effect = str(statement.get("Effect") or "")
+                if (
+                    ("Action" in statement and "NotAction" in statement)
+                    or ("Resource" in statement and "NotResource" in statement)
+                    or ("Principal" in statement and "NotPrincipal" in statement)
+                ):
+                    add(
+                        "POLICY_UNPARSEABLE",
+                        f"{res.address}#{sid}",
+                        f"{kind} statement combines mutually exclusive elements "
+                        "(Action/NotAction, Resource/NotResource or Principal/NotPrincipal)",
+                    )
+                    continue
+                if "NotPrincipal" in statement:
+                    if effect == "Allow":
+                        add(
+                            "POLICY_UNPARSEABLE",
+                            f"{res.address}#{sid}",
+                            f"{kind} Allow statement uses NotPrincipal, which AWS rejects",
+                        )
+                        continue
+                    if kind != "bucket_policy":
+                        add(
+                            "NOT_PRINCIPAL_NOT_ALLOWED",
+                            f"{res.address}#{sid}",
+                            f"{kind} Deny NotPrincipal is not supported in this policy type",
+                        )
+                if "NotAction" in statement and effect != "Deny":
+                    add(
+                        "NOT_ACTION_NOT_ALLOWED",
+                        f"{res.address}#{sid}",
+                        f"{kind} Allow statement uses NotAction",
+                    )
+                if "NotResource" in statement and effect != "Deny":
+                    add(
+                        "NOT_RESOURCE_NOT_ALLOWED",
+                        f"{res.address}#{sid}",
+                        f"{kind} Allow statement uses NotResource",
+                    )
                 principal = statement.get("Principal")
                 wildcard_principal = principal == "*" or (
                     isinstance(principal, dict)
@@ -861,7 +1088,7 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
                 actions = [str(a) for a in as_list(statement.get("Action"))]
                 resources_list = [str(r) for r in as_list(statement.get("Resource"))]
                 conditions = statement.get("Condition") or None
-                validate_condition_arns(res.address, res.type, kind, sid, conditions, ctx, add)
+                validate_condition_arns(res.address, res.type, kind, sid, statement, ctx, add)
                 # In a KMS key policy, Resource "*" identifies the key the policy is
                 # attached to (AWS KMS Developer Guide, Key policies). It is not a
                 # wildcard there; IAM, S3 and trust policies still require an exact

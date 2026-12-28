@@ -262,10 +262,11 @@
       "name": "exception-condition-other-account",
       "expect": "fail",
       "expected_rules": [
-        "WILDCARD_NOT_ALLOWED",
-        "WILDCARD_EXCEPTION_MISMATCH"
+        "ARN_WILDCARD_NOT_ALLOWED",
+        "WILDCARD_EXCEPTION_MISMATCH",
+        "WILDCARD_NOT_ALLOWED"
       ],
-      "note": "exception condition with another account"
+      "note": "delivery statement with another aws:SourceAccount: exact statement context fails (H-19) and the wildcard exception becomes unused"
     },
     {
       "name": "key-policy-missing-describe",
@@ -378,6 +379,172 @@
         "SUBNET_TIER_COVERAGE"
       ],
       "note": "data tier subnets collapse to one Availability Zone ID"
+    },
+    {
+      "name": "positive-not-elements",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "Deny with NotAction/NotResource in an IAM policy, Deny with NotPrincipal in a bucket policy, and a single-object Statement are accepted"
+    },
+    {
+      "name": "logs-pattern-iam-policy",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "arn:aws:logs:<region>:<account>:* pattern inside an unrelated IAM policy"
+    },
+    {
+      "name": "logs-pattern-other-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "logs delivery pattern in a key policy statement with another service principal"
+    },
+    {
+      "name": "flow-logs-trust-other-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "FLOW_LOGS_TRUST_POLICY"
+      ],
+      "note": "vpc-flow-log/* in trust policy with a principal other than vpc-flow-logs.amazonaws.com"
+    },
+    {
+      "name": "delivery-source-account-extra",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "delivery statement aws:SourceAccount has an additional account value"
+    },
+    {
+      "name": "delivery-extra-condition",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "delivery statement has an extra condition operator"
+    },
+    {
+      "name": "delivery-invalid-action",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "delivery key policy statement has an action outside the published kms set"
+    },
+    {
+      "name": "delivery-key-policy-resource",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "delivery key policy statement uses a concrete Resource instead of \"*\" key-policy semantics"
+    },
+    {
+      "name": "bucket-acl-extra-condition",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "bucket ACL delivery statement has an extra condition operator"
+    },
+    {
+      "name": "not-action-allow",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_ACTION_NOT_ALLOWED"
+      ],
+      "note": "Allow statement with NotAction in an IAM policy"
+    },
+    {
+      "name": "not-resource-allow",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_RESOURCE_NOT_ALLOWED"
+      ],
+      "note": "Allow statement with NotResource in an IAM policy"
+    },
+    {
+      "name": "not-principal-allow",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Allow statement with NotPrincipal is invalid per AWS"
+    },
+    {
+      "name": "mutually-exclusive-action",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Action and NotAction in the same statement"
+    },
+    {
+      "name": "mutually-exclusive-resource",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Resource and NotResource in the same statement"
+    },
+    {
+      "name": "mutually-exclusive-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Principal and NotPrincipal in the same statement"
+    },
+    {
+      "name": "not-principal-deny-identity",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_PRINCIPAL_NOT_ALLOWED"
+      ],
+      "note": "Deny NotPrincipal in an IAM identity policy"
+    },
+    {
+      "name": "not-principal-deny-trust",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_PRINCIPAL_NOT_ALLOWED"
+      ],
+      "note": "Deny NotPrincipal in a role trust policy"
+    },
+    {
+      "name": "not-principal-deny-key-policy",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_PRINCIPAL_NOT_ALLOWED"
+      ],
+      "note": "Deny NotPrincipal in a KMS key policy (not a documented compatible resource-based type)"
+    },
+    {
+      "name": "statement-non-object-element",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Statement list mixes a valid object with a non-object element; invalid element is never skipped"
+    },
+    {
+      "name": "statement-empty-list",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Statement is an empty list"
+    },
+    {
+      "name": "statement-not-object",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Statement is a string instead of object or list of objects"
     }
   ],
   "hcl_root": {
