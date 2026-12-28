@@ -1,12 +1,12 @@
 checkov 3.4.17 block 4a PR evidence
-run_id=52395018100
-head_sha=4ec149ac39b8c20f43055a40f0854113b7d4b92b
-tested_code_sha=4ec149ac39b8c20f43055a40f0854113b7d4b92b
-tested_code_run_id=52395018100
-documentation_commit_sha=4ec149ac39b8c20f43055a40f0854113b7d4b92b
+run_id=52400865688
+head_sha=b0123291d9178551db7c854c6db57b75ce4b1670
+tested_code_sha=b0123291d9178551db7c854c6db57b75ce4b1670
+tested_code_run_id=52400865688
+documentation_commit_sha=b0123291d9178551db7c854c6db57b75ce4b1670
 complete=True errors=0
 fixtures_ok=True fixtures=5
 real_terraform_coverage=scanned:80
 real_status=clean resources=80 passed=139 failed=0 skipped=10
 inline_skips=[{"check_id": "CKV2_AWS_10", "resource": "aws_cloudtrail.main"}, {"check_id": "CKV2_AWS_10", "resource": "module.security_baseline.aws_cloudtrail.main"}, {"check_id": "CKV2_AWS_62", "resource": "aws_s3_bucket.logs"}, {"check_id": "CKV2_AWS_62", "resource": "module.security_baseline.aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_144", "resource": "aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_144", "resource": "module.security_baseline.aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_18", "resource": "aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_18", "resource": "module.security_baseline.aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_252", "resource": "aws_cloudtrail.main"}, {"check_id": "CKV_AWS_252", "resource": "module.security_baseline.aws_cloudtrail.main"}]
-checkov_raw_sha256=688c0c31a71c55888e19579706c0883387d05348e6a660d089565dc0e29217cd
+checkov_raw_sha256=a7ddb93f8033da0aaea5d5c0dfab8c95a9c9669578e85d5e7050f7145c1a504b

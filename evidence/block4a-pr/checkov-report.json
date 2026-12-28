@@ -1,10 +1,10 @@
 {
   "blocking": [],
-  "commit": "4ec149ac39b8c20f43055a40f0854113b7d4b92b",
+  "commit": "b0123291d9178551db7c854c6db57b75ce4b1670",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-28T22:03:47Z",
+  "generated_at": "2026-12-28T22:39:36Z",
   "metadata": {
     "fixture_checks": [
       "CKV_AWS_24",

@@ -1,105 +1,105 @@
 {
   "label": "con_cache",
   "pr": 41,
-  "head_sha": "4ec149ac39b8c20f43055a40f0854113b7d4b92b",
-  "scan_run_id": 52395018100,
-  "run_id": 52395018100,
-  "run_created_at": "2026-12-28T22:02:54Z",
-  "run_updated_at": "2026-12-28T22:04:42Z",
-  "publisher_run_id": 52395315739,
-  "publisher_run_created_at": "2026-12-28T22:04:44Z",
-  "publisher_run_updated_at": "2026-12-28T22:05:44Z",
-  "publisher_job_id": 162070341069,
-  "publisher_job_started_at": "2026-12-28T22:05:36Z",
-  "publisher_job_completed_at": "2026-12-28T22:05:44Z",
-  "security_policy_status_id": 62737977872,
-  "security_policy_published_at": "2026-12-28T22:05:41Z",
+  "head_sha": "b0123291d9178551db7c854c6db57b75ce4b1670",
+  "scan_run_id": 52400865688,
+  "run_id": 52400865688,
+  "run_created_at": "2026-12-28T22:38:49Z",
+  "run_updated_at": "2026-12-28T22:41:10Z",
+  "publisher_run_id": 52401228547,
+  "publisher_run_created_at": "2026-12-28T22:41:12Z",
+  "publisher_run_updated_at": "2026-12-28T22:41:54Z",
+  "publisher_job_id": 162090065443,
+  "publisher_job_started_at": "2026-12-28T22:41:43Z",
+  "publisher_job_completed_at": "2026-12-28T22:41:53Z",
+  "security_policy_status_id": 62740142655,
+  "security_policy_published_at": "2026-12-28T22:41:50Z",
   "security_policy_state": "success",
   "security_policy_description": "security gate passed",
-  "duration_seconds": 167.0,
-  "duration_minutes": 2.78,
+  "duration_seconds": 181.0,
+  "duration_minutes": 3.02,
   "jobs": [
-    {
-      "name": "trivy-image",
-      "conclusion": "success",
-      "duration_seconds": 36.0
-    },
-    {
-      "name": "image-pin-check",
-      "conclusion": "success",
-      "duration_seconds": 10.0
-    },
     {
       "name": "semgrep",
       "conclusion": "success",
       "duration_seconds": 19.0
     },
     {
-      "name": "terraform",
+      "name": "image-pin-check",
       "conclusion": "success",
-      "duration_seconds": 85.0
+      "duration_seconds": 9.0
     },
     {
-      "name": "dast-zap",
+      "name": "trivy-image",
       "conclusion": "success",
-      "duration_seconds": 88.0
-    },
-    {
-      "name": "python-static",
-      "conclusion": "success",
-      "duration_seconds": 11.0
-    },
-    {
-      "name": "gitleaks",
-      "conclusion": "success",
-      "duration_seconds": 10.0
-    },
-    {
-      "name": "expected-detection",
-      "conclusion": "success",
-      "duration_seconds": 26.0
-    },
-    {
-      "name": "sbom",
-      "conclusion": "success",
-      "duration_seconds": 19.0
-    },
-    {
-      "name": "checkov",
-      "conclusion": "success",
-      "duration_seconds": 49.0
+      "duration_seconds": 47.0
     },
     {
       "name": "build-and-test",
       "conclusion": "success",
-      "duration_seconds": 44.0
+      "duration_seconds": 77.0
+    },
+    {
+      "name": "dast-zap",
+      "conclusion": "success",
+      "duration_seconds": 101.0
+    },
+    {
+      "name": "checkov",
+      "conclusion": "success",
+      "duration_seconds": 46.0
     },
     {
       "name": "trivy-fs",
       "conclusion": "success",
-      "duration_seconds": 13.0
+      "duration_seconds": 19.0
+    },
+    {
+      "name": "terraform",
+      "conclusion": "success",
+      "duration_seconds": 58.0
+    },
+    {
+      "name": "sbom",
+      "conclusion": "success",
+      "duration_seconds": 16.0
+    },
+    {
+      "name": "expected-detection",
+      "conclusion": "success",
+      "duration_seconds": 20.0
+    },
+    {
+      "name": "python-static",
+      "conclusion": "success",
+      "duration_seconds": 12.0
+    },
+    {
+      "name": "gitleaks",
+      "conclusion": "success",
+      "duration_seconds": 9.0
     },
     {
       "name": "policy-evaluator",
       "conclusion": "success",
-      "duration_seconds": 7.0
+      "duration_seconds": 11.0
     }
   ],
   "publisher_jobs": [
     {
       "name": "evaluate",
       "conclusion": "success",
-      "duration_seconds": 24.0
+      "duration_seconds": 11.0
     },
     {
       "name": "publish-status",
       "conclusion": "success",
-      "duration_seconds": 8.0
+      "duration_seconds": 10.0
     },
     {
       "name": "dispatch-watchdog",
       "conclusion": "skipped",
-      "duration_seconds": -1.0
+      "duration_seconds": 0.0
     }
   ]
 }

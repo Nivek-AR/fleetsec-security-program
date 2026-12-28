@@ -1,10 +1,10 @@
 {
   "blocking": [],
-  "commit": "4ec149ac39b8c20f43055a40f0854113b7d4b92b",
+  "commit": "b0123291d9178551db7c854c6db57b75ce4b1670",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-28T22:04:21Z",
+  "generated_at": "2026-12-28T22:39:47Z",
   "metadata": {
     "checkov_port_variable": {
       "errors": [],
@@ -442,17 +442,19 @@
       },
       {
         "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED",
           "WILDCARD_EXCEPTION_MISMATCH",
           "WILDCARD_NOT_ALLOWED"
         ],
         "case": "exception-condition-other-account",
         "expect": "fail",
         "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED",
           "WILDCARD_EXCEPTION_MISMATCH",
           "WILDCARD_NOT_ALLOWED"
         ],
         "match": "exact",
-        "note": "exception condition with another account",
+        "note": "delivery statement with another aws:SourceAccount: exact statement context fails (H-19) and the wildcard exception becomes unused",
         "ok": true
       },
       {
@@ -635,6 +637,275 @@
         ],
         "match": "exact",
         "note": "data tier subnets collapse to one Availability Zone ID",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "positive-not-elements",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "Deny with NotAction/NotResource in an IAM policy, Deny with NotPrincipal in a bucket policy, and a single-object Statement are accepted",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "logs-pattern-iam-policy",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "arn:aws:logs:<region>:<account>:* pattern inside an unrelated IAM policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "logs-pattern-other-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "logs delivery pattern in a key policy statement with another service principal",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "FLOW_LOGS_TRUST_POLICY"
+        ],
+        "case": "flow-logs-trust-other-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "FLOW_LOGS_TRUST_POLICY"
+        ],
+        "match": "exact",
+        "note": "vpc-flow-log/* in trust policy with a principal other than vpc-flow-logs.amazonaws.com",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "delivery-source-account-extra",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "delivery statement aws:SourceAccount has an additional account value",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "delivery-extra-condition",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "delivery statement has an extra condition operator",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "delivery-invalid-action",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "delivery key policy statement has an action outside the published kms set",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "delivery-key-policy-resource",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "delivery key policy statement uses a concrete Resource instead of \"*\" key-policy semantics",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "bucket-acl-extra-condition",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "bucket ACL delivery statement has an extra condition operator",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_ACTION_NOT_ALLOWED"
+        ],
+        "case": "not-action-allow",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_ACTION_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Allow statement with NotAction in an IAM policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_RESOURCE_NOT_ALLOWED"
+        ],
+        "case": "not-resource-allow",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_RESOURCE_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Allow statement with NotResource in an IAM policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "not-principal-allow",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Allow statement with NotPrincipal is invalid per AWS",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "mutually-exclusive-action",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Action and NotAction in the same statement",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "mutually-exclusive-resource",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Resource and NotResource in the same statement",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "mutually-exclusive-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Principal and NotPrincipal in the same statement",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "case": "not-principal-deny-identity",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Deny NotPrincipal in an IAM identity policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "case": "not-principal-deny-trust",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Deny NotPrincipal in a role trust policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "case": "not-principal-deny-key-policy",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Deny NotPrincipal in a KMS key policy (not a documented compatible resource-based type)",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "statement-non-object-element",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Statement list mixes a valid object with a non-object element; invalid element is never skipped",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "statement-empty-list",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Statement is an empty list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "statement-not-object",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Statement is a string instead of object or list of objects",
         "ok": true
       },
       {
