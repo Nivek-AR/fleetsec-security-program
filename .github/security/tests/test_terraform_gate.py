@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Unit tests for the Terraform plan gate and its fixtures."""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+SECURITY_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = SECURITY_DIR.parents[1]
+sys.path.insert(0, str(SECURITY_DIR))
+
+import common  # noqa: E402
+import evaluate_core  # noqa: E402
+import terraform_gate  # noqa: E402
+import terraform_gate_fixtures as fixtures  # noqa: E402
+
+
+class TerraformGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.policy = common.load_policy(SECURITY_DIR)
+        self.gate_cfg = self.policy["terraform_gate"]
+        self.manifest = json.loads(
+            (SECURITY_DIR / self.gate_cfg["fixtures_manifest"]).read_text(encoding="utf-8")
+        )
+
+    def test_positive_plan_is_clean_with_expected_exception_usage(self) -> None:
+        result = terraform_gate.evaluate_plan(fixtures.build_plan("positive"), self.gate_cfg)
+        self.assertEqual(result["findings"], [])
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["wildcard_exceptions_used"]["kms-key-administration"], 2)
+        self.assertIn("module.security_baseline.aws_cloudtrail.main#kms_key_id", result["tolerated_unknowns_used"])
+        self.assertGreater(result["resources_checked"], 30)
+
+    def test_every_declared_fixture_matches_its_exact_expected_rules(self) -> None:
+        self.assertGreaterEqual(len(self.manifest["variants"]), 15)
+        for variant in self.manifest["variants"]:
+            with self.subTest(variant=variant["name"]):
+                result = terraform_gate.evaluate_plan(fixtures.build_plan(variant["name"]), self.gate_cfg)
+                actual = sorted({item["rule"] for item in result["findings"]})
+                self.assertEqual(actual, sorted(variant["expected_rules"]))
+
+    def test_port_variable_plan_fails_gate_even_though_checkov_misses_it(self) -> None:
+        # terraform_gate_fixtures "port-variable" mirrors the resolved plan of the committed HCL root.
+        result = terraform_gate.evaluate_plan(fixtures.build_plan("port-variable"), self.gate_cfg)
+        rules = {item["rule"] for item in result["findings"]}
+        self.assertEqual(rules, {"SG_OPEN_WORLD"})
+        checkov = self.manifest["hcl_root"]
+        self.assertEqual(checkov["expected_rules"], ["SG_OPEN_WORLD"])
+        self.assertIn("Checkov", checkov["note"])
+
+    def test_unknown_security_value_requires_tolerance_and_reference(self) -> None:
+        plan = fixtures.build_plan("positive")
+        for change in plan["resource_changes"]:
+            if change["type"] == "aws_cloudtrail":
+                for res in plan["configuration"]["root_module"]["module_calls"]["security_baseline"]["module"]["resources"]:
+                    if res["address"] == "aws_cloudtrail.main":
+                        res["expressions"]["kms_key_id"] = {"references": ["aws_kms_key.logs.arn", "aws_kms_key.logs"]}
+        result = terraform_gate.evaluate_plan(plan, self.gate_cfg)
+        rules = {item["rule"] for item in result["findings"]}
+        # The tolerance only accepts the documented CMK reference, so the plan also loses the
+        # CloudTrail CMK evidence and trips CLOUDTRAIL_HARDENING.
+        self.assertEqual(rules, {"UNKNOWN_SECURITY_VALUE", "CLOUDTRAIL_HARDENING"})
+
+    def test_unknown_security_value_without_tolerance_fails(self) -> None:
+        plan = fixtures.build_plan("positive")
+        for change in plan["resource_changes"]:
+            if change["type"] == "aws_kms_key":
+                change["change"]["after_unknown"]["policy"] = True
+        result = terraform_gate.evaluate_plan(plan, self.gate_cfg)
+        self.assertIn("UNKNOWN_SECURITY_VALUE", {item["rule"] for item in result["findings"]})
+
+    def test_key_policy_wildcard_principal_uses_specific_rule(self) -> None:
+        result = terraform_gate.evaluate_plan(fixtures.build_plan("key-policy-wildcard-principal"), self.gate_cfg)
+        rules = sorted({item["rule"] for item in result["findings"]})
+        self.assertEqual(rules, ["KEY_POLICY_WILDCARD_PRINCIPAL"])
+
+    def test_administrator_access_detected_on_policy_arn(self) -> None:
+        result = terraform_gate.evaluate_plan(fixtures.build_plan("administrator-access"), self.gate_cfg)
+        self.assertEqual({item["rule"] for item in result["findings"]}, {"ADMINISTRATOR_ACCESS"})
+
+    def test_wildcard_exception_must_be_used_exact_times(self) -> None:
+        result = terraform_gate.evaluate_plan(fixtures.build_plan("tls-deny-missing"), self.gate_cfg)
+        rules = sorted({item["rule"] for item in result["findings"]})
+        self.assertEqual(rules, ["S3_TLS_DENY_MISSING", "WILDCARD_EXCEPTION_MISMATCH"])
+
+    def test_plan_without_resource_changes_is_an_error(self) -> None:
+        result = terraform_gate.evaluate_plan({}, self.gate_cfg)
+        self.assertTrue(result["errors"])
+
+    def test_self_check_runs_all_variants_without_generated_plan(self) -> None:
+        manifest = terraform_gate.load_manifest(SECURITY_DIR, self.gate_cfg)
+        result = terraform_gate.run_self_check(self.gate_cfg, manifest, None, SECURITY_DIR)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(len(result["cases"]), len(self.manifest["variants"]))
+
+    def test_gate_report_is_accepted_by_policy_evaluator(self) -> None:
+        result = terraform_gate.evaluate_plan(fixtures.build_plan("positive"), self.gate_cfg)
+        report = common.make_report(
+            tool="terraform-gate",
+            tool_version=terraform_gate.TOOL_VERSION,
+            commit="a" * 40,
+            findings=[],
+            blocking=[],
+            complete=True,
+            errors=result["errors"],
+            metadata={"status": "clean", "resources_checked": result["resources_checked"]},
+        )
+        self.assertIs(
+            evaluate_core.validate_trusted_report({"tool": "terraform-gate"}, report, "a" * 40, self.policy),
+            report,
+        )
+        self.assertTrue((REPO_ROOT / "modules/security-baseline/versions.tf").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

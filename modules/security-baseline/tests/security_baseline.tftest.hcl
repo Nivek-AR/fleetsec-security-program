@@ -366,6 +366,10 @@ run "default_security_group_and_data_nacl_have_no_rules" {
     condition     = length(aws_network_acl.data.subnet_ids) == 2
     error_message = "data NACL must be associated with the data subnets"
   }
+  assert {
+    condition     = aws_network_acl.data.tags["Tier"] == "data"
+    error_message = "data NACL must carry the data tier tag"
+  }
 }
 
 # ---- Flow Logs (CloudWatch Logs + S3) ---------------------------------------------------------

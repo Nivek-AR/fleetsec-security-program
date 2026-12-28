@@ -1,0 +1,157 @@
+{
+  "schema": "fleetsec.terraform-gate-fixtures.v1",
+  "variants": [
+    {
+      "name": "positive",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "complete 4a baseline plan passes every gate rule"
+    },
+    {
+      "name": "port-22-literal",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_OPEN_WORLD"
+      ],
+      "note": "literal port 22 open to 0.0.0.0/0"
+    },
+    {
+      "name": "port-variable",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_OPEN_WORLD"
+      ],
+      "note": "plan resolves var.ssh_port=22; Checkov 3.4.17 misses it"
+    },
+    {
+      "name": "sg-open-ipv6",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_OPEN_WORLD"
+      ],
+      "note": "IPv6 ::/0 ingress on 22"
+    },
+    {
+      "name": "default-sg-rules",
+      "expect": "fail",
+      "expected_rules": [
+        "DEFAULT_SG_HAS_RULES"
+      ],
+      "note": "default security group with rules"
+    },
+    {
+      "name": "nacl-data-rules",
+      "expect": "fail",
+      "expected_rules": [
+        "NACL_DATA_HAS_RULES"
+      ],
+      "note": "data tier NACL with an allow rule"
+    },
+    {
+      "name": "wildcard-action",
+      "expect": "fail",
+      "expected_rules": [
+        "WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "Action s3:* outside the exception list"
+    },
+    {
+      "name": "wildcard-resource",
+      "expect": "fail",
+      "expected_rules": [
+        "WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "Resource * outside the exception list"
+    },
+    {
+      "name": "administrator-access",
+      "expect": "fail",
+      "expected_rules": [
+        "ADMINISTRATOR_ACCESS"
+      ],
+      "note": "AdministratorAccess attached"
+    },
+    {
+      "name": "key-policy-wildcard-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "KEY_POLICY_WILDCARD_PRINCIPAL"
+      ],
+      "note": "key policy Principal AWS *"
+    },
+    {
+      "name": "unknown-security-value",
+      "expect": "fail",
+      "expected_rules": [
+        "UNKNOWN_SECURITY_VALUE"
+      ],
+      "note": "security group rules unknown at plan without tolerance"
+    },
+    {
+      "name": "password-policy-weak",
+      "expect": "fail",
+      "expected_rules": [
+        "PASSWORD_POLICY_WEAK"
+      ],
+      "note": "max_password_age 365 instead of 90"
+    },
+    {
+      "name": "bpa-flag",
+      "expect": "fail",
+      "expected_rules": [
+        "PUBLIC_ACCESS_BLOCK_INCOMPLETE"
+      ],
+      "note": "bucket public access block flag false"
+    },
+    {
+      "name": "kms-rotation",
+      "expect": "fail",
+      "expected_rules": [
+        "KMS_ROTATION_DISABLED"
+      ],
+      "note": "key rotation disabled"
+    },
+    {
+      "name": "igw-route-app",
+      "expect": "fail",
+      "expected_rules": [
+        "IGW_ROUTE_NOT_PUBLIC"
+      ],
+      "note": "internet route attached to app route table"
+    },
+    {
+      "name": "flow-logs-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "FLOW_LOGS_MISSING"
+      ],
+      "note": "S3 flow log missing"
+    },
+    {
+      "name": "tls-deny-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_TLS_DENY_MISSING",
+        "WILDCARD_EXCEPTION_MISMATCH"
+      ],
+      "note": "TLS deny statement removed; the deny wildcard exception becomes unused"
+    },
+    {
+      "name": "cloudtrail-multi-region-false",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDTRAIL_HARDENING"
+      ],
+      "note": "trail not multi-region"
+    }
+  ],
+  "hcl_root": {
+    "path": "port-variable",
+    "expect": "fail",
+    "expected_rules": [
+      "SG_OPEN_WORLD"
+    ],
+    "note": "committed HCL root planned offline in CI; Checkov 3.4.17 reports zero failed checks for it",
+    "match": "contains"
+  }
+}

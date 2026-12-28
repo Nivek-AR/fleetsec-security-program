@@ -91,5 +91,5 @@ resource "aws_default_security_group" "default" {
 resource "aws_network_acl" "data" {
   vpc_id     = aws_vpc.main.id
   subnet_ids = aws_subnet.data[*].id
-  tags       = merge(local.common_tags, { Name = "${var.name_prefix}-data-nacl" })
+  tags       = merge(local.common_tags, { Name = "${var.name_prefix}-data-nacl", Tier = "data" })
 }
