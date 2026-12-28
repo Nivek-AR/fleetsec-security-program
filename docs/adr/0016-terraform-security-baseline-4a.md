@@ -31,7 +31,10 @@ cumplimiento).
 4. **Dos CMK en 4a, con consumidor en el mismo PR.** `s3` (bucket de logs, entrega de Flow Logs a
    S3 y CloudTrail) y `logs` (log group de Flow Logs). Las CMK de `rds` y `ecs` se crean en 4b con
    sus consumidores. Ninguna key policy usa `Principal "*"`; cada acceso de servicio queda restringido
-   con las condiciones documentadas por AWS (matriz completa en `docs/terraform-baseline.md`).
+   con las condiciones documentadas por AWS (matriz completa en `docs/terraform-baseline.md`). La
+   CMK `s3` conserva una política espejo conocida en `aws_kms_key.s3` para el gate del plan y aplica
+   en `aws_kms_key_policy.s3` la declaración requerida por la guía de CloudTrail
+   (`kms:DescribeKey` con el ARN concreto de la clave como `Resource`).
 5. **Un bucket de logs con Object Lock.** Bucket `fleetsec-<env>-logs` con Block Public Access de
    bucket y de cuenta (4 flags), SSE-KMS con la CMK `s3` referenciada por ARN completo, versionado,
    lifecycle a Glacier a los 180 días, deny de tráfico sin TLS y Object Lock `COMPLIANCE` con
@@ -48,7 +51,9 @@ cumplimiento).
    retención definida; S3 sin rol IAM, con bucket policy para `delivery.logs.amazonaws.com` y la
    key policy de la CMK del bucket.
 8. **CloudTrail** multi-región, con validación de integridad de archivos, cifrado con la CMK `s3` y
-   bucket policy con `aws:SourceArn` del trail.
+   bucket policy con `aws:SourceArn` del trail. La key policy `s3` incluye las tres secciones
+   requeridas por la guía oficial de CloudTrail: cifrado, descifrado y `kms:DescribeKey` para
+   `cloudtrail.amazonaws.com` con el ARN concreto de la clave y `aws:SourceArn` del trail.
 9. **Política de contraseñas IAM** 14/90/24. "Sin claves de root activas" queda como N/A operativo
    en 4a y trazado a la regla Config de 4c.
 10. **Respeto de decisiones de 4b en la documentación:** CloudFront con VPC Origins y ALB interno;

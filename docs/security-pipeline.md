@@ -43,11 +43,19 @@ verifica el contrato de artefactos entre `security-scan.yml` y `policy-evaluator
 | `image-pin-check` | script Python | `image-pin-report` | Inventario de archivos versionados de Git: Dockerfiles/Containerfiles y YAML recursivos leídos con parser estructurado; resuelve FROM multilínea, `--platform`, etapas internas y `ARG`; rechaza `:latest`, imágenes externas sin `@sha256:` o sin resolver y acciones sin SHA de 40 hex; excluye solo fixtures declarados. |
 | `trivy-image` | Trivy 0.77.0 | `trivy-image-report` | Construye la imagen Secure del commit y bloquea CRITICAL; registra el código de salida original y un fallo de herramienta bloquea siempre. |
 | `checkov` | Checkov 3.4.17 | `checkov-report` + `checkov-raw` | Fixtures SG 22/3389 IPv4 e IPv6 (`CKV_AWS_24`/`CKV_AWS_25`): el seguro pasa y cada inseguro produce exactamente el check esperado; Terraform real (`modules/security-baseline` e `infra/staging`) escaneado con todos los checks de AWS; cada ejecución se clasifica en hallazgos / sin hallazgos / error y un error nunca da verde; sin `allow_deferred_real_terraform` (raíz ausente, sin `.tf` o 0 recursos falla). `checkov-raw` conserva el JSON completo 14 días. |
-| `terraform` | Terraform 1.17.3 + provider AWS 6.75.0 + Checkov 3.4.17 | `terraform-report` (+ `terraform-plan-artifacts`, `terraform-gate-fixtures`) | Requerido sin break-glass. `fmt -check`, `init -backend=false -lockfile=readonly` (único paso con red: provider y lock), `validate`, `terraform test` con `mock_provider` (sin credenciales), plan offline de `infra/staging` y del fixture `port-variable` dentro de `sudo -n unshare -n` (sin red: un intento de llamada a AWS falla el job) y gate propio sobre `plan.json`: SG abiertos 0.0.0.0/0 o ::/0 (incluido el default), SG default con reglas, NACL de data con reglas, wildcards fuera de la lista de excepciones de `policy.json`, `AdministratorAccess`, key policy con `Principal AWS "*"`, valores de seguridad desconocidos sin tolerancia documentada y controles base (contraseñas 14/90/24, BPA, KMS, versionado, SSE-KMS, Object Lock, lifecycle, deny TLS, CloudTrail, Flow Logs, capas). Fixtures propios: plan positivo + 17 negativos + raíz HCL `port-variable` que Checkov 3.4.17 no detecta. |
+| `terraform` | Terraform 1.17.3 + provider AWS 6.75.0 + Checkov 3.4.17 | `terraform-report` (+ `terraform-plan-artifacts`, `terraform-gate-fixtures`) | Requerido sin break-glass. `fmt -check`, `init -backend=false -lockfile=readonly` (único paso con red: provider y lock), `validate`, `terraform test` con `mock_provider` (sin credenciales), plan offline de `infra/staging` y del fixture `port-variable` dentro de `sudo -n unshare -n` (sin red: un intento de llamada a AWS falla el job) y gate propio sobre `plan.json`: falla ante cualquier acción distinta de create, relación de dirección/configuración no resuelta (count/for_each, índices, claves, count.index, each.key, referencias indexadas y splats), SG abiertos 0.0.0.0/0 o ::/0 (incluido el default), SG default con reglas o ausente, NACL de data con reglas/ausente/asociada mal o compartida con otra NACL, asociación de subred app/data a tabla de su misma capa y VPC sin duplicados, rutas explícitas en tablas app/data (aws_route o bloque route, cualquier destino) e IGW fuera de public, controles base por instancia y por referencia al bucket (versionado, SSE-KMS con CMK y bucket keys desactivadas, PAB propio, lifecycle 180/GLACIER, deny TLS, Object Lock COMPLIANCE, todos los aws_s3_bucket y aws_cloudtrail, contraseñas 14/90/24, BPA de cuenta, KMS, Flow Logs, capas de subredes), wildcards fuera de excepciones exactas contra los valores del plan (partición/servicio/región/cuenta/tipo de recurso, correspondencia uno a uno independiente del orden, único wildcard `vpc-flow-log/*` en la trust policy de Flow Logs con región/cuenta/`aws:SourceAccount` exactos), `AdministratorAccess`, `Principal` wildcard, `kms:DescribeKey` de CloudTrail y valores de seguridad desconocidos sin tolerancia documentada. Fixtures propios: 34 variantes (2 positivas + 32 negativas, incluidas direcciones expandidas [0]/[1]) + raíz HCL `port-variable` que Checkov 3.4.17 no detecta; el resultado de Checkov sobre `port-variable` exige código de salida real 0, JSON completo, resumen coherente con `resource_count > 0`, cero `parsing_errors` y cero hallazgos, y la evidencia guarda el código real y la salida completa. |
 | `gitleaks` | Gitleaks 8.30.1 | `gitleaks-report` | Gate con `.gitleaks.toml` (única excepción exacta V-10); reporte saneado sin secreto. |
 | `expected-detection` | Semgrep 1.190.0 + Gitleaks 8.30.1 | `expected-detection-report` | Exige las 4 reglas en Vulnerable y 0 en Secure, y Gitleaks sin excepción V-10 detectando la credencial. |
 | `dast-zap` | ZAP 2.17.1 (digest fijo) | `zap-report` (+ `zap-coverage`) | Staging efímero Secure + DynamoDB Local + inicializador + simulador FleetPay (`fleetpay-sim`, clave por corrida, sin puertos publicados), JWT verificado en `/auth/me`, `/api/v1/fleet/payments` verificado 2xx, Bearer por entorno del proceso ZAP, OpenAPI import + spider + requestor autenticado + activeScan, cobertura ≥ 80% (esperada 9/9) contando solo 2xx o 4xx esperadas autorizadas/justificadas por operación en la política (nunca 401/404/5xx); reporta aparte las solicitudes autenticadas no contadas y el detalle de códigos por operación. |
 | `policy-evaluator` | script Python | `policy-evaluator-report` | Evaluador interno no requerido; calcula resultado desde artefactos. |
+
+**Procedencia del código y de los reportes.** Los scanners de `security-scan.yml` ejecutan el código
+del PR (head candidato) con la política de la rama base copiada por `trusted_config.py`; el
+publicador privilegiado re-evalúa los reportes con código y política de `main`. El reporte de un
+scanner no demuestra por sí mismo la procedencia del código que lo ejecutó: queda como riesgo
+residual **R-07 para todo el pipeline**, con mitigaciones actuales CODEOWNERS sobre `.github/` y
+aprobación posterior al último push (revisión, no garantía técnica) y backlog de alcance de todo el
+pipeline en B4-04.
 
 ### Mapeo de severidades ZAP
 
@@ -234,7 +242,7 @@ https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#list
 Con la configuración real (`inventory_max_results=200`, `inventory_max_pages=2`,
 `inventory_query_attempts=2`, `inventory_margin_hours=2`, `verify_attempts=3`,
 `confirm_attempts=5`, `expiry_verify_margin_seconds=30`, `api_limits`: jobs/artefactos 1 página,
-validación 2 páginas, 12 jobs requeridos, 1 artefacto extra sbom, 2 aprobadores, 5 chunks de
+validación 2 páginas, 13 jobs requeridos, 1 artefacto extra sbom, 2 aprobadores, 5 chunks de
 330 min, `api_hourly_limit=1000`, `api_reserve_requests=200`), `watchdog_api_budget(policy)` calcula
 **solicitudes HTTP efectivamente enviadas** (no llamadas lógicas):
 
@@ -253,15 +261,24 @@ dedupe usan las 6 consultas (ventana + 5 status activos).
 | Sondeo de confirmación post-POST | 12 | 1 consulta `created` × 2 páginas × 3 intentos HTTP × 2 intentos de consulta |
 | Despacho inicial (incluye confirmación) | 219 | resolver 3 + existente 72 + snapshot 72 + POST 3 + 5×12 (lookup con reintentos: 219) |
 | Chain despacho | 222 | resolver 3 + tramo actual 3 + búsqueda/snapshot 144 + POST 3 + 5×12 (reintento de búsqueda: 222) |
-| Tramo de vigilancia (dos evaluaciones con reintentos) | 519 | duplicado 75 + 2×(PR+archivo 18 + evaluación 204) |
-| Revalidación final de tramo | 222 | PR+archivo 18 + evaluación 204 |
-| Inicio de tramo siguiente | 297 | dedupe 75 + PR+archivo 18 + evaluación 204 |
-| Pico ventana móvil 60 min: revalidación final + chain + inicio siguiente | **741** | 222 + 222 + 297 |
-| Pico ventana móvil 60 min: plan + despacho inicial + publicación + inicio primer tramo | **791** | 134 + 219 + 75 + 66 + 297 |
-| Cadena completa (5 chunks, 4 chains, publicación/finalize, 27.5 h) | 4.278 | ~156 HTTP/hora promedio; límite 1.000/hora |
+| Tramo de vigilancia (dos evaluaciones con reintentos) | 531 | duplicado 75 + 2×(PR+archivo 18 + evaluación 210) |
+| Revalidación final de tramo | 228 | PR+archivo 18 + evaluación 210 |
+| Inicio de tramo siguiente | 303 | dedupe 75 + PR+archivo 18 + evaluación 210 |
+| Pico ventana móvil 60 min: revalidación final + chain + inicio siguiente | **753** | 228 + 222 + 303 |
+| Pico ventana móvil 60 min: plan + despacho inicial + publicación + inicio primer tramo | **799** | 136 + 219 + 75 + 66 + 303 |
+| Cadena completa (5 chunks, 4 chains, publicación/finalize, 27.5 h) | 4.350 | ~158 HTTP/hora promedio; límite 1.000/hora |
 
-Margen: `max_single = 519` deja **481** solicitudes frente a 1.000; picos 741 y 791 quedan por
-debajo de **800** (`1.000 - 200` reservadas para los demás workflows). La prueba
+Cada evaluación (PR+archivo y evaluación) usa las **14 descargas** (13 jobs requeridos + el
+artefacto extra `sbom`): 14 llamadas lógicas × 3 intentos HTTP = 42 + 14 descargas × 2 = 28 → **70**
+por intento, y con `verify_attempts=3` → **210** por evaluación. El `plan` del publicador es 136
+(`workflow_plan_http` = 70 + 3 de `get_pr` + (1+20)×3 de verificación de run/PR) y la revalidación
+de publicación es 75 (resolver 3 + inventario 72).
+
+Margen: `max_single = 531` deja **469** solicitudes frente a 1.000; picos 753 y 799 quedan por
+debajo de **800** (`1.000 - 200` reservadas para los demás workflows). `peak_initial = 799` deja un
+margen de **1** frente a 800: `test_watchdog` lo hace cumplir con la aserción explícita de margen y
+con el test que agrega un job requerido y verifica que el pico supera 800; ningún job requerido
+nuevo puede agregarse sin revisar ese presupuesto y sus tests. La prueba
 `WatchdogApiBudgetTests` deriva todos los valores de la configuración real y de las constantes de
 `common.py` (`DEFAULT_REQUEST_RETRIES`, `ARTIFACT_DOWNLOAD_HTTP_REQUESTS`), simula ventanas móviles
 de 60 minutos (revalidación final + chain, despacho inicial) y falla si `max_single` o cualquier pico
@@ -339,9 +356,15 @@ están justificados en el código y listados en `docs/terraform-baseline.md`.
 
 El job `terraform` (requerido, sin break-glass) agrega `fmt -check`, `init -backend=false
 -lockfile=readonly`, `validate`, `terraform test` con `mock_provider`, plan offline sin red y el gate
-`terraform_gate.py` sobre `plan.json` con fixtures propios. Detalle de controles, matriz CMK,
-excepciones de wildcard, tolerancias de valores desconocidos y fuentes oficiales en
-`docs/terraform-baseline.md`; decisiones en `docs/adr/0016-terraform-security-baseline-4a.md` y
+`terraform_gate.py` sobre `plan.json` con fixtures propios. El gate resuelve cada instancia del plan
+contra su configuración y referencias con count/for_each, exige acciones create, valida asociaciones
+de capa, rutas privadas, NACL de data, SG por defecto, controles base por bucket/instancia y
+excepciones exactas contra los valores del plan. El paso de Checkov sobre la raíz `port-variable` usa
+su código de salida real y exige JSON completo, resumen coherente con `resource_count > 0`, cero
+`parsing_errors`, código 0 y cero hallazgos; la evidencia conserva el código real y la salida
+completa. Detalle de controles, matriz CMK, excepciones de wildcard, tolerancias de valores
+desconocidos y fuentes oficiales en `docs/terraform-baseline.md`; decisiones en
+`docs/adr/0016-terraform-security-baseline-4a.md` y
 `docs/adr/0017-terraform-plan-gate-and-trust-zone.md`.
 
 Evidencia del PR 4a (run `52367882570`, head `8b9d95ee2b3be60b427a9355ae773122b5629a2b`, 2026-12-28):
@@ -510,15 +533,20 @@ posterior y su propia corrida queda sujeta a los mismos checks.
 | R-04 Dos cuentas de una misma persona | ADR-0006, `docs/threat-model.md`, README §10; cuentas `jeralingfree-alt` (373279215) y `jeralingpro-alt` (373278785) | Las dos aprobaciones de break-glass demuestran el mecanismo técnico, pero no son segregación de funciones real | Alta para producción / aceptada en la prueba | Producción con dos roles/personas distintas y cuentas organizacionales; en la prueba queda declarado y aceptado |
 | R-05 Deriva del ruleset | Exportación API `evidence/ruleset-30632274.json` consultada 2026-12-28T15:58:02Z; `.github/security/ruleset-main.json` sincronizado; ruleset `30632274` activo | El archivo versionado podía divergir de `main` (faltaban `allowed_merge_methods`, `require_extra_approval_for_unattributed_changes`, `required_reviewers`, `do_not_enforce_on_create`) | Cerrado | **Cerrado por el punto 3**: archivo sincronizado y documentado; reabrir si la API diverge en el futuro |
 | R-06 Doble falla vigilante + finalize sin supervisor para corridas del pipeline | BG-5 PR #37: supervisores `52182910911` y `52222372225` solo por corridas manuales; sin supervisor para chunk1 `52182654258` ni chunk2 `52222282343` (creados por `GITHUB_TOKEN`); eventos `GITHUB_TOKEN` no disparan `workflow_run` | Si `watch`/`publish-status` y `finalize` fallan en una corrida lanzada por el pipeline, el supervisor no se dispara; el estado puede quedar desactualizado hasta la próxima reevaluación del publicador (`schedule` best-effort) | Alta | Implementar y verificar B3-M08 (supervisor con token de GitHub App o emparejado por `workflow_dispatch`) con prueba real de falla de vigilante lanzado por pipeline |
+| R-07 Procedencia del código de los scanners | El publicador re-evalúa los reportes con código y política de `main`, pero los scanners ejecutan código del PR con la política de la base; el reporte de un scanner no demuestra por sí mismo la procedencia del código que lo ejecutó (todo el pipeline, no sólo Checkov/Terraform) | Un PR podría alterar código de scanner para producir un reporte que el publicador acepte como válido; las mitigaciones actuales (CODEOWNERS sobre `.github/` y aprobación posterior al último push) no son una garantía técnica | Alta | Backlog con alcance de todo el pipeline (B4-04): verificación técnica de procedencia del código ejecutado por cada scanner, con prueba real |
 
 ### Deuda técnica (backlog)
 
 | ID | Evidencia | Impacto | Prioridad | Condición de cierre |
 |---|---|---|---|---|
 | B3-M01 IDs únicos en el lector | `evaluate_core.py:28-34` ignora silenciosamente finding IDs repetidos (`if fid in seen_ids: continue`) al recalcular blocking | Un reporte con IDs duplicados puede ocultar un segundo hallazgo con el mismo ID y distinta severidad; el lector debe fallar cerrado | Media | `validate_trusted_report`/`recompute_blocking` rechazan IDs duplicados con error y test de regresión |
-| B3-M02 `available_for_other_workflows` | `publish_policy.py:946-970` calcula `1000 - max_single(519) - reserve(200) = 281` (test `test_watchdog.py:581`) aunque el peor pico modelado es `peak_initial=791` | Campo informativo sobreestima el margen disponible frente al peor pico y no es un límite aplicado; puede inducir a error de capacidad | Baja | Recalcular desde el peor pico (o retirar el campo), actualizar test y documentación |
+| B3-M02 `available_for_other_workflows` | `publish_policy.py:946-970` calcula `1000 - max_single(531) - reserve(200) = 269` (test `test_watchdog.py:581`) aunque el peor pico modelado es `peak_initial=799`, que deja un margen real de 1 frente a 800 | Campo informativo sobreestima el margen disponible frente al peor pico y no es un límite aplicado; puede inducir a error de capacidad | Baja | Recalcular desde el peor pico (o retirar el campo), actualizar test y documentación |
 | B3-M04 Caché pip de `build-and-test` | `.github/workflows/security-scan.yml:52` restaura `pip-...-3.12-pyyaml-6.0.3-ruff-0.17.8`, pero guarda línea 62 `pip-...-3.12-pyyaml-6.0.3`; PR #40 log restaura fallback `pip-Linux-3.12-checkov-3.4.17` y guarda `pip-Linux-3.12-pyyaml-6.0.3`; push `52327861005` registra `Failed to save: Unable to reserve cache with key pip-Linux-3.12-pyyaml-6.0.3...` | El job nunca tiene hit exacto de su caché pip, restaura una caché de otra herramienta y genera intentos/conflictos de guardado; no rompe el gate | Media | Alinear claves restore/save (misma clave con versiones exactas), verificar hit exacto y ausencia de error de reserva en run real |
 | B3-M05 Límite de Issues | `publish_medium_issues.py:51-54` pagina `/repos/{repo}/issues?...&per_page=100&page=1..20` = **2.000** Issues propios; no usa la API de búsqueda (`/search/issues`, límite 1.000 resultados) | Más de 2.000 Issues con label `security/medium`/`security/critical` dejarían de revisarse y podrían duplicarse o no actualizarse; el límite de búsqueda de 1.000 no aplica a este camino | Baja | Paginar hasta la última página corta o detectar truncamiento y fallar cerrado; documentar la diferencia entre límite propio y Search API con test |
 | B3-M06 Variables sin uso | `run_python_static.py:21` define `RUFF_RULES = "F401,F821,F822,F823"` (sin `F841`); docs/README listan las mismas reglas | Variables locales asignadas y no usadas no se detectan en el gate estático | Baja | Incorporar `F841`, corregir hallazgos existentes y actualizar tests/docs |
 | B3-M08 Supervisor para corridas del pipeline | BG-5 PR #37 (ver R-06): supervisores `52182910911`/`52222372225` solo manuales; sin supervisor para `52182654258`/`52222282343` por `GITHUB_TOKEN` | Segunda capa independiente ausente para fallas de vigilantes lanzados por pipeline; R-06 | Media | Opción A: token de GitHub App con clave privada en vault/secret para despachar/observar sin `GITHUB_TOKEN`, o Opción B: supervisor emparejado por `workflow_dispatch` desde watchdog/finalize/publicador con correlación explícita; implementar, probar y demostrar en real |
 | B3-M09 `workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador | `policy.json:7-11` incluye `workflow_dispatch` en `allowed_events`; `publish_policy.py:1635` rechaza `workflow_run` cuyo run de origen es `workflow_dispatch`; run real `52328253985` (Security Scan dispatch) → publisher `52328626814` failure `unsupported workflow_run event`; medium `52328627041` y critical `52328626947` skipped | Un escaneo manual de `security-policy`/Security Scan no publica ni actualiza el estado; puede quedar un estado viejo y la ejecución manual no cumple el flujo de gate | Media | Decidir y documentar: soportar `workflow_run` de `workflow_dispatch` en el plan/handlers y condiciones de medium/critical, o retirar `workflow_dispatch` de `allowed_events` y dejar explícito que el dispatch manual solo reevalúa el publisher; agregar tests y evidencia |
+| B4-01 Compatibilidad transitoria de `run_checkov.py` | `run_checkov.py` conserva `LEGACY_FIXTURE_EXPECTED`, `LEGACY_EXCLUDED_PREFIXES` y la descubierta legacy de raíces para la forma de política de la rama base; TRUSTED base ya tiene `checkov` con `real_terraform_roots` y fixtures estructurados | Código muerto de transición mantiene dos caminos de clasificación de fixtures/raíces y puede ocultar una configuración faltante | Media | Retirar en el PR 4b la compatibilidad transitoria, dejar una sola forma de política (`unsafe_fixtures` con `expected_checks`, `safe_fixtures`, `real_terraform_roots`) y actualizar tests/documentación |
+| B4-02 Reporte `terraform` con `policy_source=head-candidate` | El job `terraform` selecciona política y código candidatos del head cuando la política base aún no contiene `terraform_gate`; hoy el evaluador acepta ese reporte durante la transición | Una vez que la política base ya contiene `terraform_gate`, un reporte `head-candidate` no debe ser aceptado como autoridad | Alta | Implementar en el evaluador el rechazo de un reporte `terraform-gate` con `policy_source=head-candidate` cuando la política base ya contiene `terraform_gate`, con test y evidencia de la transición cerrada |
+| B4-03 Skips `CKV_AWS_252` y `CKV2_AWS_10` | `cloudtrail.tf` conserva los skips inline de SNS topic y de integración CloudTrail→CloudWatch Logs/metric filters, justificados como alcance 4c | El Terraform real mantiene dos excepciones de Checkov abiertas hasta que existan las alarmas del 4c | Baja | El 4c retira ambos skips (`CKV_AWS_252`, `CKV2_AWS_10`), implementa los controles y actualiza el inventario documentado de skips inline |
+| B4-04 Procedencia técnica del código de scanners (todo el pipeline) | R-07: el publicador re-evalúa con código/política de `main`, pero los scanners ejecutan código del PR con la política base; CODEOWNERS y aprobación del último push son mitigaciones de revisión, no garantía técnica | Un cambio malicioso en código de scanner podría fabricar reportes aceptables; el alcance es todo el pipeline, no sólo Checkov/Terraform | Alta | Definir y verificar una garantía técnica de procedencia del código ejecutado por todos los scanners (por ejemplo ejecución desde un ref/base confiable o atestación verificable), con prueba real y cobertura de todos los jobs |

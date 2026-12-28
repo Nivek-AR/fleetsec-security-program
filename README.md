@@ -611,9 +611,12 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
   `id`; conserva corridas activas antiguas. El sondeo de confirmación post-POST usa solo la consulta
   `created` de la ventana. El tramo que cubre el vencimiento espera hasta `expires_at` + 30 s,
   verifica después del margen y publica `failure` en la misma corrida sin encadenar. El presupuesto
-  HTTP real (sondeo 12, despacho 219, tramo 519, picos 60 min 741/791 contra 800 disponibles; cadena
-  4.278/27.5 h) y el manejo de 403/429 están en `docs/security-pipeline.md`; ante rate limit se hace
-  como máximo un reintento si la espera cabe en 60 s, y si no falla cerrado.
+  HTTP real con los 13 jobs requeridos actuales (sondeo 12, despacho inicial 219, chain 222, tramo
+  531, máximo individual 531, picos 60 min `peak_chain_tail=753` y `peak_initial=799` contra 800
+  disponibles; cadena 4.350/27.5 h) y el manejo de 403/429 están en `docs/security-pipeline.md`;
+  `peak_initial=799` deja un margen de **1** frente a 800, `test_watchdog` lo hace cumplir y ningún
+  job requerido nuevo puede agregarse sin revisar ese presupuesto y sus tests. Ante rate limit se
+  hace como máximo un reintento si la espera cabe en 60 s, y si no falla cerrado.
 - `break-glass-watchdog.yml`: `workflow_dispatch` disparado por el publicador `security-policy` y
   encadenado por el propio watchdog; espera el vencimiento en chunks de hasta 330 min (máximo 5),
   revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk con reintentos acotados,
@@ -673,8 +676,13 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
   clasifica cada ejecución (hallazgos / sin hallazgos / error, un error nunca da verde) y ya no
   admite `DEFERRED`; el job requerido `terraform` agrega `fmt -check`, `init` con lock readonly,
   `validate`, `terraform test` con `mock_provider`, plan offline sin red (namespace sin interfaces) y
-  el gate propio sobre `plan.json` con fixtures positivos y negativos, incluido el puerto por
-  variable que Checkov no detecta (`docs/terraform-baseline.md`, ADR-0016 y ADR-0017); Gitleaks 8.30.1
+  el gate propio sobre `plan.json` con resolución de direcciones count/for_each, guardia de acciones
+  create, asociaciones de capa, rutas privadas, NACL de data, SG por defecto, controles base por
+  instancia y excepciones exactas contra los valores del plan; fixtures positivos y negativos
+  (34 variantes más la raíz HCL `port-variable`, incluido el puerto por variable que Checkov no
+  detecta) y validación del resultado de Checkov sobre `port-variable` con código de salida real,
+  JSON completo y `resource_count > 0` (`docs/terraform-baseline.md`, ADR-0016 y ADR-0017); Checkov
+  bloqueante sobre el Terraform real; Gitleaks 8.30.1
   en pre-commit local (`.pre-commit-config.yaml`, configuración solo del repo) y como gate del
   pipeline con `.gitleaks.toml`.
 - **DAST:** ZAP 2.17.1 (imagen fijada por digest) contra staging efímero en el runner con Secure del
@@ -724,6 +732,12 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
   demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
   Kevin con esas cuentas; no se usan sus credenciales.
+- **Procedencia del código y de los reportes:** los scanners ejecutan código del PR con la política
+  de la rama base; el publicador re-evalúa los reportes con código y política de `main`. El reporte
+  de un scanner no demuestra por sí mismo la procedencia del código que lo ejecutó (riesgo residual
+  R-07 para todo el pipeline): las mitigaciones actuales son CODEOWNERS sobre `.github/` y la
+  aprobación posterior al último push, que no son una garantía técnica; queda en backlog con alcance
+  de todo el pipeline.
 - **Ruleset aplicado y sincronizado (R-05 cerrado):** id `30632274` (`main-security`), exportado por
   API con fecha de consulta `2026-12-28T15:58:02Z` en `evidence/ruleset-30632274.json` y sincronizado
   en `.github/security/ruleset-main.json`: PR obligatorio, **1 aprobación de CODEOWNERS** para un PR
@@ -755,12 +769,16 @@ paralelización y Semgrep diferencial en `docs/security-pipeline.md`.
 El detalle con evidencia, impacto, prioridad y condición de cierre está en
 `docs/security-pipeline.md#limitaciones-conocidas-riesgos-aceptados-y-deuda-técnica`:
 riesgos R-01 latencia de cola, R-02 transición de estado entre consultas, R-03 disponibilidad de
-GitHub, R-04 cuentas de una misma persona, R-05 ruleset (cerrado por exportación/sincronización) y
-R-06 doble falla vigilante+finalize sin supervisor para corridas del pipeline; deuda B3-M01 IDs
+GitHub, R-04 cuentas de una misma persona, R-05 ruleset (cerrado por exportación/sincronización),
+R-06 doble falla vigilante+finalize sin supervisor para corridas del pipeline y R-07 procedencia del
+código de los scanners en todo el pipeline; deuda B3-M01 IDs
 únicos en el lector, B3-M02 `available_for_other_workflows`, B3-M04 caché pip de `build-and-test`,
 B3-M05 límite propio de Issues (2.000, distinto del límite 1.000 de la API de búsqueda), B3-M06
-variables sin uso (`F841` ausente), B3-M08 supervisor para corridas del pipeline y B3-M09
-`workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador.
+variables sin uso (`F841` ausente), B3-M08 supervisor para corridas del pipeline, B3-M09
+`workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador y B4-01..B4-03 del
+bloque 4a (retiro de la compatibilidad transitoria de `run_checkov.py` en 4b, rechazo del reporte
+`terraform` con `policy_source=head-candidate` cuando la base ya tiene `terraform_gate`, y retiro de
+los skips `CKV_AWS_252`/`CKV2_AWS_10` en 4c).
 
 
 ## 9. Desafíos y próximos pasos

@@ -21,22 +21,47 @@ autoridad de la rama base al gate nuevo.
    `port-variable` dentro de `sudo -n unshare -n -- bash -c ...` (namespace de red sin interfaces):
    un intento de llamada a AWS falla y hace fallar el job; si `unshare -n` no está disponible, el job
    falla en lugar de correr con red.
-2. **Gate propio sobre `plan.json`** (`.github/security/terraform_gate.py`): recorre todos los SG
-   (incluido el default y los recursos de regla suelta), policies IAM, trust policies, bucket policies
-   y key policies. Falla si algún SG admite 0.0.0.0/0 o ::/0, si el SG default tiene reglas, si hay
-   un wildcard en `Action`/`Resource` fuera de la lista de excepciones de `policy.json`, si hay
-   `AdministratorAccess`, si una key policy tiene `Principal AWS "*"`, si un valor de seguridad queda
-   desconocido sin tolerancia documentada, o si falta/débilitá un control base (contraseñas, BPA, KMS,
-   versionado, SSE-KMS, Object Lock, lifecycle, deny TLS, CloudTrail, Flow Logs, capas de subredes,
-   ruta a internet fuera de la tabla pública).
+2. **Gate propio sobre `plan.json`** (`.github/security/terraform_gate.py`): resuelve cada
+   instancia del plan contra su configuración y referencias considerando `count`/`for_each`
+   (índices `[0]`/`[1]`, claves, `count.index`, `each.key`, referencias indexadas y splats); nunca
+   empareja por nombre ni por `Tier`, y una relación no resuelta de forma inequívoca falla con
+   `RELATION_UNRESOLVED`. Falla ante cualquier acción distinta de `create`
+   (`NON_CREATE_ACTION`); recorre todos los SG (incluido el default y los recursos de regla suelta),
+   policies IAM, trust policies, bucket policies y key policies. Verifica que cada subred Tier app
+   o data tenga exactamente una asociación explícita a una tabla de su misma Tier y VPC (sin
+   duplicadas); que las tablas app/data no tengan ninguna ruta explícita no local (`aws_route` o
+   bloque `route`) y que las rutas a Internet Gateway solo estén en tablas public; que la NACL de
+   data exista, esté asociada exactamente al conjunto de subredes Tier data de su VPC, ninguna
+   subred data esté asociada a otra NACL y tenga cero reglas; que exista exactamente un
+   `aws_default_security_group` por `aws_vpc`, vinculado por referencia y sin bloques
+   ingress/egress; que cada `aws_s3_bucket` tenga versionado Enabled, SSE-KMS con CMK, su propio
+   public access block con los 4 flags, lifecycle a GLACIER a los 180 días y bucket policy que
+   deniegue tráfico sin TLS, relacionados por referencia al bucket, con Object Lock COMPLIANCE y
+   bucket keys desactivadas, y el public access block de cuenta con los 4 flags; que exista al
+   menos un `aws_cloudtrail` y todos sean multi-región, con log file validation, CMK y la
+   declaración `kms:DescribeKey` de CloudTrail. Con el mismo criterio, todo control base falla si el
+   recurso falta o si cualquier instancia lo incumple. También falla si algún SG admite 0.0.0.0/0 o
+   ::/0, si el SG default tiene reglas, si hay un wildcard en `Action`/`Resource` fuera de las
+   excepciones, si hay `AdministratorAccess`, si una key policy tiene `Principal AWS "*"`, si un
+   valor de seguridad queda desconocido sin tolerancia documentada o si un ARN de condición no
+   coincide con partición/región/cuenta del plan.
 3. **Excepciones y tolerancias explícitas en `policy.json`:** cada excepción de wildcard declara
-   servicio/tipo, `Sid`, `Effect`, acciones, recursos, condiciones y `expected_uses`; cada valor
-   desconocido tolerado declara dirección, campos, predicado (referencia a la CMK del mismo plan o
-   argumento ausente de la configuración) y razón. Las fuentes oficiales están en
-   `docs/terraform-baseline.md`.
-4. **Fixtures del gate en cada PR:** 18 variantes sintéticas (positiva + una negativa por regla)
-   más la raíz HCL `port-variable` que el CI planea offline: Checkov 3.4.17 no la detecta (falso
-   negativo documentado por puerto no literal) y el gate la marca `SG_OPEN_WORLD`.
+   servicio/tipo, `Sid`, `Effect`, acciones, recursos, condiciones y `expected_uses`; el gate expande
+   los valores desde el propio plan (`account_id`, región, partición, `name_prefix` y ARNs que
+   construye el módulo) y compara partición, servicio, región, cuenta y tipo de recurso
+   exactamente, con correspondencia uno a uno entre recursos y patrones independiente del orden; el
+   único wildcard de ARN de identificador admitido es el sufijo `vpc-flow-log/*` de la trust policy
+   de Flow Logs, con región, cuenta y `aws:SourceAccount` exactos. Cada valor desconocido tolerado
+   declara dirección, campos, predicado (referencia a la CMK del mismo plan o argumento ausente de
+   la configuración) y razón. Las fuentes oficiales están en `docs/terraform-baseline.md`.
+4. **Fixtures del gate en cada PR:** 34 variantes sintéticas (2 positivas —el plan real y una
+excepción con recursos y patrones en orden invertido— y 32 negativas, una por regla, construidas
+sobre las direcciones expandidas reales del módulo con dos AZ e instancias `[0]` y `[1]`) más la raíz
+HCL `port-variable` que el CI planea offline: Checkov 3.4.17 no la detecta (falso negativo
+documentado por puerto no literal) y el gate la marca `SG_OPEN_WORLD`. El paso de Checkov sobre
+`port-variable` usa su código de salida real y exige JSON completo, resumen coherente con
+`resource_count > 0`, cero `parsing_errors`, código 0 y cero hallazgos; la evidencia conserva el
+código real y la salida completa.
 5. **Checkov bloqueante sobre el Terraform real:** todos los checks de AWS (sin `--check`) sobre las
    raíces declaradas; clasificación por ejecución en hallazgos / sin hallazgos / error (código de
    salida inesperado, JSON ausente o incompleto, errores de parseo o timeout nunca dan verde);
@@ -62,6 +87,11 @@ autoridad de la rama base al gate nuevo.
   y sólo lee el repo, ejecuta Terraform/Checkov y sube artefactos. Un PR no puede debilitar el gate
   que lo evalúa: en este PR lo evalúa la política base; después del merge, la copia confiable de la
   base.
+- **Procedencia del código:** los scanners ejecutan código del PR con la política de la rama base;
+  el publicador re-evalúa los reportes con código y política de `main`. El reporte no demuestra por
+  sí mismo la procedencia del código del scanner (riesgo residual R-07 para todo el pipeline);
+  CODEOWNERS sobre `.github/` y la aprobación posterior al último push son mitigaciones de revisión,
+  no una garantía técnica; el backlog de alcance de todo el pipeline está en `docs/security-pipeline.md`.
 - El reporte debe demostrar, con IDs de ejecución, qué código y política rigieron en este PR.
 
 ### PR de prueba negativa post-merge (propuesto, no abierto en este PR)
@@ -87,6 +117,7 @@ del job `terraform` y de `security-policy`, y cerrar el PR sin merge.
   gate sobre el plan resuelto); el pipeline no puede quedar verde si Checkov falla o no puede correr.
 - Riesgo: el pipeline suma un job y unos 2–4 minutos; se medirá con `measure_duration.py` y se
   reportará frente al objetivo de 15 minutos.
-- Riesgo: las excepciones de wildcard usan patrones de condiciones y nombres con `fleetsec-staging`;
-  un cambio de `name_prefix` o de `account_id` real exige actualizar `policy.json` (el gate falla
-  cerrado, no en silencio).
+- Riesgo: las excepciones de wildcard son plantillas expandidas desde los valores del plan
+  (`account_id`, región, partición, `name_prefix` y ARNs que construye el módulo); la correspondencia
+  de recursos es uno a uno e independiente del orden. Agregar un servicio, ARN o condición nueva
+  exige actualizar `policy.json`/el gate de forma explícita; el gate falla cerrado, no en silencio.
