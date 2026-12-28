@@ -131,7 +131,8 @@ flowchart LR
 - **Mínimo privilegio y arranque ordenado de DynamoDB (revisión PR #2):** Secure no crea ni modifica
   tablas ni TTL; solo ejecuta `GetItem`, `PutItem` y `DeleteItem` sobre la tabla configurada (en AWS
   `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:DeleteItem` sobre su ARN, sin `dynamodb:*` ni
-  administración; Terraform/IAM y ALB quedan pendientes de los bloques 4 y 5 en el plan local). El
+  administración; el módulo Terraform base y el gate de planes entran en el bloque 4a, y la tabla/IAM
+  de la aplicación y el ALB quedan en 4b y 5). El
   inicializador one-shot idempotente `lab/FleetSec.DynamoInit` crea la tabla (`pk` string) y el TTL
   `ttl` dentro del laboratorio; la expiración lógica decide por ventana/bloqueo/strikes y no depende
   del borrado asíncrono del TTL. `dynamodb-local` tiene healthcheck por API real (`ListTables`),
@@ -532,7 +533,7 @@ verificó si GitHub inspeccionó o no el valor sintético.
     (503 solo por error permanente), se agregó `RateLimitReadinessMonitor` con sonda de lectura en
     segundo plano y presupuesto acotado, y healthchecks oficiales de Compose (API real de DynamoDB
     Local y estado ready de Secure). Queda documentado en ADR-0008 y anotado como pendiente de los
-    bloques 4 y 5 (Terraform/IAM mínimo y ALB) en el plan local.
+    bloques 4b y 5 (DynamoDB/IAM de la aplicación y ALB) en el plan local.
 
 43. **Ventana demasiado corta frente al costo real de PBKDF2 en la regresión V-07.** El escenario E
     de `regression_rate_limit.py` usaba ventana de 2 s con logins de ~1 s (600.000 iteraciones); en
@@ -667,10 +668,15 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
   variantes compose y YAML con parser estructurado), resuelve FROM multilínea, `--platform`, etapas
   internas y `ARG`, y rechaza `:latest`, imágenes externas sin digest o sin resolver y acciones sin
   SHA de 40 hex; Checkov 3.4.17 sobre fixtures Terraform
-  bloquea SG 0.0.0.0/0 o ::/0 en 22/3389 (IPv4 e IPv6) y deja pasar el SG restringido; el Terraform
-  real queda **DEFERRED** hasta el bloque 4 (si aparece un `.tf` real se escanea y no cuenta como
-  éxito por ausencia); Gitleaks 8.30.1 en pre-commit local (`.pre-commit-config.yaml`, configuración
-  solo del repo) y como gate del pipeline con `.gitleaks.toml`.
+  bloquea SG 0.0.0.0/0 o ::/0 en 22/3389 (IPv4 e IPv6) y deja pasar el SG restringido, y sobre el
+  Terraform real (`modules/security-baseline` e `infra/staging`) corre con todos los checks de AWS,
+  clasifica cada ejecución (hallazgos / sin hallazgos / error, un error nunca da verde) y ya no
+  admite `DEFERRED`; el job requerido `terraform` agrega `fmt -check`, `init` con lock readonly,
+  `validate`, `terraform test` con `mock_provider`, plan offline sin red (namespace sin interfaces) y
+  el gate propio sobre `plan.json` con fixtures positivos y negativos, incluido el puerto por
+  variable que Checkov no detecta (`docs/terraform-baseline.md`, ADR-0016 y ADR-0017); Gitleaks 8.30.1
+  en pre-commit local (`.pre-commit-config.yaml`, configuración solo del repo) y como gate del
+  pipeline con `.gitleaks.toml`.
 - **DAST:** ZAP 2.17.1 (imagen fijada por digest) contra staging efímero en el runner con Secure del
   mismo commit, DynamoDB Local, inicializador, simulador FleetPay (`fleetpay-sim`, clave generada por
   corrida, sin puertos publicados) y JWT generado por corrida verificado contra `/api/v1/auth/me`;
@@ -781,10 +787,13 @@ internet público).
 
 Próximos pasos (bloques 4-9):
 
-1. Bloque 4: resolver la deuda/riesgos abiertos del bloque 3 (en especial B3-M08 supervisor para
-   corridas del pipeline, B3-M09 `workflow_dispatch`, B3-M04 caché pip y B3-M01/M02/M05/M06),
-   preflight de AWS (pendiente de conectar la cuenta) y módulo `modules/security-baseline` con
-   Checkov sobre el Terraform real.
+1. Bloque 4a (PR 4a): base de `modules/security-baseline` (KMS s3/logs, contraseñas IAM, bucket de
+   logs con Object Lock, VPC de 3 capas, NACL de data, Flow Logs, CloudTrail) y gate de Terraform en
+   CI con Checkov bloqueante sobre el Terraform real. Bloque 4b: RDS, Secrets Manager, ECS,
+   endpoints, ALB, CloudFront, WAF y DynamoDB. Bloque 4c: metric filters/alarmas, Config, GuardDuty,
+   Security Hub y tabla de cumplimiento. Sigue pendiente el preflight de AWS (conectar la cuenta) y
+   la deuda/riesgos abiertos del bloque 3 (B3-M08 supervisor, B3-M09 `workflow_dispatch`, B3-M04
+   caché pip, B3-M01/M02/M05/M06).
 2. Bloque 5: despliegue por fases y staging AWS para el mismo plan ZAP; el bloque 3 no prueba ALB,
    WAF, TLS público ni perímetro AWS.
 3. Bloques 6-9: VAPT en PDF con pandoc, reglas Sigma, playbook IR, MITRE ATT&CK, resumen CEO, video de

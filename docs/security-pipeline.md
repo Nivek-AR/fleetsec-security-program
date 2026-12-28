@@ -42,7 +42,8 @@ verifica el contrato de artefactos entre `security-scan.yml` y `policy-evaluator
 | `sbom` | Trivy 0.77.0 CycloneDX | `sbom-report` + `sbom` | Publica `sbom.cdx.json` con componentes y relaciones sin filtrar; exige código de salida 0, inventario equivalente a los `packages.lock.json` y grafo de dependencias íntegro/reachable; un fallo o archivo parcial nunca se acepta. |
 | `image-pin-check` | script Python | `image-pin-report` | Inventario de archivos versionados de Git: Dockerfiles/Containerfiles y YAML recursivos leídos con parser estructurado; resuelve FROM multilínea, `--platform`, etapas internas y `ARG`; rechaza `:latest`, imágenes externas sin `@sha256:` o sin resolver y acciones sin SHA de 40 hex; excluye solo fixtures declarados. |
 | `trivy-image` | Trivy 0.77.0 | `trivy-image-report` | Construye la imagen Secure del commit y bloquea CRITICAL; registra el código de salida original y un fallo de herramienta bloquea siempre. |
-| `checkov` | Checkov 3.4.17 | `checkov-report` | Fixtures SG 22/3389 IPv4 e IPv6 (`CKV_AWS_24`/`CKV_AWS_25`) bloquean y SG restringido pasa; Terraform real DEFERRED hasta bloque 4 (si aparece `.tf` real se escanea). |
+| `checkov` | Checkov 3.4.17 | `checkov-report` + `checkov-raw` | Fixtures SG 22/3389 IPv4 e IPv6 (`CKV_AWS_24`/`CKV_AWS_25`): el seguro pasa y cada inseguro produce exactamente el check esperado; Terraform real (`modules/security-baseline` e `infra/staging`) escaneado con todos los checks de AWS; cada ejecución se clasifica en hallazgos / sin hallazgos / error y un error nunca da verde; sin `allow_deferred_real_terraform` (raíz ausente, sin `.tf` o 0 recursos falla). `checkov-raw` conserva el JSON completo 14 días. |
+| `terraform` | Terraform 1.17.3 + provider AWS 6.75.0 + Checkov 3.4.17 | `terraform-report` (+ `terraform-plan-artifacts`, `terraform-gate-fixtures`) | Requerido sin break-glass. `fmt -check`, `init -backend=false -lockfile=readonly` (único paso con red: provider y lock), `validate`, `terraform test` con `mock_provider` (sin credenciales), plan offline de `infra/staging` y del fixture `port-variable` dentro de `sudo -n unshare -n` (sin red: un intento de llamada a AWS falla el job) y gate propio sobre `plan.json`: SG abiertos 0.0.0.0/0 o ::/0 (incluido el default), SG default con reglas, NACL de data con reglas, wildcards fuera de la lista de excepciones de `policy.json`, `AdministratorAccess`, key policy con `Principal AWS "*"`, valores de seguridad desconocidos sin tolerancia documentada y controles base (contraseñas 14/90/24, BPA, KMS, versionado, SSE-KMS, Object Lock, lifecycle, deny TLS, CloudTrail, Flow Logs, capas). Fixtures propios: plan positivo + 17 negativos + raíz HCL `port-variable` que Checkov 3.4.17 no detecta. |
 | `gitleaks` | Gitleaks 8.30.1 | `gitleaks-report` | Gate con `.gitleaks.toml` (única excepción exacta V-10); reporte saneado sin secreto. |
 | `expected-detection` | Semgrep 1.190.0 + Gitleaks 8.30.1 | `expected-detection-report` | Exige las 4 reglas en Vulnerable y 0 en Secure, y Gitleaks sin excepción V-10 detectando la credencial. |
 | `dast-zap` | ZAP 2.17.1 (digest fijo) | `zap-report` (+ `zap-coverage`) | Staging efímero Secure + DynamoDB Local + inicializador + simulador FleetPay (`fleetpay-sim`, clave por corrida, sin puertos publicados), JWT verificado en `/auth/me`, `/api/v1/fleet/payments` verificado 2xx, Bearer por entorno del proceso ZAP, OpenAPI import + spider + requestor autenticado + activeScan, cobertura ≥ 80% (esperada 9/9) contando solo 2xx o 4xx esperadas autorizadas/justificadas por operación en la política (nunca 401/404/5xx); reporta aparte las solicitudes autenticadas no contadas y el detalle de códigos por operación. |
@@ -324,14 +325,40 @@ real de `security-policy` desde `main`; Issues MEDIUM/CRITICAL reales; break-gla
 cuentas y su vencimiento; BG-1 a BG-6, concurrencia, fork y ruleset smoke de la fase B; BG-5 con
 PR #34 (evidencia inválida) y PR #37 (aprobado); migración Node 24 (PR #39, merge `54ffcfb`) con
 Security Scan y publicadores post-merge sin advertencias Node 20. Pendiente: supervisor para
-vigilantes lanzados por el pipeline (`GITHUB_TOKEN`), cubierto como R-06/B3-M08; Terraform real del
-bloque 4 sigue `DEFERRED`; los riesgos y deuda restantes están en la sección final.
+vigilantes lanzados por el pipeline (`GITHUB_TOKEN`), cubierto como R-06/B3-M08; el Terraform real del
+bloque 4a se incorpora en el PR 4a con el job requerido `terraform` y Checkov bloqueante (ver
+sección siguiente); los riesgos y deuda restantes están en la sección final.
 
-## Checkov DEFERRED
+## Bloque 4a — Terraform y gate de planes (PR 4a)
 
-La cobertura del Terraform real del bloque 4 está marcada `DEFERRED` en `checkov-report`. Los
-fixtures de control se ejecutan en cada corrida. Cuando exista cualquier `.tf` fuera de los fixtures,
-el job lo escanea y un fallo o error de parseo bloquea; nunca cuenta como éxito por ausencia.
+El estado `DEFERRED` se eliminó: `run_checkov.py` falla si una raíz declarada no existe, no tiene
+`.tf` o Checkov evaluó 0 recursos, y `evaluate_core` rechaza `DEFERRED` y exige
+`real_terraform.status`, recursos > 0, fixtures ok e inventario de skips inline. Checkov corre con
+todos los checks de AWS sobre `modules/security-baseline` e `infra/staging`; los cinco skips inline
+están justificados en el código y listados en `docs/terraform-baseline.md`.
+
+El job `terraform` (requerido, sin break-glass) agrega `fmt -check`, `init -backend=false
+-lockfile=readonly`, `validate`, `terraform test` con `mock_provider`, plan offline sin red y el gate
+`terraform_gate.py` sobre `plan.json` con fixtures propios. Detalle de controles, matriz CMK,
+excepciones de wildcard, tolerancias de valores desconocidos y fuentes oficiales en
+`docs/terraform-baseline.md`; decisiones en `docs/adr/0016-terraform-security-baseline-4a.md` y
+`docs/adr/0017-terraform-plan-gate-and-trust-zone.md`.
+
+**Zona de confianza en este PR.** La autoridad sigue siendo la política de la rama base que
+`trusted_config.py` copia a `.security-config` (la usan `checkov` y `policy-evaluator`). El job
+`terraform` usa la política base cuando contiene `terraform_gate`; mientras la base no la tenga,
+emite un warning y ejecuta la **política y el código candidatos del head** registrando
+`policy_source=head-candidate` en el reporte. Pasa a ser autoridad recién con el merge. El job
+candidato no usa secretos ni permisos de escritura. La evidencia de qué código y política rigieron
+en el PR 4a, con IDs de ejecución, está en `evidence/block4a-pr/` y en la sección de evidencia de
+`docs/traceability-matrix.md`.
+
+**Método del plan sin red.** Provider con los cuatro `skip_*` y credenciales ficticias por entorno;
+sin backend ni data sources que consulten AWS; `plan` y `show -json` dentro de
+`sudo -n unshare -n -- bash -c ...` (namespace de red sin interfaces). Si `unshare -n` no está
+disponible el job falla; nunca corre un plan con red. Artefactos `plan.tfplan`, `plan.json`, resumen
+del plan (recuento por tipo, sin valores), salida de `validate` y de `terraform test` quedan sólo
+como artefactos del CI con retención de 14 días, nunca en Git. Evidencia resumida en `evidence/`.
 
 ## Resultados de verificación pre-merge (PR #3, 2026-12-27)
 
