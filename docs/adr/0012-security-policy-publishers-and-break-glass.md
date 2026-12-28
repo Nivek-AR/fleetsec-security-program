@@ -1,12 +1,13 @@
 # ADR-0012 — Política `security-policy`, publicadores confiables y break-glass
 
-- **Estado:** aceptado (bloque 3)
+- **Estado:** aceptado e implementado en `main` (actualizado 2026-12-28)
 - **Fecha:** 2026-12-27
 - **Decisores:** Kevin Avilez (candidato), revisión de arquitectura aprobada
 
 ## Contexto
 
-El ruleset de `main` debe exigir un único estado de seguridad además del check de build/pruebas. Los
+El ruleset de `main` exige dos checks obligatorios: el estado de seguridad `security-policy` y el
+check `build-and-test` (más las reglas de PR/CODEOWNERS). Los
 escáneres corren en el contexto no confiable del PR; publicar estados o Issues con permisos de
 escritura exige separar la ejecución no confiable del publicador privilegiado y no confiar solo en un
 JSON producido por el PR. Tampoco se puede usar `pull_request_target` ni ejecutar código del PR con
@@ -22,20 +23,36 @@ permisos de escritura.
    (`F401,F821,F822,F823`), comprobación de sintaxis e importación de todos los módulos de
    `.github/security` con PyYAML 6.0.3 fijado. Un job interno `policy-evaluator`, con nombre distinto
    y no requerido por el ruleset, produce un reporte diagnóstico a partir de los artefactos
-   descargados.
-2. **Un solo requisito de seguridad:** el estado de commit `security-policy` lo publica
+   descargados; es igualmente **no exceptuable** (`allow_break_glass: false`). Los 5 jobs no
+   exceptuables de `policy.json` son `build-and-test`, `python-static`, `sbom`, `expected-detection`
+   y `policy-evaluator`.
+2. **Dos checks obligatorios en el ruleset:** el estado de commit `security-policy` lo publica
    `security-policy.yml` desde `main` con `permissions: statuses: write` (y solo lectura del resto) y
-   `ref: main` en el checkout. No existe ningún check run con ese nombre. El ruleset acepta ese
-   contexto únicamente desde la integración de GitHub Actions, verificada por API antes de fijarla.
-   El ruleset exige **1 aprobación de CODEOWNERS** para un PR normal; las **2 aprobaciones**
-   validadas de `jeralingfree-alt` y `jeralingpro-alt` se exigen solo en el flujo de break-glass a
-   través de `security-policy`, no en el conteo general del ruleset.
+   `ref: main` en el checkout; no existe ningún check run con ese nombre. El ruleset vigente de
+   `main` (id `30632274`, `main-security`) exige `security-policy` y `build-and-test`, ambos desde la
+   integración de GitHub Actions (`integration_id: 15368`), con `strict_required_status_checks_policy:
+   true`, `do_not_enforce_on_create: false`, sin bypass administrativo, `non_fast_forward` y
+   `deletion`; admite únicamente `allowed_merge_methods: ["merge"]`. Exige **1 aprobación de
+   CODEOWNERS** para un PR normal, dismiss stale reviews, aprobación posterior al último push y
+   resolución de threads. `require_extra_approval_for_unattributed_changes: true` (documentado por
+   GitHub en *Available rules for rulesets → Require a pull request before merging → Additional
+   approval for unattributed Copilot pull requests*) agrega una aprobación cuando Copilot abre un PR
+   no atribuido a una persona; no cambia el conteo de los PR abiertos por Nivek-AR. Las **2
+   aprobaciones** validadas de `jeralingfree-alt` y `jeralingpro-alt` se exigen solo en el flujo de
+   break-glass a través de `security-policy`, no en el conteo general del ruleset. La exportación
+   API con fecha de consulta `2026-12-28T15:58:02Z` está en `evidence/ruleset-30632274.json` y
+   `.github/security/ruleset-main.json` está sincronizado con ella (R-05 cerrado).
 3. **El publicador re-evalúa todo desde main:** verifica el repositorio, nombre y ruta del workflow
    de origen, evento y que el run esté completado; consulta los jobs reales y exige el artefacto de
    cada job esperado con `report.json` válido, `complete=true`, commit igual al SHA objetivo y
    blocking recalculado con la política confiable. `failure`, `cancelled`, `timed_out`, un `skipped`
    no justificado o un informe ausente bloquean; un informe ausente nunca equivale a cero
-   vulnerabilidades. `build-and-test` en rojo nunca se salta. Los artefactos de escáneres se aceptan
+   vulnerabilidades. **Exceptuable no perdona un job fallido ni un reporte ausente:** un job con
+   `allow_break_glass: true` solo puede cubrirse si su conclusión es `failure` y tiene blocking
+   findings reales que coinciden exactamente con la excepción; un fallo sin blocking, un reporte
+   ausente/inválido, o cualquiera de los 5 jobs no exceptuables (`build-and-test`, `python-static`,
+   `sbom`, `expected-detection`, `policy-evaluator`) bloquea siempre. `build-and-test` en rojo nunca
+   se salta. Los artefactos de escáneres se aceptan
    solo cuando el fallo del job es consistente con hallazgos bloqueantes; cualquier fallo
    inconsistente bloquea. CODEOWNERS, política, parser y validadores se leen de `main`, nunca del PR.
    Antes de escribir consulta de nuevo el HEAD del PR y los estados del SHA; una corrida vieja no pisa
@@ -85,8 +102,11 @@ permisos de escritura.
    `jeralingpro-alt` 373278785), con acceso de escritura, dueñas CODEOWNERS de los archivos
    afectados, ninguna autora del PR, última review `APPROVED` y `commit_id` igual al
    `pull_request.head.sha` actual. Una review posterior que pide cambios o descarta invalida; una
-   review `COMMENTED` no cambia el estado de la última revisión. Los forks no pueden usar
-   break-glass y un PR de fork que falla un escáner no es integrable.
+   review `COMMENTED` no cambia el estado de la última revisión. Un fork limpio puede pasar el gate
+   normal (PR #32: Security Scan `52140710065` 12/12 y publisher `52140958120` success), pero los
+   forks no pueden usar break-glass (head `4c4ebc30`, Security Scan `52141977324`, publisher
+   failure `blocked: fork cannot use break-glass`) y un PR de fork que falla un escáner no es
+   integrable.
 6. **Vencimiento de break-glass: vigilante, cierre y supervisor.** La cola de merge no está
    disponible en repos de cuenta personal y `schedule` de GitHub no es confiable (puede retrasar u
    omitir corridas). Ningún camino de error puede dejar `security-policy` en `success` si no está
@@ -211,27 +231,35 @@ permisos de escritura.
      SHA exacto si el PR sigue abierto y en el mismo HEAD; si el PR se cerró o el HEAD cambió no
      escribe sobre el SHA viejo; si existe otro watcher activo para la misma clave no contradice ni
      duplica; repetir el evento es idempotente (`only_if_changed`, sin duplicar ni contradecir) y
-     una conclusión `success` no escribe. La prueba real del supervisor con `workflow_run` queda
-     pendiente hasta el merge. Prueba post-merge de BG-5: verificar que el supervisor
-   (`workflow_run` `completed`) se dispara tanto con un vigilante lanzado por el pipeline mediante
-   `GITHUB_TOKEN` + `workflow_dispatch` como con un tramo encadenado por el propio watchdog,
-   considerando el límite de encadenamiento de `workflow_run` de GitHub, y verificar en real que dos
-   corridas con la misma clave y tramo quedan excluidas por el grupo de concurrencia de GitHub (una
-   corre y la otra espera o se cancela, sin cadena ni éxito duplicados; no hay bloqueo propio). El
-   cron `*/15 * * * *` permanece solo como respaldo best-effort. El
-     riesgo residual de plataforma incluye que GitHub no ejecute el supervisor o rechace la
-     escritura del estado, y la latencia de la cola entre tramos encadenados (el tramo siguiente
-     puede demorar en arrancar después de que el anterior encadena; por eso el tramo que cubre el
-     vencimiento verificando el vencimiento publica failure en la misma corrida sin encadenar). MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas
-     completadas no procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados
-     obsoletos.
+     una conclusión `success` no escribe. **Resultado real BG-5 (PR #37):** el supervisor solo se
+     disparó con las corridas manuales `52182910911` (`skipped active_watcher_exists`) y `52222372225`
+     (`skipped conclusion_success`); no se disparó para los tramos lanzados por el pipeline con
+     `GITHUB_TOKEN` (`52182654258`, `52222282343`), porque los eventos generados por `GITHUB_TOKEN`
+     no disparan `workflow_run`. Por eso la segunda capa real es `finalize` más la reevaluación del
+     publicador (`pull_request_review`/`schedule`); la brecha de supervisor para corridas del
+     pipeline queda como R-06/B3-M08 (opciones: token de GitHub App con clave en vault o supervisor
+     emparejado por `workflow_dispatch`). BG-5 repetido (PR #37) quedó aprobado con los runs
+     `52182654258`, `52182879287`, `52182964610`, `52222282343` y failure post-vencimiento status
+     `62686414869`; PR #34 es evidencia inválida (dos watchdogs `52151666408`/`52151830214`
+     cancelados, publishers `52151591949`/`52151632550` failure `blocked: break-glass watchdog not
+     confirmed`, sin tercera corrida y SHA con failure). El cron `*/15 * * * *` permanece solo como
+     respaldo best-effort. El riesgo residual de plataforma incluye que GitHub no ejecute el
+     supervisor o rechace la escritura del estado, y la latencia de la cola entre tramos encadenados
+     (el tramo que cubre el vencimiento verifica y publica failure en la misma corrida sin encadenar).
+     MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas completadas no
+     procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados obsoletos.
 7. **Honestidad de cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma
    persona. El mecanismo técnico se demuestra completo, pero no constituye segregación real de
    funciones; en producción aprobarían dos roles distintos.
 
 ## Consecuencias
 
-- Antes del merge del propio PR del bloque 3, `main` no contiene estos workflows: el estado real, los
-  Issues y el ruleset no pueden verificarse de punta a punta y se listan como verificaciones
-  posteriores al merge.
-- El ruleset preparado en `.github/security/ruleset-main.json` no se aplica antes del merge.
+- Estado vigente en `main` (2026-12-28): ruleset `30632274` aplicado y sincronizado con
+  `.github/security/ruleset-main.json`; `security-policy` y `build-and-test` obligatorios; pruebas
+  reales de la fase B (policy, Issues MEDIUM/CRITICAL, concurrencia, fork, BG-1..BG-6) y BG-5
+  ejecutadas; Node 24 completado en PR #39 (merge `54ffcfb`, Security Scan y publicadores
+  post-merge sin advertencias Node 20). La limitación del supervisor con corridas `GITHUB_TOKEN`
+  queda abierta como R-06/B3-M08 y no se declara resuelta.
+- El ruleset se cambia solo mediante PR y revisión; cualquier cambio de política o de archivo
+  `.github/security/ruleset-main.json` debe reexportar el estado real y volver a ejecutar la
+  verificación de API.
