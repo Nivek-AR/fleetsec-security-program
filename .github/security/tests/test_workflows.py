@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Workflow condition and least-privilege checks for the break-glass pipeline."""
+"""Workflow condition, action runtime pin, artifact contract and least-privilege checks."""
 
 from __future__ import annotations
 
+import json
+import re
 import unittest
 from pathlib import Path
 
@@ -154,6 +156,213 @@ class SupervisorWorkflowTests(unittest.TestCase):
             "break-glass-watchdog-supervisor-${{ github.event.workflow_run.id }}",
         )
         self.assertIs(concurrency.get("cancel-in-progress"), False)
+
+
+EXPECTED_ACTION_PINS = {
+    # repo/action -> (full commit SHA, official tag, verified runs.using)
+    "actions/checkout": ("fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09", "v5.1.0", "node24"),
+    "actions/setup-python": ("ece7cb06caefa5fff74198d8649806c4678c61a1", "v6.3.0", "node24"),
+    "actions/setup-dotnet": ("26b0ec14cb23fa6904739307f278c14f94c95bf1", "v5.4.0", "node24"),
+    "actions/cache/restore": ("caa296126883cff596d87d8935842f9db880ef25", "v5.1.0", "node24"),
+    "actions/cache/save": ("caa296126883cff596d87d8935842f9db880ef25", "v5.1.0", "node24"),
+    "actions/upload-artifact": ("b7c566a772e6b6bfb58ed0dc250532a479d7789f", "v6.0.0", "node24"),
+    "actions/download-artifact": ("37930b1c2abaa49bbe596cd826c3c89aef350131", "v7.0.0", "node24"),
+}
+NODE20_FORBIDDEN_SHAS = {
+    "11d5960a326750d5838078e36cf38b85af677262",
+    "a26af69be951a213d495a4c3e4e4022e16d87065",
+    "67a3573c9a986a3f9c594539f4ab511d57bb3ce9",
+    "0057852bfaa89a56745cba8c7296529d2fc39830",
+    "ea165f8d65b6e75b540449e92b4886f43607fa02",
+    "d3f86a106a0bac45b974a628896c90dbdf5c8093",
+}
+EXPECTED_JOB_NAMES = {
+    "break-glass-watchdog-supervisor.yml": ["supervise"],
+    "break-glass-watchdog.yml": ["watch", "publish-status", "chain", "finalize"],
+    "security-critical-issues.yml": ["publish-critical"],
+    "security-medium-issues.yml": ["publish-medium"],
+    "security-policy.yml": ["evaluate", "dispatch-watchdog", "publish-status"],
+    "security-scan.yml": [
+        "build-and-test",
+        "semgrep",
+        "trivy-fs",
+        "sbom",
+        "image-pin-check",
+        "trivy-image",
+        "checkov",
+        "gitleaks",
+        "expected-detection",
+        "dast-zap",
+        "python-static",
+        "policy-evaluator",
+    ],
+}
+USES_LINE_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<ref>[^\s#]+)(?:\s+#\s*(?P<tag>\S+))?\s*$")
+
+
+def workflow_files() -> list[Path]:
+    return sorted(WORKFLOWS.glob("*.yml"))
+
+
+def action_steps(workflow: dict):
+    for job_name, job in workflow["jobs"].items():
+        for step in job.get("steps", []):
+            if step.get("uses"):
+                yield job_name, step
+
+
+class ActionRuntimePinTests(unittest.TestCase):
+    def test_all_actions_are_pinned_to_verified_node24_shas_with_tag_comment(self):
+        seen: set[str] = set()
+        for path in workflow_files():
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                if not re.match(r"^\s*(?:-\s*)?uses:", line):
+                    continue
+                match = USES_LINE_RE.match(line)
+                self.assertIsNotNone(match, f"{path.name}:{lineno}: malformed uses line: {line}")
+                ref = match.group("ref")
+                repo, sep, sha = ref.partition("@")
+                self.assertEqual(sep, "@", f"{path.name}:{lineno}: missing @: {ref}")
+                self.assertIn(repo, EXPECTED_ACTION_PINS, f"unexpected Action {repo} at {path.name}:{lineno}")
+                expected_sha, expected_tag, runtime = EXPECTED_ACTION_PINS[repo]
+                self.assertEqual(runtime, "node24")
+                self.assertRegex(sha, r"^[0-9a-f]{40}$", f"{path.name}:{lineno}: not a full 40-char SHA: {ref}")
+                self.assertEqual(sha, expected_sha, f"{path.name}:{lineno}: {repo} regression or wrong SHA")
+                self.assertEqual(match.group("tag"), expected_tag, f"{path.name}:{lineno}: missing/wrong tag comment")
+                seen.add(repo)
+        self.assertEqual(seen, set(EXPECTED_ACTION_PINS))
+
+    def test_no_node20_pins_and_no_unpinned_action_refs(self):
+        for path in workflow_files():
+            text = path.read_text(encoding="utf-8")
+            for sha in NODE20_FORBIDDEN_SHAS:
+                self.assertNotIn(sha, text, f"{path.name} reintroduced node20 Action SHA {sha}")
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if not re.match(r"^\s*(?:-\s*)?uses:", line):
+                    continue
+                ref = USES_LINE_RE.match(line).group("ref")
+                self.assertRegex(ref, r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$", f"{path.name}:{lineno}: unpinned Action ref {ref}")
+
+    def test_six_workflows_and_all_job_names_are_preserved(self):
+        self.assertEqual([p.name for p in workflow_files()], sorted(EXPECTED_JOB_NAMES))
+        self.assertEqual(len(EXPECTED_JOB_NAMES), 6)
+        for name, expected_jobs in EXPECTED_JOB_NAMES.items():
+            self.assertEqual(list(load_workflow(name)["jobs"].keys()), expected_jobs, name)
+
+    def test_checkout_persist_credentials_false_and_privileged_workflows_pin_main(self):
+        privileged = {
+            "security-policy.yml",
+            "break-glass-watchdog.yml",
+            "break-glass-watchdog-supervisor.yml",
+            "security-medium-issues.yml",
+            "security-critical-issues.yml",
+        }
+        for path in workflow_files():
+            workflow = load_workflow(path.name)
+            for job_name, step in action_steps(workflow):
+                if not step["uses"].startswith("actions/checkout@"):
+                    continue
+                with_ = step.get("with") or {}
+                self.assertIs(with_.get("persist-credentials"), False, f"{path.name}:{job_name}")
+                if path.name in privileged:
+                    self.assertEqual(with_.get("ref"), "main", f"{path.name}:{job_name}")
+                    self.assertNotIn("allow-unsafe-pr-checkout", with_)
+
+    def test_setup_dotnet_global_json_is_valid_for_v5_validation(self):
+        global_json = json.loads((REPO_ROOT / "global.json").read_text(encoding="utf-8"))
+        sdk = global_json["sdk"]
+        self.assertRegex(sdk["version"], r"^\d+\.\d+\.\d+$")
+        self.assertEqual(sdk["rollForward"], "latestPatch")
+        workflow = load_workflow("security-scan.yml")
+        step = next(step for _, step in action_steps(workflow) if step["uses"].startswith("actions/setup-dotnet@"))
+        self.assertEqual(step["with"]["global-json-file"], "global.json")
+
+
+class ArtifactAndCacheContractTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = load_workflow("security-scan.yml")
+        self.policy = json.loads((SECURITY_DIR / "policy.json").read_text(encoding="utf-8"))
+
+    def test_uploaded_artifacts_match_policy_and_are_consumed_by_evaluator(self):
+        uploads: dict[str, list[dict]] = {}
+        downloads: list[dict] = []
+        for job_name, job in self.workflow["jobs"].items():
+            for step in job.get("steps", []):
+                uses = step.get("uses", "")
+                if uses.startswith("actions/upload-artifact@"):
+                    with_ = step.get("with") or {}
+                    self.assertEqual(with_.get("if-no-files-found"), "ignore", job_name)
+                    self.assertEqual(with_.get("retention-days"), 14, job_name)
+                    uploads.setdefault(job_name, []).append(with_)
+                if uses.startswith("actions/download-artifact@"):
+                    downloads.append(step)
+        required = {job["name"]: job["artifact"] for job in self.policy["required_jobs"]}
+        for job_name, artifact in required.items():
+            self.assertIn(job_name, uploads)
+            steps = [w for w in uploads[job_name] if w.get("name") == artifact]
+            self.assertEqual(len(steps), 1, f"{job_name}: artifact {artifact}")
+            self.assertEqual(steps[0].get("path"), f"{artifact}/report.json")
+            self.assertTrue(artifact.endswith("-report"))
+        self.assertEqual(self.policy["extra_artifacts"], ["sbom"])
+        sbom_upload = [w for w in uploads["sbom"] if w.get("name") == "sbom"]
+        self.assertEqual(len(sbom_upload), 1)
+        self.assertEqual(sbom_upload[0].get("path"), "sbom-artifact/sbom.cdx.json")
+        self.assertIn("zap-coverage", [w.get("name") for w in uploads["dast-zap"]])
+
+        self.assertEqual(len(downloads), 2)
+        for step in downloads:
+            self.assertIs(step.get("continue-on-error"), True)
+            with_ = step.get("with") or {}
+            self.assertNotIn("artifact-ids", with_)
+            self.assertNotIn("merge-multiple", with_)
+            self.assertNotIn("archive", with_)
+        self.assertEqual(downloads[0]["with"], {"pattern": "*-report", "path": "reports"})
+        self.assertEqual(downloads[1]["with"], {"name": "sbom", "path": "reports/sbom"})
+        for job_name, artifact in required.items():
+            if job_name == "policy-evaluator":
+                continue
+            self.assertTrue(artifact.endswith("-report"))
+            self.assertEqual(artifact.rsplit("/", 1)[-1], artifact)
+        self.assertEqual(sbom_upload[0]["path"].rsplit("/", 1)[-1], "sbom.cdx.json")
+
+    def test_cache_restore_save_paths_ids_and_guards_are_preserved(self):
+        expected_prefixes = {
+            "~/.nuget/packages": "nuget-${{ runner.os }}-",
+            "~/.cache/pip": "pip-${{ runner.os }}-3.12-",
+            "~/.cache/fleetsec-tools": "",
+        }
+        expected_tool_key = {
+            "~/.cache/fleetsec-tools": ("trivy-0.77.0-${{ runner.os }}-x64", "gitleaks-8.30.1-${{ runner.os }}-x64"),
+        }
+        for job_name, job in self.workflow["jobs"].items():
+            restores = []
+            saves = []
+            for step in job.get("steps", []):
+                uses = step.get("uses", "")
+                if uses.startswith("actions/cache/restore@"):
+                    self.assertTrue(step.get("id"), f"{job_name}: cache/restore requires id")
+                    restores.append(step)
+                elif uses.startswith("actions/cache/save@"):
+                    saves.append(step)
+            if not restores and not saves:
+                continue
+            self.assertEqual(len(restores), len(saves), job_name)
+            restore_by_path = {r["with"]["path"]: r for r in restores}
+            self.assertEqual({s["with"]["path"] for s in saves}, set(restore_by_path), job_name)
+            for restore in restores:
+                with_ = restore["with"]
+                path = with_["path"]
+                self.assertIn(path, expected_prefixes, job_name)
+                if path == "~/.cache/fleetsec-tools":
+                    self.assertIn(with_["key"], expected_tool_key[path], job_name)
+                else:
+                    self.assertTrue(with_["key"].startswith(expected_prefixes[path]), job_name)
+            for save in saves:
+                with_ = save["with"]
+                path = with_["path"]
+                restore_id = restore_by_path[path]["id"]
+                self.assertIn(f"steps.{restore_id}.outputs.cache-hit", save.get("if", ""), job_name)
+                self.assertTrue(with_["key"].startswith(expected_prefixes[path]), job_name)
 
 
 if __name__ == "__main__":
