@@ -227,7 +227,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
 
   assert {
     condition = alltrue(flatten([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy)] : [
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key_policy.s3.policy)] : [
         for s in key.Statement : (
           !can(s.Principal) ? true :
           try(s.Principal.AWS, null) == null ? true :
@@ -239,7 +239,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
   }
   assert {
     condition = alltrue([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy)] : alltrue([
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key_policy.s3.policy)] : alltrue([
         for s in key.Statement : !(try(s.Principal == "*", false))
       ])
     ])
@@ -261,8 +261,8 @@ run "kms_s3_key_policy_service_conditions" {
     condition = one([
       for s in jsondecode(aws_kms_key.s3.policy).Statement : s.Condition.StringLike["kms:EncryptionContext:aws:cloudtrail:arn"]
       if s.Sid == "AllowCloudTrailEncryptLogs"
-    ]) == "arn:aws:cloudtrail:*:111122223333:trail/*"
-    error_message = "CloudTrail encrypt statement must restrict the encryption context"
+    ]) == "arn:aws:cloudtrail:us-east-1:111122223333:trail/fleetsec-staging-trail"
+    error_message = "CloudTrail encrypt statement must restrict the encryption context to the trail ARN"
   }
   assert {
     condition = one([
@@ -284,6 +284,95 @@ run "kms_s3_key_policy_service_conditions" {
       if s.Sid == "AllowVendedLogsDeliveryToS3"
     ]) == "arn:aws:logs:us-east-1:111122223333:*"
     error_message = "Flow Logs delivery key statement must be scoped with aws:SourceArn"
+  }
+}
+
+run "kms_s3_key_policy_cloudtrail_required_sections" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s.Action
+      if s.Sid == "AllowCloudTrailDescribeKey"
+    ]) == "kms:DescribeKey"
+    error_message = "CloudTrail DescribeKey statement is required by the official key policy guide"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s.Principal.Service
+      if s.Sid == "AllowCloudTrailDescribeKey"
+    ]) == "cloudtrail.amazonaws.com"
+    error_message = "CloudTrail DescribeKey principal must be cloudtrail.amazonaws.com"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s.Resource
+      if s.Sid == "AllowCloudTrailDescribeKey"
+    ]) == aws_kms_key.s3.arn
+    error_message = "CloudTrail DescribeKey must use the concrete CMK ARN as Resource"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s.Condition.StringEquals["aws:SourceArn"]
+      if s.Sid == "AllowCloudTrailDescribeKey"
+    ]) == "arn:aws:cloudtrail:us-east-1:111122223333:trail/fleetsec-staging-trail"
+    error_message = "CloudTrail DescribeKey must be scoped with the trail ARN"
+  }
+  assert {
+    condition = length([
+      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s
+      if s.Sid == "AllowCloudTrailEncryptLogs" && s.Principal.Service == "cloudtrail.amazonaws.com"
+    ]) == 1
+    error_message = "CloudTrail encrypt statement is required by the official key policy guide"
+  }
+  assert {
+    condition = length([
+      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s
+      if s.Sid == "AllowCloudTrailDecryptLogs" && s.Principal.Service == "cloudtrail.amazonaws.com"
+    ]) == 1
+    error_message = "CloudTrail decrypt statement is required by the official key policy guide"
+  }
+}
+
+run "subnet_route_table_associations_match_layer" {
+  command = apply
+
+  assert {
+    condition     = length(aws_route_table_association.app) == length(aws_subnet.app) && length(aws_route_table_association.data) == length(aws_subnet.data)
+    error_message = "each app and data subnet must have exactly one explicit route table association"
+  }
+  assert {
+    condition = alltrue([
+      for i in range(length(aws_subnet.app)) :
+      aws_route_table_association.app[i].subnet_id == aws_subnet.app[i].id &&
+      aws_route_table_association.app[i].route_table_id == aws_route_table.app.id
+    ])
+    error_message = "each app subnet must be associated with the app route table"
+  }
+  assert {
+    condition = alltrue([
+      for i in range(length(aws_subnet.data)) :
+      aws_route_table_association.data[i].subnet_id == aws_subnet.data[i].id &&
+      aws_route_table_association.data[i].route_table_id == aws_route_table.data.id
+    ])
+    error_message = "each data subnet must be associated with the data route table"
+  }
+}
+
+run "app_and_data_route_tables_have_no_routes" {
+  command = apply
+
+  assert {
+    condition     = try(length(aws_route_table.app.route), 0) == 0
+    error_message = "app route table must not have explicit routes"
+  }
+  assert {
+    condition     = try(length(aws_route_table.data.route), 0) == 0
+    error_message = "data route table must not have explicit routes"
+  }
+  assert {
+    condition     = aws_route.public_internet.route_table_id == aws_route_table.public.id
+    error_message = "the only internet route must target the public route table"
   }
 }
 
@@ -355,6 +444,10 @@ run "default_security_group_and_data_nacl_have_no_rules" {
   command = apply
 
   assert {
+    condition     = aws_default_security_group.default.vpc_id == aws_vpc.main.id
+    error_message = "default security group must be the VPC default security group"
+  }
+  assert {
     condition     = length(aws_default_security_group.default.ingress) == 0 && length(aws_default_security_group.default.egress) == 0
     error_message = "default security group must have no ingress or egress rules"
   }
@@ -363,8 +456,10 @@ run "default_security_group_and_data_nacl_have_no_rules" {
     error_message = "data NACL must deny all ingress and egress (no rules)"
   }
   assert {
-    condition     = length(aws_network_acl.data.subnet_ids) == 2
-    error_message = "data NACL must be associated with the data subnets"
+    condition = length(aws_network_acl.data.subnet_ids) == length(aws_subnet.data) && alltrue([
+      for s in aws_subnet.data : contains(aws_network_acl.data.subnet_ids, s.id)
+    ])
+    error_message = "data NACL must be associated exactly with the data subnet IDs"
   }
   assert {
     condition     = aws_network_acl.data.tags["Tier"] == "data"

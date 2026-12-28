@@ -12,7 +12,9 @@ locals {
   account_root_arn   = "arn:aws:iam::${var.account_id}:root"
   logs_service_arn   = "arn:aws:logs:${var.aws_region}:${var.account_id}:*"
   flow_log_arn_scope = "arn:aws:ec2:${var.aws_region}:${var.account_id}:vpc-flow-log/*"
-  cloudtrail_context = "arn:aws:cloudtrail:*:${var.account_id}:trail/*"
+  # Exact trail ARN for the CloudTrail encryption context: the only ARN wildcard
+  # admitted in conditions is the Flow Logs trust policy suffix (vpc-flow-log/*).
+  cloudtrail_context = local.trail_arn
   logs_endpoint      = "logs.${var.aws_region}.amazonaws.com"
 
   subnet_count = length(var.az_ids)
