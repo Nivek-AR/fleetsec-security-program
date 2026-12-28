@@ -97,3 +97,9 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "negative_default_sg_ingress_enabled" {
+  description = "Negative test fixture switch: declares an ingress rule on the VPC default security group when true (default false keeps the baseline test green)."
+  type        = bool
+  default     = false
+}
