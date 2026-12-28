@@ -23,7 +23,6 @@ variables {
   az_ids                     = ["use1-az1", "use1-az4"]
   object_lock_retention_days = 365
   flow_log_retention_days    = 365
-  negative_ssh_port          = 22
 }
 
 # ---- IAM password policy (14 / 90 / 24) -------------------------------------------------------
