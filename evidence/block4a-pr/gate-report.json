@@ -1,10 +1,10 @@
 {
   "blocking": [],
-  "commit": "130108f7327c72ff81ec0b7a88409576e3233aba",
+  "commit": "4ec149ac39b8c20f43055a40f0854113b7d4b92b",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-28T20:53:15Z",
+  "generated_at": "2026-12-28T22:04:21Z",
   "metadata": {
     "checkov_port_variable": {
       "errors": [],
@@ -128,7 +128,7 @@
           "WILDCARD_NOT_ALLOWED"
         ],
         "match": "exact",
-        "note": "Resource * outside the exception list",
+        "note": "Resource * in an IAM policy remains a wildcard outside the exception list",
         "ok": true
       },
       {
@@ -154,7 +154,20 @@
           "KEY_POLICY_WILDCARD_PRINCIPAL"
         ],
         "match": "exact",
-        "note": "key policy Principal AWS *",
+        "note": "key policy Principal AWS * (blocked in all policies)",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "key-policy-wildcard-action",
+        "expect": "fail",
+        "expected_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "unauthorized wildcard Action kms:Create* in the s3 key policy; Resource \"*\" alone is KMS key semantics and not a wildcard",
         "ok": true
       },
       {
@@ -444,17 +457,15 @@
       },
       {
         "actual_rules": [
-          "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING",
-          "WILDCARD_EXCEPTION_MISMATCH"
+          "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING"
         ],
         "case": "key-policy-missing-describe",
         "expect": "fail",
         "expected_rules": [
-          "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING",
-          "WILDCARD_EXCEPTION_MISMATCH"
+          "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING"
         ],
         "match": "exact",
-        "note": "CloudTrail key policy without DescribeKey",
+        "note": "CloudTrail key policy without DescribeKey (no wildcard exception remains for key-policy Resource \"*\")",
         "ok": true
       },
       {
@@ -468,6 +479,162 @@
         ],
         "match": "exact",
         "note": "plan with an action other than create",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_SSE_MISSING"
+        ],
+        "case": "s3-sse-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_SSE_MISSING"
+        ],
+        "match": "exact",
+        "note": "bucket without SSE-KMS configuration related by reference",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_OBJECT_LOCK_MISSING"
+        ],
+        "case": "s3-object-lock-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_OBJECT_LOCK_MISSING"
+        ],
+        "match": "exact",
+        "note": "bucket without Object Lock COMPLIANCE configuration related by reference",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_LIFECYCLE_MISSING"
+        ],
+        "case": "s3-lifecycle-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_LIFECYCLE_MISSING"
+        ],
+        "match": "exact",
+        "note": "bucket without Enabled 180-day GLACIER lifecycle related by reference",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_BUCKET_MISSING"
+        ],
+        "case": "s3-bucket-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_BUCKET_MISSING"
+        ],
+        "match": "exact",
+        "note": "no aws_s3_bucket in plan",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "policy-unparseable",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "IAM policy document is not valid JSON",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "WILDCARD_PRINCIPAL"
+        ],
+        "case": "wildcard-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "WILDCARD_PRINCIPAL"
+        ],
+        "match": "exact",
+        "note": "Allow statement with Principal * in an IAM policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_CONDITION_MISMATCH"
+        ],
+        "case": "arn-condition-mismatch",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_CONDITION_MISMATCH"
+        ],
+        "match": "exact",
+        "note": "condition ARN in another region than the plan",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "arn-wildcard-not-allowed",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "condition ARN wildcard outside the two documented Flow Logs/vended-log patterns",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "FLOW_LOGS_TRUST_POLICY"
+        ],
+        "case": "flow-logs-trust-policy",
+        "expect": "fail",
+        "expected_rules": [
+          "FLOW_LOGS_TRUST_POLICY"
+        ],
+        "match": "exact",
+        "note": "Flow Logs trust policy with vpc-flow-log/* but without exact aws:SourceAccount",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "DEFAULT_SG_DUPLICATE"
+        ],
+        "case": "default-sg-duplicate",
+        "expect": "fail",
+        "expected_rules": [
+          "DEFAULT_SG_DUPLICATE"
+        ],
+        "match": "exact",
+        "note": "two aws_default_security_group resources linked to the same VPC",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "RELATION_UNRESOLVED"
+        ],
+        "case": "relation-unresolved",
+        "expect": "fail",
+        "expected_rules": [
+          "RELATION_UNRESOLVED"
+        ],
+        "match": "exact",
+        "note": "plan instance with no configuration resource to resolve relations",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SUBNET_TIER_COVERAGE"
+        ],
+        "case": "subnet-tier-coverage",
+        "expect": "fail",
+        "expected_rules": [
+          "SUBNET_TIER_COVERAGE"
+        ],
+        "match": "exact",
+        "note": "data tier subnets collapse to one Availability Zone ID",
         "ok": true
       },
       {
@@ -506,7 +673,6 @@
       "aws_internet_gateway": 1,
       "aws_kms_alias": 2,
       "aws_kms_key": 2,
-      "aws_kms_key_policy": 1,
       "aws_network_acl": 1,
       "aws_route": 1,
       "aws_route_table": 3,
@@ -523,7 +689,7 @@
       "aws_subnet": 6,
       "aws_vpc": 1
     },
-    "resources_checked": 41,
+    "resources_checked": 40,
     "status": "clean",
     "tolerated_unknowns_used": [
       "module.security_baseline.aws_cloudtrail.main#kms_key_id",
@@ -531,7 +697,6 @@
       "module.security_baseline.aws_default_security_group.default#egress",
       "module.security_baseline.aws_default_security_group.default#ingress",
       "module.security_baseline.aws_iam_role.flow_logs#managed_policy_arns",
-      "module.security_baseline.aws_kms_key_policy.s3#policy",
       "module.security_baseline.aws_network_acl.data#egress",
       "module.security_baseline.aws_network_acl.data#ingress",
       "module.security_baseline.aws_s3_bucket_server_side_encryption_configuration.logs#rule"
@@ -539,13 +704,7 @@
     "wildcard_exceptions_used": {
       "iam-flow-logs-describe-groups": 1,
       "iam-flow-logs-log-streams": 1,
-      "kms-cloudtrail-decrypt": 1,
-      "kms-cloudtrail-describe": 1,
-      "kms-cloudtrail-encrypt": 1,
       "kms-key-administration": 2,
-      "kms-logs-flow-logs-role": 1,
-      "kms-logs-service-encryption-context": 1,
-      "kms-vended-logs-delivery-s3": 1,
       "s3-cloudtrail-write": 1,
       "s3-deny-insecure-transport": 1,
       "s3-vended-logs-delivery-write": 1

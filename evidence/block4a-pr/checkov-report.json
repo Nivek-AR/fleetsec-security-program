@@ -1,10 +1,10 @@
 {
   "blocking": [],
-  "commit": "130108f7327c72ff81ec0b7a88409576e3233aba",
+  "commit": "4ec149ac39b8c20f43055a40f0854113b7d4b92b",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-28T20:52:41Z",
+  "generated_at": "2026-12-28T22:03:47Z",
   "metadata": {
     "fixture_checks": [
       "CKV_AWS_24",
@@ -104,7 +104,7 @@
         }
       ],
       "passed": 139,
-      "resources": 82,
+      "resources": 80,
       "roots": [
         "infra/staging",
         "modules/security-baseline"
@@ -112,7 +112,7 @@
       "skipped": 10,
       "status": "clean"
     },
-    "real_terraform_coverage": "scanned:82",
+    "real_terraform_coverage": "scanned:80",
     "real_terraform_roots": []
   },
   "schema": "fleetsec.scan-report.v1",
