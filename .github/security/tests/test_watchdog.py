@@ -565,24 +565,25 @@ class WatchdogApiBudgetTests(WatchdogTestCase):
         self.assertEqual(budget["per_poll"], 12)
         self.assertEqual(budget["per_dispatch"], 219)
         self.assertEqual(budget["chain_dispatch"], 222)
-        self.assertEqual(budget["per_chunk"], 519)
-        self.assertEqual(budget["publish_run"], 288)
-        self.assertEqual(budget["workflow_plan"], 134)
-        self.assertEqual(budget["final_revalidation"], 222)
-        self.assertEqual(budget["next_chunk_start"], 297)
-        self.assertEqual(budget["peak_chain_tail"], 741)
-        self.assertEqual(budget["peak_initial"], 791)
-        self.assertEqual(budget["max_single"], 519)
-        self.assertEqual(budget["full_chain_calls"], 4278)
+        self.assertEqual(budget["per_chunk"], 531)
+        self.assertEqual(budget["publish_run"], 294)
+        self.assertEqual(budget["workflow_plan"], 136)
+        self.assertEqual(budget["final_revalidation"], 228)
+        self.assertEqual(budget["next_chunk_start"], 303)
+        self.assertEqual(budget["peak_chain_tail"], 753)
+        self.assertEqual(budget["peak_initial"], 799)
+        self.assertEqual(budget["max_single"], 531)
+        self.assertEqual(budget["full_chain_calls"], 4350)
         self.assertAlmostEqual(budget["chain_hours"], 27.5)
         self.assertEqual(budget["hourly_limit"], 1000)
         self.assertEqual(budget["reserve_requests"], 200)
-        self.assertEqual(budget["margin_single_operation"], 481)
-        self.assertEqual(budget["available_for_other_workflows"], 281)
+        self.assertEqual(budget["margin_single_operation"], 469)
+        self.assertEqual(budget["available_for_other_workflows"], 269)
 
         available = budget["hourly_limit"] - budget["reserve_requests"]
         for key in ("max_single", "peak_chain_tail", "peak_initial"):
             self.assertLessEqual(budget[key], available, key)
+        self.assertEqual(available - budget["peak_initial"], 1)
         self.assertLessEqual(
             budget["full_chain_calls"],
             available * math.ceil(budget["chain_hours"]),
@@ -610,6 +611,23 @@ class WatchdogApiBudgetTests(WatchdogTestCase):
                     ),
                     available,
                 )
+
+    def test_new_required_job_exceeds_budget_until_reviewed(self) -> None:
+        budget = publish_policy.watchdog_api_budget(self.policy)
+        available = budget["hourly_limit"] - budget["reserve_requests"]
+        self.assertEqual(available - budget["peak_initial"], 1)
+        overloaded = copy.deepcopy(self.policy)
+        overloaded["required_jobs"].append(
+            {
+                "name": "extra-required-job",
+                "artifact": "extra-required-job-report",
+                "allow_break_glass": True,
+                "tool": "extra",
+            }
+        )
+        exceeded = publish_policy.watchdog_api_budget(overloaded)
+        self.assertGreater(exceeded["peak_initial"], available)
+        self.assertGreater(exceeded["peak_initial"], 800)
 
 
 class WatchdogWatchTests(WatchdogTestCase):

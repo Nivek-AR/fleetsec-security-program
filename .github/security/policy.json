@@ -68,6 +68,12 @@
       "tool": "checkov"
     },
     {
+      "name": "terraform",
+      "artifact": "terraform-report",
+      "allow_break_glass": false,
+      "tool": "terraform-gate"
+    },
+    {
       "name": "gitleaks",
       "artifact": "gitleaks-report",
       "allow_break_glass": true,
@@ -141,21 +147,46 @@
     ]
   },
   "checkov": {
-    "checks": [
+    "version": "3.4.17",
+    "fixture_checks": [
       "CKV_AWS_24",
       "CKV_AWS_25"
     ],
     "fixtures_dir": ".github/security/fixtures/terraform",
     "unsafe_fixtures": [
-      "unsafe-22.tf",
-      "unsafe-3389.tf",
-      "unsafe-22-ipv6.tf",
-      "unsafe-3389-ipv6.tf"
+      {
+        "file": "unsafe-22.tf",
+        "expected_checks": [
+          "CKV_AWS_24"
+        ]
+      },
+      {
+        "file": "unsafe-3389.tf",
+        "expected_checks": [
+          "CKV_AWS_25"
+        ]
+      },
+      {
+        "file": "unsafe-22-ipv6.tf",
+        "expected_checks": [
+          "CKV_AWS_24"
+        ]
+      },
+      {
+        "file": "unsafe-3389-ipv6.tf",
+        "expected_checks": [
+          "CKV_AWS_25"
+        ]
+      }
     ],
     "safe_fixtures": [
       "safe.tf"
     ],
-    "allow_deferred_real_terraform": true
+    "real_terraform_roots": [
+      "modules/security-baseline",
+      "infra/staging"
+    ],
+    "min_real_resources": 1
   },
   "image_pin": {
     "excluded_fixture_prefixes": [
@@ -278,5 +309,212 @@
   },
   "timing": {
     "max_pipeline_minutes": 15
+  },
+  "terraform_gate": {
+    "version": "terraform-gate-1",
+    "fixtures_manifest": "fixtures/terraform-gate/manifest.json",
+    "wildcard_exceptions": [
+      {
+        "id": "kms-key-administration",
+        "resource_type": "aws_kms_key",
+        "policy_kind": "key_policy",
+        "sid": "KeyAdministration",
+        "effect": "Allow",
+        "actions": [
+          "kms:*"
+        ],
+        "resources": [
+          "*"
+        ],
+        "conditions": null,
+        "expected_uses": 2,
+        "reason": "Action kms:* requires this exact exception. Resource \"*\" in the key policy is not a wildcard: AWS KMS Developer Guide, Key policies, states that in a key policy Resource \"*\" means this KMS key.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg",
+          "section": "Step 2: Set permissions on the KMS key"
+        }
+      },
+      {
+        "id": "s3-deny-insecure-transport",
+        "resource_type": "aws_s3_bucket_policy",
+        "policy_kind": "bucket_policy",
+        "sid": "DenyInsecureTransport",
+        "effect": "Deny",
+        "actions": [
+          "s3:*"
+        ],
+        "resources": [
+          "{logs_bucket_arn}",
+          "{logs_bucket_arn}/*"
+        ],
+        "conditions": {
+          "Bool": {
+            "aws:SecureTransport": "false"
+          }
+        },
+        "expected_uses": 1,
+        "reason": "Documented S3 bucket policy denies all s3:* actions over HTTP with Principal \"*\" (Deny).",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html#example-bucket-policies-use-case-HTTP-HTTPS-1",
+          "section": "Restrict access to only HTTPS requests"
+        }
+      },
+      {
+        "id": "s3-cloudtrail-write",
+        "resource_type": "aws_s3_bucket_policy",
+        "policy_kind": "bucket_policy",
+        "sid": "AWSCloudTrailWrite",
+        "effect": "Allow",
+        "actions": [
+          "s3:PutObject"
+        ],
+        "resources": [
+          "{logs_bucket_arn}/AWSLogs/{account_id}/*"
+        ],
+        "conditions": {
+          "StringEquals": {
+            "s3:x-amz-acl": "bucket-owner-full-control",
+            "aws:SourceArn": "{trail_arn}"
+          }
+        },
+        "expected_uses": 1,
+        "reason": "CloudTrail bucket write is scoped to the account AWSLogs prefix (prefix wildcard) with s3:x-amz-acl and aws:SourceArn conditions.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-s3-bucket-policy-for-cloudtrail.html",
+          "section": "Amazon S3 bucket policy for CloudTrail"
+        }
+      },
+      {
+        "id": "s3-vended-logs-delivery-write",
+        "resource_type": "aws_s3_bucket_policy",
+        "policy_kind": "bucket_policy",
+        "sid": "AWSLogDeliveryWrite",
+        "effect": "Allow",
+        "actions": [
+          "s3:PutObject"
+        ],
+        "resources": [
+          "{logs_bucket_arn}/AWSLogs/{account_id}/*"
+        ],
+        "conditions": {
+          "StringEquals": {
+            "s3:x-amz-acl": "bucket-owner-full-control",
+            "aws:SourceAccount": "{account_id}"
+          },
+          "ArnLike": {
+            "aws:SourceArn": "{logs_service_arn}"
+          }
+        },
+        "expected_uses": 1,
+        "reason": "Flow Logs S3 delivery write is scoped to the account AWSLogs prefix (prefix wildcard) with SourceAccount/SourceArn conditions.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-permissions.html",
+          "section": "Amazon S3 bucket permissions for flow logs"
+        }
+      },
+      {
+        "id": "iam-flow-logs-log-streams",
+        "resource_type": "aws_iam_role_policy",
+        "policy_kind": "iam_policy",
+        "sid": "AllowLogStreamWrites",
+        "effect": "Allow",
+        "actions": [
+          "logs:CreateLogStream",
+          "logs:PutLogEvents",
+          "logs:DescribeLogStreams"
+        ],
+        "resources": [
+          "{flow_log_group_arn}",
+          "{flow_log_group_arn}:*"
+        ],
+        "conditions": null,
+        "expected_uses": 1,
+        "reason": "Flow Logs log stream writes are scoped to the Flow Logs log group and its streams (log-stream wildcard required by CloudWatch Logs).",
+        "source": {
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html",
+          "section": "IAM role for publishing flow logs to CloudWatch Logs"
+        }
+      },
+      {
+        "id": "iam-flow-logs-describe-groups",
+        "resource_type": "aws_iam_role_policy",
+        "policy_kind": "iam_policy",
+        "sid": "AllowDescribeLogGroups",
+        "effect": "Allow",
+        "actions": [
+          "logs:DescribeLogGroups"
+        ],
+        "resources": [
+          "*"
+        ],
+        "conditions": null,
+        "expected_uses": 1,
+        "reason": "logs:DescribeLogGroups does not support resource-level permissions; documented in the Flow Logs role permissions.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html",
+          "section": "IAM role for publishing flow logs to CloudWatch Logs"
+        }
+      }
+    ],
+    "tolerated_unknowns": [
+      {
+        "address": "module.security_baseline.aws_cloudtrail.main",
+        "fields": [
+          "kms_key_id"
+        ],
+        "allow_reference": "aws_kms_key.s3.arn",
+        "reason": "CMK ARN is computed at apply; the configuration references aws_kms_key.s3.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_cloudwatch_log_group.flow_logs",
+        "fields": [
+          "kms_key_id"
+        ],
+        "allow_reference": "aws_kms_key.logs.arn",
+        "reason": "CMK ARN is computed at apply; the configuration references aws_kms_key.logs.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_s3_bucket_server_side_encryption_configuration.logs",
+        "fields": [
+          "rule"
+        ],
+        "allow_reference": "aws_kms_key.s3.arn",
+        "reason": "kms_master_key_id is computed at apply; the rule references aws_kms_key.s3.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_default_security_group.default",
+        "fields": [
+          "ingress",
+          "egress"
+        ],
+        "require_unset_arguments": [
+          "ingress",
+          "egress"
+        ],
+        "reason": "Provider computes the default security group rules and Terraform removes all of them when no ingress/egress block is configured (verified structurally)."
+      },
+      {
+        "address": "module.security_baseline.aws_network_acl.data",
+        "fields": [
+          "ingress",
+          "egress"
+        ],
+        "require_unset_arguments": [
+          "ingress",
+          "egress"
+        ],
+        "reason": "No ingress/egress rules are configured on the data tier NACL (deny all); the provider computes the empty rule lists."
+      },
+      {
+        "address": "module.security_baseline.aws_iam_role.flow_logs",
+        "fields": [
+          "managed_policy_arns"
+        ],
+        "require_unset_arguments": [
+          "managed_policy_arns"
+        ],
+        "reason": "No AWS managed policy is attached to the Flow Logs role; the provider computes the empty managed_policy_arns list."
+      }
+    ]
   }
 }

@@ -158,10 +158,14 @@ permisos de escritura.
      ventana (una corrida nueva siempre está allí); el snapshot previo y el dedupe usan también las
      consultas por status. Topes de evaluación: jobs y artefactos del scan 1 página, validación
      (archivos/reviews del PR) 2 páginas, `confirm_attempts=5`; si se superan falla cerrado. Con la
-     configuración real: sondeo 12, despacho 219, chain 222, tramo 519, máximo individual 519, picos
-     en ventana móvil de 60 min `peak_chain_tail=741` (revalidación final + chain + inicio del tramo
-     siguiente) y `peak_initial=791` (plan + despacho inicial + publicación + inicio del primer
-     tramo), ambos <= 800 (`1000 - 200` reservados); cadena completa 4.278 sobre 27.5 h. Fórmulas y
+     configuración real con los 13 jobs requeridos actuales: sondeo 12, despacho inicial 219, chain
+     222, tramo 531, máximo individual 531, picos en ventana móvil de 60 min
+     `peak_chain_tail=753` (revalidación final + chain + inicio del tramo siguiente) y
+     `peak_initial=799` (plan + despacho inicial + revalidación de publicación + publicación de
+     estado + inicio del primer tramo), ambos <= 800 (`1000 - 200` reservados); `peak_initial=799`
+     deja un margen de **1** frente a 800 y `test_watchdog` lo hace cumplir; ningún job requerido
+     nuevo puede agregarse sin revisar ese presupuesto y sus tests. Cadena completa 4.350 sobre
+     27.5 h. Fórmulas y
      supuestos en `docs/security-pipeline.md` con test derivado de la configuración real. Riesgo
      residual de plataforma: latencia de la cola entre tramos y transición de estado de una corrida
      activa más antigua que la ventana entre consultas por status (p. ej. `queued` al ejecutarse la
@@ -248,6 +252,16 @@ permisos de escritura.
      (el tramo que cubre el vencimiento verifica y publica failure en la misma corrida sin encadenar).
      MEDIUM y CRITICAL también corren cada 15 minutos para recuperar corridas completadas no
      procesadas del HEAD vigente, sin duplicar Issues ni republicar resultados obsoletos.
+   - **Procedencia del código y de los reportes:** los scanners de `security-scan.yml` ejecutan
+     código del PR (el head candidato) con la política de la rama base copiada por
+     `trusted_config.py`; el publicador privilegiado, en cambio, re-evalúa los reportes con código y
+     política de `main`. El reporte producido por un scanner no demuestra por sí mismo la procedencia
+     del código que lo ejecutó: aunque el publicador recalcula blocking con su propia política, el
+     JSON del scanner pudo haber sido generado por código alterado del PR. Es el riesgo residual
+     **R-07** para todo el pipeline (no sólo Checkov o Terraform): las mitigaciones actuales son
+     CODEOWNERS sobre `.github/` y la aprobación posterior al último push, que reducen la superficie
+     de revisión pero no son una garantía técnica; queda registrado en el backlog con alcance de todo
+     el pipeline (ver `docs/security-pipeline.md`).
 7. **Honestidad de cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma
    persona. El mecanismo técnico se demuestra completo, pero no constituye segregación real de
    funciones; en producción aprobarían dos roles distintos.

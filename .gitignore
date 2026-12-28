@@ -9,3 +9,11 @@ Prueba/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Terraform local state, plans and provider cache (evidence artifacts live only in CI)
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+plan.json
+crash.log

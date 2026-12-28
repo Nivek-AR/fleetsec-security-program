@@ -1,0 +1,559 @@
+{
+  "schema": "fleetsec.terraform-gate-fixtures.v1",
+  "variants": [
+    {
+      "name": "positive",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "complete 4a baseline plan passes every gate rule"
+    },
+    {
+      "name": "positive-exception-order",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "exception resources and policy resources in reversed order still match one-to-one"
+    },
+    {
+      "name": "port-22-literal",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_OPEN_WORLD"
+      ],
+      "note": "literal port 22 open to 0.0.0.0/0"
+    },
+    {
+      "name": "port-variable",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_OPEN_WORLD"
+      ],
+      "note": "plan resolves var.ssh_port=22; Checkov 3.4.17 misses it"
+    },
+    {
+      "name": "sg-open-ipv6",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_OPEN_WORLD"
+      ],
+      "note": "IPv6 ::/0 ingress on 22"
+    },
+    {
+      "name": "default-sg-rules",
+      "expect": "fail",
+      "expected_rules": [
+        "DEFAULT_SG_HAS_RULES"
+      ],
+      "note": "default security group with rules"
+    },
+    {
+      "name": "nacl-data-rules",
+      "expect": "fail",
+      "expected_rules": [
+        "NACL_DATA_HAS_RULES"
+      ],
+      "note": "data tier NACL with an allow rule"
+    },
+    {
+      "name": "wildcard-action",
+      "expect": "fail",
+      "expected_rules": [
+        "WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "Action s3:* outside the exception list"
+    },
+    {
+      "name": "wildcard-resource",
+      "expect": "fail",
+      "expected_rules": [
+        "WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "Resource * in an IAM policy remains a wildcard outside the exception list"
+    },
+    {
+      "name": "administrator-access",
+      "expect": "fail",
+      "expected_rules": [
+        "ADMINISTRATOR_ACCESS"
+      ],
+      "note": "AdministratorAccess attached"
+    },
+    {
+      "name": "key-policy-wildcard-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "KEY_POLICY_WILDCARD_PRINCIPAL"
+      ],
+      "note": "key policy Principal AWS * (blocked in all policies)"
+    },
+    {
+      "name": "key-policy-wildcard-action",
+      "expect": "fail",
+      "expected_rules": [
+        "WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "unauthorized wildcard Action kms:Create* in the s3 key policy; Resource \"*\" alone is KMS key semantics and not a wildcard"
+    },
+    {
+      "name": "unknown-security-value",
+      "expect": "fail",
+      "expected_rules": [
+        "UNKNOWN_SECURITY_VALUE"
+      ],
+      "note": "security group rules unknown at plan without tolerance"
+    },
+    {
+      "name": "password-policy-weak",
+      "expect": "fail",
+      "expected_rules": [
+        "PASSWORD_POLICY_WEAK"
+      ],
+      "note": "max_password_age 365 instead of 90"
+    },
+    {
+      "name": "bpa-flag",
+      "expect": "fail",
+      "expected_rules": [
+        "PUBLIC_ACCESS_BLOCK_INCOMPLETE"
+      ],
+      "note": "bucket public access block flag false"
+    },
+    {
+      "name": "kms-rotation",
+      "expect": "fail",
+      "expected_rules": [
+        "KMS_ROTATION_DISABLED"
+      ],
+      "note": "key rotation disabled"
+    },
+    {
+      "name": "igw-route-app",
+      "expect": "fail",
+      "expected_rules": [
+        "IGW_ROUTE_NOT_PUBLIC",
+        "ROUTE_IN_PRIVATE_TABLE"
+      ],
+      "note": "internet route attached to app route table"
+    },
+    {
+      "name": "flow-logs-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "FLOW_LOGS_MISSING"
+      ],
+      "note": "S3 flow log missing"
+    },
+    {
+      "name": "tls-deny-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_TLS_DENY_MISSING",
+        "WILDCARD_EXCEPTION_MISMATCH"
+      ],
+      "note": "TLS deny statement removed; the deny wildcard exception becomes unused"
+    },
+    {
+      "name": "cloudtrail-multi-region-false",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDTRAIL_HARDENING"
+      ],
+      "note": "trail not multi-region"
+    },
+    {
+      "name": "subnet-app-public-table",
+      "expect": "fail",
+      "expected_rules": [
+        "ROUTE_TABLE_ASSOCIATION_MISMATCH"
+      ],
+      "note": "app subnet associated with the public route table"
+    },
+    {
+      "name": "association-cross-index",
+      "expect": "fail",
+      "expected_rules": [
+        "ROUTE_TABLE_ASSOCIATION_DUPLICATE",
+        "ROUTE_TABLE_ASSOCIATION_MISSING"
+      ],
+      "note": "count association resolves crossed explicit index [1], duplicating one subnet and omitting another"
+    },
+    {
+      "name": "route-block-app",
+      "expect": "fail",
+      "expected_rules": [
+        "IGW_ROUTE_NOT_PUBLIC",
+        "ROUTE_IN_PRIVATE_TABLE"
+      ],
+      "note": "inline route block in the app route table"
+    },
+    {
+      "name": "route-aws-route-data",
+      "expect": "fail",
+      "expected_rules": [
+        "IGW_ROUTE_NOT_PUBLIC",
+        "ROUTE_IN_PRIVATE_TABLE"
+      ],
+      "note": "explicit aws_route targeting the data route table"
+    },
+    {
+      "name": "route-nat-app",
+      "expect": "fail",
+      "expected_rules": [
+        "ROUTE_IN_PRIVATE_TABLE"
+      ],
+      "note": "NAT route in an app route table"
+    },
+    {
+      "name": "subnet-data-missing-association",
+      "expect": "fail",
+      "expected_rules": [
+        "ROUTE_TABLE_ASSOCIATION_MISSING"
+      ],
+      "note": "data subnet [1] without an explicit route table association"
+    },
+    {
+      "name": "data-nacl-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "NACL_DATA_MISSING"
+      ],
+      "note": "data tier NACL absent"
+    },
+    {
+      "name": "data-nacl-missing-subnet",
+      "expect": "fail",
+      "expected_rules": [
+        "NACL_DATA_ASSOCIATION_MISMATCH"
+      ],
+      "note": "data tier NACL missing data subnet [1]"
+    },
+    {
+      "name": "data-subnet-other-nacl",
+      "expect": "fail",
+      "expected_rules": [
+        "NACL_DATA_WRONG_ASSOCIATION"
+      ],
+      "note": "data subnet associated with another NACL through aws_network_acl_association"
+    },
+    {
+      "name": "vpc-without-default-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "DEFAULT_SG_MISSING"
+      ],
+      "note": "VPC without aws_default_security_group"
+    },
+    {
+      "name": "second-bucket-missing-control",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_VERSIONING_MISSING"
+      ],
+      "note": "second bucket without versioning control"
+    },
+    {
+      "name": "cloudtrail-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDTRAIL_HARDENING"
+      ],
+      "note": "CloudTrail absent"
+    },
+    {
+      "name": "exception-condition-other-account",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED",
+        "WILDCARD_EXCEPTION_MISMATCH",
+        "WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "delivery statement with another aws:SourceAccount: exact statement context fails (H-19) and the wildcard exception becomes unused"
+    },
+    {
+      "name": "key-policy-missing-describe",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING"
+      ],
+      "note": "CloudTrail key policy without DescribeKey (no wildcard exception remains for key-policy Resource \"*\")"
+    },
+    {
+      "name": "plan-non-create-action",
+      "expect": "fail",
+      "expected_rules": [
+        "NON_CREATE_ACTION"
+      ],
+      "note": "plan with an action other than create"
+    },
+    {
+      "name": "s3-sse-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_SSE_MISSING"
+      ],
+      "note": "bucket without SSE-KMS configuration related by reference"
+    },
+    {
+      "name": "s3-object-lock-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_OBJECT_LOCK_MISSING"
+      ],
+      "note": "bucket without Object Lock COMPLIANCE configuration related by reference"
+    },
+    {
+      "name": "s3-lifecycle-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_LIFECYCLE_MISSING"
+      ],
+      "note": "bucket without Enabled 180-day GLACIER lifecycle related by reference"
+    },
+    {
+      "name": "s3-bucket-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_BUCKET_MISSING"
+      ],
+      "note": "no aws_s3_bucket in plan"
+    },
+    {
+      "name": "policy-unparseable",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "IAM policy document is not valid JSON"
+    },
+    {
+      "name": "wildcard-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "WILDCARD_PRINCIPAL"
+      ],
+      "note": "Allow statement with Principal * in an IAM policy"
+    },
+    {
+      "name": "arn-condition-mismatch",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_CONDITION_MISMATCH"
+      ],
+      "note": "condition ARN in another region than the plan"
+    },
+    {
+      "name": "arn-wildcard-not-allowed",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "condition ARN wildcard outside the two documented Flow Logs/vended-log patterns"
+    },
+    {
+      "name": "flow-logs-trust-policy",
+      "expect": "fail",
+      "expected_rules": [
+        "FLOW_LOGS_TRUST_POLICY"
+      ],
+      "note": "Flow Logs trust policy with vpc-flow-log/* but without exact aws:SourceAccount"
+    },
+    {
+      "name": "default-sg-duplicate",
+      "expect": "fail",
+      "expected_rules": [
+        "DEFAULT_SG_DUPLICATE"
+      ],
+      "note": "two aws_default_security_group resources linked to the same VPC"
+    },
+    {
+      "name": "relation-unresolved",
+      "expect": "fail",
+      "expected_rules": [
+        "RELATION_UNRESOLVED"
+      ],
+      "note": "plan instance with no configuration resource to resolve relations"
+    },
+    {
+      "name": "subnet-tier-coverage",
+      "expect": "fail",
+      "expected_rules": [
+        "SUBNET_TIER_COVERAGE"
+      ],
+      "note": "data tier subnets collapse to one Availability Zone ID"
+    },
+    {
+      "name": "positive-not-elements",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "Deny with NotAction/NotResource in an IAM policy, Deny with NotPrincipal in a bucket policy, and a single-object Statement are accepted"
+    },
+    {
+      "name": "logs-pattern-iam-policy",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "arn:aws:logs:<region>:<account>:* pattern inside an unrelated IAM policy"
+    },
+    {
+      "name": "logs-pattern-other-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "logs delivery pattern in a key policy statement with another service principal"
+    },
+    {
+      "name": "flow-logs-trust-other-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "FLOW_LOGS_TRUST_POLICY"
+      ],
+      "note": "vpc-flow-log/* in trust policy with a principal other than vpc-flow-logs.amazonaws.com"
+    },
+    {
+      "name": "delivery-source-account-extra",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "delivery statement aws:SourceAccount has an additional account value"
+    },
+    {
+      "name": "delivery-extra-condition",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "delivery statement has an extra condition operator"
+    },
+    {
+      "name": "delivery-invalid-action",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "delivery key policy statement has an action outside the published kms set"
+    },
+    {
+      "name": "delivery-key-policy-resource",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "delivery key policy statement uses a concrete Resource instead of \"*\" key-policy semantics"
+    },
+    {
+      "name": "bucket-acl-extra-condition",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "bucket ACL delivery statement has an extra condition operator"
+    },
+    {
+      "name": "not-action-allow",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_ACTION_NOT_ALLOWED"
+      ],
+      "note": "Allow statement with NotAction in an IAM policy"
+    },
+    {
+      "name": "not-resource-allow",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_RESOURCE_NOT_ALLOWED"
+      ],
+      "note": "Allow statement with NotResource in an IAM policy"
+    },
+    {
+      "name": "not-principal-allow",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Allow statement with NotPrincipal is invalid per AWS"
+    },
+    {
+      "name": "mutually-exclusive-action",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Action and NotAction in the same statement"
+    },
+    {
+      "name": "mutually-exclusive-resource",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Resource and NotResource in the same statement"
+    },
+    {
+      "name": "mutually-exclusive-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Principal and NotPrincipal in the same statement"
+    },
+    {
+      "name": "not-principal-deny-identity",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_PRINCIPAL_NOT_ALLOWED"
+      ],
+      "note": "Deny NotPrincipal in an IAM identity policy"
+    },
+    {
+      "name": "not-principal-deny-trust",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_PRINCIPAL_NOT_ALLOWED"
+      ],
+      "note": "Deny NotPrincipal in a role trust policy"
+    },
+    {
+      "name": "not-principal-deny-key-policy",
+      "expect": "fail",
+      "expected_rules": [
+        "NOT_PRINCIPAL_NOT_ALLOWED"
+      ],
+      "note": "Deny NotPrincipal in a KMS key policy (not a documented compatible resource-based type)"
+    },
+    {
+      "name": "statement-non-object-element",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Statement list mixes a valid object with a non-object element; invalid element is never skipped"
+    },
+    {
+      "name": "statement-empty-list",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Statement is an empty list"
+    },
+    {
+      "name": "statement-not-object",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "Statement is a string instead of object or list of objects"
+    }
+  ],
+  "hcl_root": {
+    "path": "port-variable",
+    "expect": "fail",
+    "expected_rules": [
+      "SG_OPEN_WORLD"
+    ],
+    "note": "committed HCL root planned offline in CI; Checkov 3.4.17 reports zero failed checks for it",
+    "match": "contains"
+  }
+}

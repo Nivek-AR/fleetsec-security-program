@@ -131,7 +131,8 @@ flowchart LR
 - **Mínimo privilegio y arranque ordenado de DynamoDB (revisión PR #2):** Secure no crea ni modifica
   tablas ni TTL; solo ejecuta `GetItem`, `PutItem` y `DeleteItem` sobre la tabla configurada (en AWS
   `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:DeleteItem` sobre su ARN, sin `dynamodb:*` ni
-  administración; Terraform/IAM y ALB quedan pendientes de los bloques 4 y 5 en el plan local). El
+  administración; el módulo Terraform base y el gate de planes entran en el bloque 4a, y la tabla/IAM
+  de la aplicación y el ALB quedan en 4b y 5). El
   inicializador one-shot idempotente `lab/FleetSec.DynamoInit` crea la tabla (`pk` string) y el TTL
   `ttl` dentro del laboratorio; la expiración lógica decide por ventana/bloqueo/strikes y no depende
   del borrado asíncrono del TTL. `dynamodb-local` tiene healthcheck por API real (`ListTables`),
@@ -532,7 +533,7 @@ verificó si GitHub inspeccionó o no el valor sintético.
     (503 solo por error permanente), se agregó `RateLimitReadinessMonitor` con sonda de lectura en
     segundo plano y presupuesto acotado, y healthchecks oficiales de Compose (API real de DynamoDB
     Local y estado ready de Secure). Queda documentado en ADR-0008 y anotado como pendiente de los
-    bloques 4 y 5 (Terraform/IAM mínimo y ALB) en el plan local.
+    bloques 4b y 5 (DynamoDB/IAM de la aplicación y ALB) en el plan local.
 
 43. **Ventana demasiado corta frente al costo real de PBKDF2 en la regresión V-07.** El escenario E
     de `regression_rate_limit.py` usaba ventana de 2 s con logins de ~1 s (600.000 iteraciones); en
@@ -610,9 +611,12 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
   `id`; conserva corridas activas antiguas. El sondeo de confirmación post-POST usa solo la consulta
   `created` de la ventana. El tramo que cubre el vencimiento espera hasta `expires_at` + 30 s,
   verifica después del margen y publica `failure` en la misma corrida sin encadenar. El presupuesto
-  HTTP real (sondeo 12, despacho 219, tramo 519, picos 60 min 741/791 contra 800 disponibles; cadena
-  4.278/27.5 h) y el manejo de 403/429 están en `docs/security-pipeline.md`; ante rate limit se hace
-  como máximo un reintento si la espera cabe en 60 s, y si no falla cerrado.
+  HTTP real con los 13 jobs requeridos actuales (sondeo 12, despacho inicial 219, chain 222, tramo
+  531, máximo individual 531, picos 60 min `peak_chain_tail=753` y `peak_initial=799` contra 800
+  disponibles; cadena 4.350/27.5 h) y el manejo de 403/429 están en `docs/security-pipeline.md`;
+  `peak_initial=799` deja un margen de **1** frente a 800, `test_watchdog` lo hace cumplir y ningún
+  job requerido nuevo puede agregarse sin revisar ese presupuesto y sus tests. Ante rate limit se
+  hace como máximo un reintento si la espera cabe en 60 s, y si no falla cerrado.
 - `break-glass-watchdog.yml`: `workflow_dispatch` disparado por el publicador `security-policy` y
   encadenado por el propio watchdog; espera el vencimiento en chunks de hasta 330 min (máximo 5),
   revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk con reintentos acotados,
@@ -667,10 +671,23 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
   variantes compose y YAML con parser estructurado), resuelve FROM multilínea, `--platform`, etapas
   internas y `ARG`, y rechaza `:latest`, imágenes externas sin digest o sin resolver y acciones sin
   SHA de 40 hex; Checkov 3.4.17 sobre fixtures Terraform
-  bloquea SG 0.0.0.0/0 o ::/0 en 22/3389 (IPv4 e IPv6) y deja pasar el SG restringido; el Terraform
-  real queda **DEFERRED** hasta el bloque 4 (si aparece un `.tf` real se escanea y no cuenta como
-  éxito por ausencia); Gitleaks 8.30.1 en pre-commit local (`.pre-commit-config.yaml`, configuración
-  solo del repo) y como gate del pipeline con `.gitleaks.toml`.
+  bloquea SG 0.0.0.0/0 o ::/0 en 22/3389 (IPv4 e IPv6) y deja pasar el SG restringido, y sobre el
+  Terraform real (`modules/security-baseline` e `infra/staging`) corre con todos los checks de AWS,
+  clasifica cada ejecución (hallazgos / sin hallazgos / error, un error nunca da verde) y ya no
+  admite `DEFERRED`; el job requerido `terraform` agrega `fmt -check`, `init` con lock readonly,
+  `validate`, `terraform test` con `mock_provider`, plan offline sin red (namespace sin interfaces) y
+  el gate propio sobre `plan.json` con resolución de direcciones count/for_each, guardia de acciones
+  create, asociaciones de capa, rutas privadas, NACL de data, SG por defecto, controles base por
+  instancia y excepciones exactas contra los valores del plan (en key policies el `Resource: "*"`
+  exacto es semántica de KMS y no wildcard; en IAM/S3/trust sigue requiriendo excepción; `Principal:
+  "*"` bloqueado en todas), con al menos un fixture negativo por cada regla definida y test de
+  cobertura; contexto exacto de los dos patrones de ARN, elementos `Not*` en todas las políticas y
+  validación de `Statement`; fixtures positivos y negativos (68 variantes más la raíz HCL
+  `port-variable`, incluido el puerto por variable que Checkov no detecta) y validación del resultado de Checkov sobre `port-variable` con código de salida real,
+  JSON completo y `resource_count > 0` (`docs/terraform-baseline.md`, ADR-0016 y ADR-0017); Checkov
+  bloqueante sobre el Terraform real; Gitleaks 8.30.1
+  en pre-commit local (`.pre-commit-config.yaml`, configuración solo del repo) y como gate del
+  pipeline con `.gitleaks.toml`.
 - **DAST:** ZAP 2.17.1 (imagen fijada por digest) contra staging efímero en el runner con Secure del
   mismo commit, DynamoDB Local, inicializador, simulador FleetPay (`fleetpay-sim`, clave generada por
   corrida, sin puertos publicados) y JWT generado por corrida verificado contra `/api/v1/auth/me`;
@@ -718,6 +735,12 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
   demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
   Kevin con esas cuentas; no se usan sus credenciales.
+- **Procedencia del código y de los reportes:** los scanners ejecutan código del PR con la política
+  de la rama base; el publicador re-evalúa los reportes con código y política de `main`. El reporte
+  de un scanner no demuestra por sí mismo la procedencia del código que lo ejecutó (riesgo residual
+  R-07 para todo el pipeline): las mitigaciones actuales son CODEOWNERS sobre `.github/` y la
+  aprobación posterior al último push, que no son una garantía técnica; queda en backlog con alcance
+  de todo el pipeline.
 - **Ruleset aplicado y sincronizado (R-05 cerrado):** id `30632274` (`main-security`), exportado por
   API con fecha de consulta `2026-12-28T15:58:02Z` en `evidence/ruleset-30632274.json` y sincronizado
   en `.github/security/ruleset-main.json`: PR obligatorio, **1 aprobación de CODEOWNERS** para un PR
@@ -749,12 +772,17 @@ paralelización y Semgrep diferencial en `docs/security-pipeline.md`.
 El detalle con evidencia, impacto, prioridad y condición de cierre está en
 `docs/security-pipeline.md#limitaciones-conocidas-riesgos-aceptados-y-deuda-técnica`:
 riesgos R-01 latencia de cola, R-02 transición de estado entre consultas, R-03 disponibilidad de
-GitHub, R-04 cuentas de una misma persona, R-05 ruleset (cerrado por exportación/sincronización) y
-R-06 doble falla vigilante+finalize sin supervisor para corridas del pipeline; deuda B3-M01 IDs
+GitHub, R-04 cuentas de una misma persona, R-05 ruleset (cerrado por exportación/sincronización),
+R-06 doble falla vigilante+finalize sin supervisor para corridas del pipeline y R-07 procedencia del
+código de los scanners en todo el pipeline; deuda B3-M01 IDs
 únicos en el lector, B3-M02 `available_for_other_workflows`, B3-M04 caché pip de `build-and-test`,
 B3-M05 límite propio de Issues (2.000, distinto del límite 1.000 de la API de búsqueda), B3-M06
-variables sin uso (`F841` ausente), B3-M08 supervisor para corridas del pipeline y B3-M09
-`workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador.
+variables sin uso (`F841` ausente), B3-M08 supervisor para corridas del pipeline, B3-M09
+`workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador y B4-01..B4-05 del
+bloque 4a (retiro de la compatibilidad transitoria de `run_checkov.py` en 4b, rechazo del reporte
+`terraform` con `policy_source=head-candidate` cuando la base ya tiene `terraform_gate`, retiro de
+los skips `CKV_AWS_252`/`CKV2_AWS_10` en 4c, contratos recurso a recurso en el gate y procedencia
+ técnica del código de scanners).
 
 
 ## 9. Desafíos y próximos pasos
@@ -781,10 +809,13 @@ internet público).
 
 Próximos pasos (bloques 4-9):
 
-1. Bloque 4: resolver la deuda/riesgos abiertos del bloque 3 (en especial B3-M08 supervisor para
-   corridas del pipeline, B3-M09 `workflow_dispatch`, B3-M04 caché pip y B3-M01/M02/M05/M06),
-   preflight de AWS (pendiente de conectar la cuenta) y módulo `modules/security-baseline` con
-   Checkov sobre el Terraform real.
+1. Bloque 4a (PR 4a): base de `modules/security-baseline` (KMS s3/logs, contraseñas IAM, bucket de
+   logs con Object Lock, VPC de 3 capas, NACL de data, Flow Logs, CloudTrail) y gate de Terraform en
+   CI con Checkov bloqueante sobre el Terraform real. Bloque 4b: RDS, Secrets Manager, ECS,
+   endpoints, ALB, CloudFront, WAF y DynamoDB. Bloque 4c: metric filters/alarmas, Config, GuardDuty,
+   Security Hub y tabla de cumplimiento. Sigue pendiente el preflight de AWS (conectar la cuenta) y
+   la deuda/riesgos abiertos del bloque 3 (B3-M08 supervisor, B3-M09 `workflow_dispatch`, B3-M04
+   caché pip, B3-M01/M02/M05/M06).
 2. Bloque 5: despliegue por fases y staging AWS para el mismo plan ZAP; el bloque 3 no prueba ALB,
    WAF, TLS público ni perímetro AWS.
 3. Bloques 6-9: VAPT en PDF con pandoc, reglas Sigma, playbook IR, MITRE ATT&CK, resumen CEO, video de

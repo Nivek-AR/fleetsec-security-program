@@ -33,14 +33,15 @@ compose.
 | AWS desde la sesión de ejecución | credenciales temporales con MFA (propuesta de Pi en la anotación de acceso a AWS); nunca root, nunca access key |
 | API en ejecución | variables de entorno, archivo montado o URL interna de un broker en memoria (`FLEETPAY_API_KEY(_FILE/_URL)`, `JWT_SIGNING_KEY(_FILE/_URL)`, `AUTH_ACCOUNT_HMAC_KEY(_FILE/_URL)`, `FLEETPAY_URL`, `DIAG_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`). Secure se niega a arrancar si la clave JWT o la clave HMAC de cuenta faltan, tienen menos de 256 bits de material (medidos en bytes), son conocidas/de baja entropía o si ambas son la misma clave |
 | API en AWS | Secrets Manager entregado a la tarea ECS por su IAM role (no en la definición desplegada) |
-| Credencial de RDS | Secrets Manager con rotación de 30 días mediante Lambda dentro de la VPC (acceso a RDS y al endpoint de Secrets Manager, permisos solo sobre ese secreto y su clave KMS, SG y logs propios) |
+| Credencial de RDS | Secrets Manager con rotación de 30 días mediante Lambda dentro de la VPC (acceso a RDS y al endpoint de Secrets Manager, permisos solo sobre ese secreto y su clave KMS, SG y logs propios). **Nota 4a (2026-12-28):** la decisión vigente para el bloque 4b es el secreto maestro administrado de RDS con rotación administrada de 30 días sin Lambda (`docs/adr/0016-terraform-security-baseline-4a.md`); esta fila se corrige en el PR 4b junto con la de la sección 4 |
 | Estado de Terraform | bucket dedicado con SSE-KMS, versionado y `use_lockfile` (ADR-0005) |
 | Evidencia | bucket dedicado con SSE-KMS, versionado y Object Lock COMPLIANCE |
 
 ## 4. Rotación
 
 - Credencial de RDS en Secrets Manager: **30 días**, por Lambda en la VPC, con permisos solo sobre ese
-  secreto y su clave.
+  secreto y su clave. **Nota 4a:** decisión vigente para 4b = secreto maestro administrado con
+  rotación administrada de 30 días sin Lambda; se corrige en el PR 4b.
 - CMK por servicio (`rds`, `s3`, `ecs`) con rotación anual y key policy sin `Principal "*"` (bloque 4).
 - `JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` del lab: claves aleatorias generadas por
   `secrets-broker` en memoria en cada `docker compose up` y servidas solo por mTLS en la zona segura;

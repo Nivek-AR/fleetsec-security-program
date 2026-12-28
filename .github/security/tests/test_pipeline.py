@@ -518,5 +518,185 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(entry["reference"])
 
 
+class CheckovRunnerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.policy = common.load_policy(SECURITY_DIR)
+
+    def payload(self, failed: list[dict] | None = None, parsing_errors: int = 0, resources: int = 40) -> dict:
+        failed = failed or []
+        return {
+            "results": {"failed_checks": failed, "parsing_errors": parsing_errors},
+            "summary": {
+                "passed": 69,
+                "failed": len(failed),
+                "skipped": 0,
+                "parsing_errors": parsing_errors,
+                "resource_count": resources,
+                "checkov_version": "3.4.17",
+            },
+        }
+
+    def test_classify_findings_and_clean(self) -> None:
+        clean = run_checkov.classify(0, self.payload(), "", False)
+        self.assertEqual(clean["status"], "clean")
+        self.assertEqual(clean["resources"], 40)
+        failed = self.payload([{"check_id": "CKV_AWS_24", "resource": "aws_security_group.x"}])
+        findings = run_checkov.classify(1, failed, "", False)
+        self.assertEqual(findings["status"], "findings")
+        self.assertEqual(findings["failed_ids"], ["CKV_AWS_24"])
+
+    def test_classify_never_turns_errors_into_green(self) -> None:
+        failed = [{"check_id": "CKV_AWS_24", "resource": "aws_security_group.x"}]
+        cases = {
+            "unexpected exit code": (2, self.payload(), "", False),
+            "exit 0 with failed checks": (0, self.payload(failed), "", False),
+            "exit 1 without failed checks": (1, self.payload(), "", False),
+            "missing JSON": (1, None, "", False),
+            "parsing errors": (1, self.payload(parsing_errors=1), "", False),
+            "timeout": (124, None, "timed out", True),
+            "incomplete summary": (0, {"results": {"failed_checks": []}}, "", False),
+        }
+        for label, (code, data, stderr, timed_out) in cases.items():
+            result = run_checkov.classify(code, data, stderr, timed_out)
+            self.assertEqual(result["status"], "error", label)
+            self.assertIsNotNone(result["error"], label)
+
+    def test_fixture_case_requires_exact_expected_set(self) -> None:
+        self.assertTrue(
+            run_checkov.fixture_case("unsafe-22.tf", True, ["CKV_AWS_24"], {"status": "findings", "failed_ids": ["CKV_AWS_24"]})["ok"]
+        )
+        # extra finding on an unsafe fixture is a failure
+        extra = run_checkov.fixture_case(
+            "unsafe-22.tf", True, ["CKV_AWS_24"], {"status": "findings", "failed_ids": ["CKV_AWS_24", "CKV_AWS_25"]}
+        )
+        self.assertFalse(extra["ok"])
+        # unsafe fixture that passes is a failure
+        passed = run_checkov.fixture_case("unsafe-22.tf", True, ["CKV_AWS_24"], {"status": "clean", "failed_ids": []})
+        self.assertFalse(passed["ok"])
+        # safe fixture with any finding is a failure
+        safe_fail = run_checkov.fixture_case("safe.tf", False, None, {"status": "findings", "failed_ids": ["CKV_AWS_24"]})
+        self.assertFalse(safe_fail["ok"])
+        self.assertTrue(run_checkov.fixture_case("safe.tf", False, None, {"status": "clean", "failed_ids": []})["ok"])
+        # error never passes
+        self.assertFalse(
+            run_checkov.fixture_case("safe.tf", False, None, {"status": "error", "failed_ids": []})["ok"]
+        )
+
+    def checkov_report(self, metadata: dict) -> dict:
+        return common.make_report(
+            tool="checkov",
+            tool_version="checkov-3.4.17",
+            commit="a" * 40,
+            findings=[],
+            blocking=[],
+            complete=True,
+            errors=[],
+            metadata=metadata,
+        )
+
+    def test_validate_trusted_report_rejects_deferred_and_zero_resources(self) -> None:
+        job = {"tool": "checkov"}
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(
+                job, self.checkov_report({"real_terraform_coverage": "DEFERRED"}), "a" * 40, self.policy
+            )
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(
+                job,
+                self.checkov_report(
+                    {
+                        "real_terraform_coverage": "scanned:0",
+                        "real_terraform": {"status": "clean", "resources": 0, "inline_skips": []},
+                        "fixtures": [{"case": "safe.tf", "ok": True}],
+                    }
+                ),
+                "a" * 40,
+                self.policy,
+            )
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(
+                job,
+                self.checkov_report(
+                    {
+                        "real_terraform_coverage": "scanned:40",
+                        "real_terraform": {"status": "clean", "resources": 40, "inline_skips": []},
+                        "fixtures": [{"case": "unsafe-22.tf", "ok": False}],
+                    }
+                ),
+                "a" * 40,
+                self.policy,
+            )
+        ok = self.checkov_report(
+            {
+                "real_terraform_coverage": "scanned:40",
+                "real_terraform": {"status": "clean", "resources": 40, "inline_skips": []},
+                "fixtures": [{"case": "safe.tf", "ok": True}],
+            }
+        )
+        self.assertIs(evaluate_core.validate_trusted_report(job, ok, "a" * 40, self.policy), ok)
+
+    def test_fixture_specs_supports_base_policy_shape(self) -> None:
+        legacy = {
+            "unsafe_fixtures": ["unsafe-22.tf", "unsafe-3389-ipv6.tf"],
+            "safe_fixtures": ["safe.tf"],
+        }
+        self.assertEqual(
+            run_checkov.fixture_specs(legacy),
+            [
+                ("unsafe-22.tf", True, ["CKV_AWS_24"]),
+                ("unsafe-3389-ipv6.tf", True, ["CKV_AWS_25"]),
+                ("safe.tf", False, None),
+            ],
+        )
+        structured = {
+            "unsafe_fixtures": [{"file": "u.tf", "expected_checks": ["CKV_AWS_25", "CKV_AWS_24"]}],
+            "safe_fixtures": ["safe.tf"],
+        }
+        self.assertEqual(
+            run_checkov.fixture_specs(structured),
+            [("u.tf", True, ["CKV_AWS_24", "CKV_AWS_25"]), ("safe.tf", False, None)],
+        )
+
+    def test_resolve_real_roots_declared_and_legacy_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "modules" / "m").mkdir(parents=True)
+            (repo / "modules" / "m" / "main.tf").write_text("", encoding="utf-8")
+            (repo / ".github" / "security" / "fixtures" / "terraform").mkdir(parents=True)
+            (repo / ".github" / "security" / "fixtures" / "terraform" / "safe.tf").write_text("", encoding="utf-8")
+            (repo / "local" / "x").mkdir(parents=True)
+            (repo / "local" / "x" / "tmp.tf").write_text("", encoding="utf-8")
+            self.assertEqual(
+                run_checkov.resolve_real_roots(repo, {"real_terraform_roots": ["modules/m"]}), ["modules/m"]
+            )
+            self.assertEqual(run_checkov.resolve_real_roots(repo, {}), ["modules/m"])
+
+    def test_terraform_gate_tool_requires_classified_status_and_blocks_findings(self) -> None:
+        report = common.make_report(
+            tool="terraform-gate",
+            tool_version="terraform-gate-1",
+            commit="a" * 40,
+            findings=[],
+            blocking=[],
+            complete=True,
+            errors=[],
+            metadata={"status": "clean"},
+        )
+        self.assertIs(
+            evaluate_core.validate_trusted_report({"tool": "terraform-gate"}, report, "a" * 40, self.policy), report
+        )
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(
+                {"tool": "terraform-gate"}, {**report, "metadata": {}}, "a" * 40, self.policy
+            )
+        finding = common.make_finding(
+            scanner="terraform-gate", rule="SG_OPEN_WORLD", severity="HIGH", path="plan.json", message="open SG"
+        )
+        blocking, _ = evaluate_core.recompute_blocking(
+            "terraform-gate", {**report, "findings": [finding]}, self.policy
+        )
+        self.assertEqual(blocking, [finding["id"]])
+
+
 if __name__ == "__main__":
     unittest.main()

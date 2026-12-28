@@ -190,6 +190,7 @@ EXPECTED_JOB_NAMES = {
         "image-pin-check",
         "trivy-image",
         "checkov",
+        "terraform",
         "gitleaks",
         "expected-detection",
         "dast-zap",
@@ -363,6 +364,63 @@ class ArtifactAndCacheContractTests(unittest.TestCase):
                 restore_id = restore_by_path[path]["id"]
                 self.assertIn(f"steps.{restore_id}.outputs.cache-hit", save.get("if", ""), job_name)
                 self.assertTrue(with_["key"].startswith(expected_prefixes[path]), job_name)
+
+
+class TerraformJobContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workflow = load_workflow("security-scan.yml")
+        self.job = self.workflow["jobs"]["terraform"]
+        self.script_text = "\n".join(str(step.get("run") or "") for step in self.job["steps"])
+        self.policy = json.loads((SECURITY_DIR / "policy.json").read_text(encoding="utf-8"))
+
+    def test_terraform_job_is_required_without_break_glass(self) -> None:
+        entry = next(j for j in self.policy["required_jobs"] if j["name"] == "terraform")
+        self.assertEqual(entry["artifact"], "terraform-report")
+        self.assertEqual(entry["tool"], "terraform-gate")
+        self.assertIs(entry["allow_break_glass"], False)
+        self.assertIn("terraform", self.workflow["jobs"]["policy-evaluator"]["needs"])
+
+    def test_terraform_job_runs_fmt_init_validate_test_offline_plan_and_gate(self) -> None:
+        for token in (
+            "terraform fmt -check -recursive -diff modules/security-baseline infra/staging",
+            "init -backend=false -input=false -lockfile=readonly",
+            "terraform -chdir=modules/security-baseline validate",
+            "terraform -chdir=infra/staging validate",
+            "terraform -chdir=modules/security-baseline test",
+            "sudo -n unshare -n -- bash",
+            "terraform_gate.py --plan terraform-artifacts/plan.json",
+            "--plan-fixtures",
+        ):
+            self.assertIn(token, self.script_text, token)
+
+    def test_terraform_job_has_no_cloud_credentials_or_write_permissions(self) -> None:
+        job_text = str(self.job)
+        self.assertNotIn("secrets.", job_text)
+        self.assertNotIn("id-token", job_text)
+        self.assertNotIn("permissions", self.job)
+        self.assertNotIn("AKIA", job_text)
+
+    def test_terraform_job_selects_candidate_policy_only_when_base_lacks_it(self) -> None:
+        select = next(step for step in self.job["steps"] if step.get("id") == "policy")
+        self.assertIn("trusted_config.py --dest .security-config", select["run"])
+        self.assertIn('"terraform_gate" in d', select["run"])
+        self.assertIn("source=head-candidate", select["run"])
+        self.assertIn("source=base-trusted", select["run"])
+
+    def test_port_variable_checkov_step_uses_real_exit_code_and_validates_complete_json(self) -> None:
+        step = next(
+            step
+            for step in self.job["steps"]
+            if "Checkov on the port-variable fixture" in str(step.get("name") or "")
+        )
+        run = step["run"]
+        self.assertIn("code=$?", run)
+        self.assertIn('--returncode "${code}"', run)
+        self.assertIn("check_port_variable_checkov.py", run)
+        self.assertIn("--raw gate-generated/port-variable-checkov-raw.json", run)
+        self.assertIn("--output gate-generated/port-variable-checkov.json", run)
+        self.assertNotIn("0 if not failed else 1", run)
+        self.assertNotIn('"returncode": 0 if', run)
 
 
 if __name__ == "__main__":
