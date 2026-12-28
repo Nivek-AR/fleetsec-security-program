@@ -9,7 +9,7 @@ Documentación operativa del pipeline del entregable 01. Reglas de diseño en AD
 | `.github/workflows/security-scan.yml` | `pull_request` a main, `push` a main, `schedule` semanal (lunes 03:00 UTC), `workflow_dispatch` | `contents: read` | Jobs visibles por separado: `build-and-test`, `python-static`, `semgrep`, `trivy-fs`, `sbom`, `image-pin-check`, `trivy-image`, `checkov`, `gitleaks`, `expected-detection`, `dast-zap` y el evaluador interno no requerido `policy-evaluator`. |
 | `.github/workflows/security-policy.yml` | `workflow_run` de Security Scan, `pull_request_review` (submitted/edited/dismissed), `schedule` cada 15 min (respaldo best-effort), `workflow_dispatch` | `evaluate` solo lectura; `dispatch-watchdog` `contents: read` + `actions: write` (sin `statuses`); `publish-status` `statuses: write` + lecturas (sin `actions: write`) | Evalúa en un plan por PR desde `main`; despacha y **confirma** la corrida activa del vigilante (no basta HTTP 204) y recién entonces publica `security-policy`; el verde por break-glass sin confirmación se degrada a `failure`. Un error en un PR no impide armar el vigilante de otro. |
 | `.github/workflows/break-glass-watchdog.yml` | `workflow_dispatch` lanzado por el publicador `security-policy` y encadenado por el propio watchdog | `watch` solo lectura; `publish-status` `statuses: write`; `chain` `contents: read` + `actions: write`; `finalize` `statuses: write` (sin `actions: write`) | Espera el vencimiento en chunks de hasta 330 min (máximo 5); revalida PR, HEAD, excepción, Issue, hallazgos y reviews en cada chunk con reintentos acotados; `chain_limit` publica `failure`; `chain` despacha y confirma la corrida siguiente; `finalize` (`if: always()`) cierra fallas, timeouts o cancelaciones del watch publicando `failure` sobre el HEAD abierto que coincide y nunca escribe sobre el SHA viejo. |
-| `.github/workflows/break-glass-watchdog-supervisor.yml` | `workflow_run` `completed` sobre `Break-glass Watchdog` | lecturas + `statuses: write` (sin `actions: write`) | Supervisor independiente desde `main`: verifica la corrida y la correlación PR/SHA/clave/chunk contra la API (no solo por nombre), publica `failure` sobre el SHA exacto ante `failure`/`cancelled`/`timed_out`/`startup_failure` si el PR sigue abierto en el mismo HEAD, no escribe si el PR se cerró o el HEAD cambió, no contradice a otro watcher activo y repetir el evento es idempotente. Prueba real con `workflow_run` pendiente post-merge. |
+| `.github/workflows/break-glass-watchdog-supervisor.yml` | `workflow_run` `completed` sobre `Break-glass Watchdog` | lecturas + `statuses: write` (sin `actions: write`) | Supervisor independiente desde `main`: verifica la corrida y la correlación PR/SHA/clave/chunk contra la API (no solo por nombre), publica `failure` sobre el SHA exacto ante `failure`/`cancelled`/`timed_out`/`startup_failure` si el PR sigue abierto en el mismo HEAD, no escribe si el PR se cerró o el HEAD cambió, no contradice a otro watcher activo y repetir el evento es idempotente. Prueba real: solo se disparó para corridas manuales (PR #37); no para vigilantes creados por `GITHUB_TOKEN` (ver R-06/B3-M08). |
 | `.github/workflows/security-medium-issues.yml` | `workflow_run` de Security Scan, `schedule` cada 15 min | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza Issues `security/medium` con id estable por hallazgo ZAP MEDIUM y reconcilia corridas completadas del HEAD vigente. |
 | `.github/workflows/security-critical-issues.yml` | `workflow_run` de Security Scan, `schedule` cada 15 min | `issues: write`, `actions: read`, `pull-requests: read`, `contents: read` | Crea o actualiza el Issue CRITICAL automático con los hallazgos bloqueantes exactos y reconcilia corridas completadas del HEAD vigente. |
 
@@ -62,31 +62,51 @@ JWT, Bearer ni cabeceras Authorization.
 
 ## `security-policy` y ruleset
 
-- Único requisito de seguridad del ruleset: contexto de commit `security-policy`, publicado solo por
-  `security-policy.yml` desde `main`. Ningún check run usa ese nombre.
+- **Ruleset vigente de `main`:** id `30632274`, nombre `main-security`, `enforcement: active`, condiciones
+  `refs/heads/main`, sin `bypass_actors`. Exige **dos checks obligatorios**: `security-policy`
+  (estado de commit publicado solo por `security-policy.yml` desde `main`, `integration_id: 15368` de
+  GitHub Actions) y `build-and-test` (job de `security-scan.yml`, `integration_id: 15368`), con
+  `strict_required_status_checks_policy: true` y `do_not_enforce_on_create: false`. Además: PR
+  obligatorio con **1 aprobación de CODEOWNERS** para un PR normal, dismiss stale reviews, aprobación
+  posterior al último push, resolución de threads, `allowed_merge_methods: ["merge"]`,
+  `require_extra_approval_for_unattributed_changes: true`, `non_fast_forward` y `deletion`.
+  Exportación API con fecha de consulta `2026-12-28T15:58:02Z` en `evidence/ruleset-30632274.json`;
+  payload editable sincronizado en `.github/security/ruleset-main.json`.
+- **Qué hace `require_extra_approval_for_unattributed_changes`:** según la documentación oficial de
+  GitHub (*Available rules for rulesets → Require a pull request before merging → Additional approval
+  for unattributed Copilot pull requests*,
+  https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets),
+  está habilitado por defecto en rulesets nuevos y existentes; cuando Copilot abre un pull request no
+  atribuido a una persona, el ruleset exige una aprobación adicional sobre el número configurado
+  (con 1 aprobación configurada, exige 2 aprobaciones de personas con permiso de escritura). No
+  cambia el conteo de los PR abiertos por Nivek-AR; las 2 aprobaciones de break-glass (`jeralingfree-alt`
+  y `jeralingpro-alt`) se validan en `security-policy`, no en el conteo general del ruleset.
 - El publicador descarga y valida los reportes reales de todos los jobs esperados, recalcula blocking
   con la política de `main`, exige `report.complete == true`, `commit == head SHA`, ausencia de
   errores y consistencia con la conclusión de cada job. Un job `failure` no explicado por hallazgos,
   `cancelled`, `timed_out`, `skipped` o un artefacto ausente bloquea.
-- `build-and-test` en rojo nunca se salta con break-glass; `expected-detection` y `sbom` tampoco.
-- Un PR de fork sin `workflow_run.pull_requests` se resuelve por repositorio/rama de origen, SHA,
-  repositorio destino y base `main`, exigiendo un único PR abierto; cero o varias coincidencias
+- **No exceptuables (5 jobs en `policy.json`, `allow_break_glass: false`):** `build-and-test`,
+  `python-static`, `sbom`, `expected-detection` y `policy-evaluator`. `policy-evaluator` es el
+  evaluador interno no requerido por el ruleset, pero igualmente no exceptuable: si falta o es
+  inválido bloquea. **Exceptuable no perdona un job fallido ni un reporte ausente:** los jobs con
+  `allow_break_glass: true` solo pueden ser cubiertos cuando su conclusión es `failure` y tienen
+  blocking findings reales coincidentes con la excepción; un job fallido sin blocking, un
+  `cancelled`/`timed_out`/`skipped`, un reporte ausente o inválido, o un `build-and-test` en rojo
+  son hard failures no cubiertos por break-glass (`evaluate_source_run` en `publish_policy.py`).
+- **Fork:** un PR de fork sin `workflow_run.pull_requests` se resuelve por repositorio/rama de origen,
+  SHA, repositorio destino y base `main`, exigiendo un único PR abierto; cero o varias coincidencias
   fallan cerrado. El SHA del run se compara con el HEAD actual antes de procesar y antes de publicar;
-  si el PR avanzó, el resultado viejo no publica sobre el HEAD nuevo.
+  si el PR avanzó, el resultado viejo no publica sobre el HEAD nuevo. En real (PR #32): un fork
+  limpio puede pasar el gate normal — head `5cc95e6913300519fdde02a2cc33df1cc5967987`, Security Scan
+  run `52140710065` 12/12 success, publisher run `52140958120` publicó `security gate passed` el
+  2026-12-27T16:55:14Z — pero no puede usar break-glass: head
+  `4c4ebc30414f21ac22bb880d1309052056d09df4`, Security Scan `52141977324` 12/12 success y publisher
+  failure `blocked: fork cannot use break-glass` a las 17:05:51Z.
 - Las reviews `COMMENTED` no cambian el estado de la última revisión (solo `APPROVED`,
   `CHANGES_REQUESTED` y `DISMISSED`); los publicadores de Issues MEDIUM/CRITICAL reabren y comentan
   un Issue cerrado cuando el hallazgo sigue activo en el resultado vigente, actualizan su evidencia
   y serializan búsqueda, creación, actualización y reapertura; un informe viejo no reabre un hallazgo
   inactivo.
-- El ruleset preparado está en `.github/security/ruleset-main.json` (NO aplicado antes del merge):
-  PR obligatorio, **1 aprobación de CODEOWNERS** para un PR normal, descarte de aprobaciones viejas,
-  aprobación posterior al último push, checks requeridos `security-policy` y `build-and-test`
-  aceptados desde GitHub Actions (`integration_id: 15368`, a confirmar contra el creador real del
-  estado antes de aplicar), sin force push, sin borrado y sin bypass administrativo.
-- Aplicación autorizada después del merge (Kevin): verificar creador del estado con
-  `gh api repos/NIVEK-AR/fleetsec-security-program/commits/<sha>/statuses` y luego
-  `gh api --method POST repos/NIVEK-AR/fleetsec-security-program/rulesets -H "Accept: application/vnd.github+json" --input .github/security/ruleset-main.json`.
-
 ## Break-glass
 
 Archivo en el PR: `.security/break-glass.json` (esquema `fleetsec.break-glass.v1`, ejemplo en
@@ -154,8 +174,13 @@ correlación exacta con el evento `workflow_run` contra la API y publica
 sobre el SHA viejo si el PR se cerró o el HEAD cambió, sin contradecir otro watcher activo y de forma
 idempotente ante eventos repetidos. Plazo máximo de excepción: **24 horas**. El `schedule` cada 15
 minutos queda solo como respaldo best-effort porque GitHub puede retrasar u omitir corridas
-programadas. Riesgo residual único de plataforma: que GitHub no ejecute el supervisor o rechace la
-escritura del estado. La prueba real del supervisor con `workflow_run` queda pendiente hasta el merge. Prueba post-merge de BG-5: verificar que el supervisor (`workflow_run` `completed`) se dispara tanto con un vigilante lanzado por el pipeline mediante `GITHUB_TOKEN` + `workflow_dispatch` como con un tramo encadenado por el propio watchdog, considerando el límite de encadenamiento de `workflow_run` de GitHub, y verificar en real la exclusión del grupo de concurrencia `break-glass-watchdog-<key>-<chunk>`: dos corridas con la misma clave y tramo no se ejecutan a la vez, la segunda detecta a la primera y no encadena ni publica éxito (sin bloqueo propio).
+programadas. La prueba real de BG-5 (PR #37) mostró que los eventos generados por `GITHUB_TOKEN` no
+disparan `workflow_run`: el supervisor solo se disparó con las corridas manuales `52182910911`
+(`active_watcher_exists`) y `52222372225` (`conclusion_success`), no con los tramos del pipeline
+`52182654258`/`52222282343`; por eso la segunda capa real es `finalize` más la reevaluación del
+publicador, y la brecha del supervisor queda como R-06/B3-M08. La exclusión del grupo de
+concurrencia `break-glass-watchdog-<key>-<chunk>` se verificó en real en PR #37 (duplicado
+`52182964610` detectó al primero `52182654258` y no encadenó ni publicó éxito; sin bloqueo propio).
 
 Aislamiento de errores del publicador: el modo `plan` no falla el job por errores de un PR
 (devuelve 0, emite anotaciones y summary, y el plan incluye una decisión `failure` sobre el SHA
@@ -165,6 +190,32 @@ plan y termina en exit 1 después de publicar el resto, dejando el error visible
 vigilantes existentes falla, no se despacha y ese PR queda sin verde (`failure` verificable). En el
 supervisor, un fallo al leer la corrida o el PR (`run_unreadable`/`pr_unreadable`) termina en error
 con exit 1, no en skipped.
+
+### Resultado BG-5 y limitación del supervisor
+
+- **BG-5 intento PR #34 — evidencia inválida:** head `5588d21bc0c3c74065687d1b4da1b0a71b591331`,
+  key `711061921d41022d7f95900ddd975adf`. Los watchdogs `52151666408` y `52151830214` se
+  cancelaron; los publishers `52151591949` y `52151632550` publicaron failure `blocked: break-glass
+  watchdog not confirmed`; no apareció una tercera corrida y el SHA conservó failure. Causa: el
+  defecto de identificación por `run["name"]` con `run-name` (dos despachos para la misma clave y
+  tramo). PR #34 cerrado sin merge.
+- **BG-5 repetido PR #37 — aprobado:** head `471124734dfcce742fb226c91370ee9244e5010f`, key
+  `5b14eb9ed289ad0b571c34868953b306`, excepción con vencimiento `2026-12-28T08:33:00Z`. Tramo 1
+  canónico `52182654258` (chunk 1, cerrado 04:11:48Z); duplicado manual cancelado `52182879287`;
+  duplicado ejecutado `52182964610` (04:12:00Z action `duplicate`, sin chain ni publish-status,
+  finalize `safe_state`); tramo 2 confirmado `52222282343` (04:11:30Z, `chunk=2`). Verificación
+  post-vencimiento a las 08:33:39.974Z (> margen 08:33:30Z) y failure publicado a las 08:34:11Z
+  sobre el SHA exacto, status id `62686414869`, descripción `blocked: break-glass invalid
+  (break-glass exception expired)`. Sin chunk 3 ni corridas posteriores a 08:34:38Z. PR #37 cerrado
+  sin merge tras la verificación. **Aprobado con evidencia real.**
+- **Limitación real del supervisor:** en PR #37 las únicas corridas del supervisor fueron
+  `52182910911` (`skipped active_watcher_exists`) y `52222372225` (`skipped conclusion_success`),
+  ambas disparadas por corridas manuales de `Nivek-AR`; no hubo corrida del supervisor para el
+  tramo 1 ni el tramo 2 creados por `github-actions[bot]` con `GITHUB_TOKEN`, porque los eventos
+  generados por `GITHUB_TOKEN` no disparan `workflow_run`. Consecuencia: el supervisor no es una
+  segunda capa independiente para los vigilantes lanzados por el pipeline; la segunda capa real es
+  `finalize` más la reevaluación del publicador (`pull_request_review`/`schedule`). La brecha queda
+  registrada como R-06 y B3-M08.
 
 ## Consumo de API y límites de tasa
 
@@ -265,13 +316,16 @@ de Trivy no se cachea. Los PR de fork no guardan cachés. La duración se mide c
 `.github/security/measure_duration.py --pr <N> --label sin_cache|con_cache`; objetivo ≤ 15 minutos de
 punta a punta incluyendo la publicación de `security-policy`.
 
-## Bootstrap y verificaciones posteriores al merge
+## Estado de verificaciones post-merge (2026-12-28)
 
-`main` no tenía `.github/` al iniciar el bloque 3. Antes del merge se ejecutan y verifican los scans,
-pruebas unitarias/integración, fixtures y negativos independientes del PR. Quedan para después del
-merge, en paso aparte: aplicar el ruleset, verificar que `security-policy` se publique desde main y
-qué aplicación lo crea, Issues MEDIUM/CRITICAL reales, break-glass con las dos cuentas aprobadoras y
-vencimiento por el ruleset real.
+Completadas sobre `main`: ruleset `30632274` aplicado, verificado por API y sincronizado; dos checks
+obligatorios (`security-policy` y `build-and-test`) y creador `integration_id: 15368`; publicación
+real de `security-policy` desde `main`; Issues MEDIUM/CRITICAL reales; break-glass con las dos
+cuentas y su vencimiento; BG-1 a BG-6, concurrencia, fork y ruleset smoke de la fase B; BG-5 con
+PR #34 (evidencia inválida) y PR #37 (aprobado); migración Node 24 (PR #39, merge `54ffcfb`) con
+Security Scan y publicadores post-merge sin advertencias Node 20. Pendiente: supervisor para
+vigilantes lanzados por el pipeline (`GITHUB_TOKEN`), cubierto como R-06/B3-M08; Terraform real del
+bloque 4 sigue `DEFERRED`; los riesgos y deuda restantes están en la sección final.
 
 ## Checkov DEFERRED
 
@@ -279,11 +333,6 @@ La cobertura del Terraform real del bloque 4 está marcada `DEFERRED` en `checko
 fixtures de control se ejecutan en cada corrida. Cuando exista cualquier `.tf` fuera de los fixtures,
 el job lo escanea y un fallo o error de parseo bloquea; nunca cuenta como éxito por ausencia.
 
-## Estado post-merge pendiente
-
-Ver el reporte del bloque 3 y `docs/traceability-matrix.md` sección Bloque 3 para la lista exacta de
-verificaciones que requieren el workflow en `main` y las aprobaciones de Kevin con
-`jeralingfree-alt` / `jeralingpro-alt`.
 ## Resultados de verificación pre-merge (PR #3, 2026-12-27)
 
 Todos los casos siguientes se ejecutaron sobre commits de la rama del PR #3 o de PR temporales
@@ -310,40 +359,121 @@ cerrados sin merge. Los PR temporales #4 y #5 quedaron `CLOSED` sin merge.
 | Negativo ZAP High/Medium simulado | `e29c840` (PR #5 cerrado) | parser ZAP 2.17.1 | High bloquea; Medium es candidato a Issue | High bloquea `zap:40018:GET:/api/v1/vehicles`; Medium `zap:10038:GET:/api/v1/drivers/1` queda como candidato | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936292013) |
 | Fixtures Trivy deterministas | `e29c840` (PR #5 cerrado) | parser Trivy 0.77.0 | 7.9 directa pasa; 8.0 bloquea; 8.9 indirecta pasa; 9.0 bloquea; relación desconocida y sin CVSS v3 bloquean | 6/6 casos con resultado esperado | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936291615) |
 | Negativo detección esperada perdida (regla rota) | `e29c840` (PR #5 cerrado) | Semgrep 1.190.0 | `expected-detection` falla | failure: `expected Semgrep rule did not detect src/FleetSec.Api.Vulnerable/FleetPay.cs: fleetsec-csharp-hardcoded-credential` | [job](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221/job/160936292087) |
-| Negativo escáner saltado / informe ausente | `e29c840` (PR #5 cerrado) | workflow + evaluator | gitleaks skipped no produce reporte y el evaluador lo marca missing (bloqueo real de status pendiente post-merge) | job gitleaks skipped; `policy-evaluator` reporta `pipeline:missing-report:gitleaks` e `invalid-report:expected-detection`; prueba sin informes marca 10 missing | [run](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221) / [job missing](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936291900) |
+| Negativo escáner saltado / informe ausente | `e29c840` (PR #5 cerrado) | workflow + evaluator | gitleaks skipped no produce reporte y el evaluador lo marca missing (bloqueo real verificado en fase B PR #12 en `main`) | job gitleaks skipped; `policy-evaluator` reporta `pipeline:missing-report:gitleaks` e `invalid-report:expected-detection`; prueba sin informes marca 10 missing | [run](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304221) / [job missing](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049304494/job/160936291900) |
 
-Nota de fiabilidad del vencimiento: esta tabla no cubre todavía el vencimiento real de break-glass. El
-`schedule` de GitHub puede retrasar u omitir corridas programadas, por lo que la corrección con
-`break-glass-watchdog.yml`, `break-glass-watchdog-supervisor.yml` y el publicador en etapas con
-confirmación previa al verde está en el PR #33 sin mergear; el cron se mantiene solo como respaldo
-best-effort. La prueba real del supervisor con `workflow_run` queda pendiente post-merge (BG-5:
-verificar disparo con vigilante lanzado por el pipeline vía `GITHUB_TOKEN` + `workflow_dispatch` y
-con tramo encadenado, considerando el límite de encadenamiento de `workflow_run` de GitHub, y
-verificar la exclusión real del grupo de concurrencia por clave+tramo entre dos corridas iguales,
-sin cadena ni éxito duplicados).
+Nota histórica: la tabla anterior es evidencia pre-merge del PR #3 (2026-12-27). El vencimiento real
+de break-glass, la cadena y el supervisor se probaron después en BG-5 (PR #34 evidencia inválida;
+PR #37 aprobado con runs `52182654258`, `52182879287`, `52182964610`, `52222282343`, `52182910911`,
+`52222372225` y failure post-vencimiento status `62686414869`), con la limitación del supervisor
+documentada en R-06/B3-M08.
 
-### Duración medida
+## Pruebas de la fase B (2026-12-27, evidencia real)
 
-Medición punta a punta desde `createdAt` del run de PR #3 hasta el último job completado del workflow
-(`updatedAt`); la publicación del estado `security-policy` no existe en `main` antes del merge y se
-medirá en el paso posterior al merge.
+Todas se ejecutaron en PR temporales cerrados sin merge sobre `main`; las cabeceras y estados se
+verificaron por API.
 
-| Condición | Commit | Run | Inicio UTC | Fin UTC | Duración |
-|---|---|---|---|---|---|
-| Sin caché (0 cachés en el repo antes del run, restores `Cache not found`) | `15e467f` | [52049834901](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049834901) | 03:20:10Z | 03:21:49Z | 99 s (1m 39s) |
-| Con caché (restores `Cache restored successfully`) | `49c4374` | [52049044031](https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52049044031) | 03:12:38Z | 03:14:32Z | 114 s (1m 54s) |
+| Prueba | PR / head | Evidencia (runs / estado / Issue) | Resultado |
+|---|---|---|---|
+| Ruleset smoke (checks obligatorios y aprobación CODEOWNERS) | PR #10 `fcda8785118fe3791bdeadf9d068510c5ea535fc` | Security Scan `52120900340` 12/12 success; publisher `52121135292` success; aprobado por `jeralingfree-alt`; cerrado sin merge | PASS |
+| Evaluador manipulado + hallazgo bloqueante no debe pasar | PR #11 `2c3d7d98ee201dbfb44b52e021c51b81d52335c8` | Scan `52122790136` failure; `security-policy` failure `blocked: 2 security finding(s) require break-glass` 14:30:33Z; Issue #15 | PASS (bloqueado) |
+| Reporte de escáner ausente (gitleaks) | PR #12 `02085cefcd7ffb0594fd7b7d24882d9d83e0911a` | Scan `52122797284` success; `security-policy` failure `blocked: missing report artifact gitleaks-report` 14:30:52Z | PASS (bloqueado) |
+| Issue MEDIUM real: crear/actualizar/reabrir sin duplicados | PR #13 `fa54be5ed2461277920cd661aad4affbec1ef2f6` | Scan `52124065828` (crear/actualizar) y `52124517412` success; `security-policy` success 14:45:12Z; Issue #17 `security/medium` con id estable | PASS |
+| Issue CRITICAL real: crear/actualizar/reabrir | PR #14 `e0fd36f19f9439a53301d43e5f43d6b2f44f9ada` | Scans `52124073767` y `52124523027` failure; `security-policy` failure `blocked: 1 security finding(s) require break-glass` 14:44:31Z; Issue #16 | PASS |
+| Concurrencia de dos PR (publishers serializados, Issues atómicos) | PR #18 `7e3ef36bf18c5afbaeccbb0e63dc2694723d59a7`, PR #19 `b6392f4aa4a49695ad6f69817cb723089f4088b1` | Scans `52124965100`/`52124969046` completados 14:47:48Z/14:47:52Z; `security-policy` failure 14:48:07Z/14:48:24Z; Issues #20 y #21 distintos, sin duplicados | PASS |
+| BG-1: hallazgo bloqueante sin break-glass | PR #22 `7bb00d76c383f962ce40563deeaa7f46d6f41154` | Scan `52125378091` failure; `security-policy` failure `blocked: 1 security finding(s) require break-glass` 14:51:39Z; Issue #24 | PASS |
+| BG-2: 0/1 aprobación bloquea, 2 válidas pasan | PR #23 `b8de50433d89a84f5f572de9e4303496e70f89ec` | Publisher runs `52127621092` y `52128296997`; success `security gate passed via break-glass until 2026-12-27T18:52:48Z` 15:13:09Z; luego failure expired 21:37:02Z; Issue #25 | PASS |
+| BG-3: push nuevo invalida aprobaciones previas | PR #26 `ff68676d1da659ad324866ddedb8aa927f47ae1b` | Scan `52131350244` failure; publishers `52131349512`/`52131350559`; `security-policy` failure `blocked: break-glass invalid (break-glass approver jeralingfree-alt latest review is not APPROVED)` 15:39:45Z; Issue #27 | PASS |
+| BG-4: excepción no lista todos los blockers | PR #28 `ff8d1f1fe0bc748b7de83e369858210b6ab40d70` | Scan `52131830783` failure; publishers `52132685001`/`52139072707`; `security-policy` failure `blocked: break-glass invalid (break-glass findings do not exactly match current blockers)` 16:39:43Z; Issue #29 | PASS |
+| BG-6: build-and-test rojo no se salta | PR #30 `e4c1aafae40f6be5844c058135b0fea735dcb369` | Scan `52132368327` failure con `build-and-test` FAILURE; publishers `52139200101`/`52139247800`; `security-policy` failure `blocked: build-and-test failed (never skipped)` 16:41:10Z; Issue #31 | PASS (bloqueado) |
+| Fork: gate normal y rechazo de break-glass | PR #32 `5cc95e6913300519fdde02a2cc33df1cc5967987` y `4c4ebc30414f21ac22bb880d1309052056d09df4` | Scans `52140710065`/`52141977324` success 12/12; publisher `52140958120` success 16:55:14Z; luego `security-policy` failure `blocked: fork cannot use break-glass` 17:05:51Z | PASS |
+| BG-5 intento: evidencia inválida | PR #34 `5588d21bc0c3c74065687d1b4da1b0a71b591331` | Watchdogs `52151666408` y `52151830214` cancelados; publishers `52151591949`/`52151632550` failure `blocked: break-glass watchdog not confirmed`; sin tercera corrida; cerrado | FAIL de la prueba (evidencia inválida por defecto de identificación) |
+| BG-5 repetido: vencimiento, cadena y concurrencia | PR #37 `471124734dfcce742fb226c91370ee9244e5010f` | Chunk1 `52182654258`, duplicado cancelado `52182879287`, duplicado ejecutado `52182964610`, chunk2 `52222282343`; supervisors `52182910911`/`52222372225`; failure post-vencimiento 08:34:11Z status `62686414869`; sin chunk 3; cerrado | PASS (aprobado) |
 
-Ambos runs terminaron con los 11 jobs en success y quedan muy por debajo del objetivo de 15 minutos.
+## Node 24 (B3-M03, PR #39)
 
-### Verificaciones pendientes después del merge (bootstrap)
+Migración completada en PR #39 (head `4448134e2917ba1e4370d73ebbdf15ca90072865`, merge
+`54ffcfb947d9e16ff339434e38bde75d6c2fa426`), acciones fijadas por SHA a releases oficiales
+`runs.using: node24`: `actions/checkout` v5.1.0, `actions/setup-python` v6.3.0,
+`actions/setup-dotnet` v5.4.0, `actions/cache/restore`/`save` v5.1.0, `actions/upload-artifact`
+v6.0.0 y `actions/download-artifact` v7.0.0. Prueba local: 259 tests de pipeline + 199 .NET,
+`python-static` 0, `image-pin-check` 0, YAML y `git diff --check`; test de regresión que falla si
+una Action vuelve a node20 o pierde el SHA completo (`test_workflows.py`). Evidencia real:
+Security Scan del PR `52325069551` 12/12 success y sin warnings Node 20; publicadores del PR
+`52325454827`/`52325454806`/`52325454752` success (advertencia Node 20 solo porque ejecutaban
+workflows de `main` previos al merge); post-merge: Security Scan push `52327861005` 12/12 success y
+publicadores `52328205575`/`52328205545`/`52328205661` success, todos sin advertencias Node 20;
+dispatch manual de verificación `52328253985` success 12/12 sin warnings, cuyos publicadores
+`workflow_run` fallaron/saltaron por evento `workflow_dispatch` no soportado (ver B3-M09).
 
-No se declaran PASS porque requieren workflows en `main`, ruleset activo o las cuentas de Kevin:
+## Medición de duración (B3-M07)
 
-1. Publicación real del estado `security-policy` desde `main` y verificación por API de qué aplicación lo crea; fijar `integration_id` en el ruleset.
-2. Aplicación y prueba real del ruleset de `main` (PR obligatorio, 1 aprobación CODEOWNERS, dismiss stale, last push approval, sin force push/borrado/bypass).
-3. Verificación real de que un escáner `skipped`/informe ausente deja `security-policy` en failure y bloquea el merge.
-4. Verificación real de que un PR que modifica evaluador/parser/política queda bloqueado sin aprobación CODEOWNERS.
-5. Issue MEDIUM real (creación/actualización idempotente en corridas consecutivas) e Issue CRITICAL automático.
-6. Break-glass real con aprobaciones de Kevin usando `jeralingfree-alt` y `jeralingpro-alt`: sin excepción bloquea; 1 aprobación bloquea; 2 válidas pasan; aprobación anterior a push nuevo no cuenta; hallazgo no listado bloquea; excepción vencida bloquea por el ruleset real; build en rojo nunca se salta; fork no puede usar break-glass.
-7. Vencimiento de break-glass con el Break-glass Watchdog y su supervisor integrados en `main` (PR #33 pendiente de merge): despacho con confirmación de corrida activa antes del verde, job de despacho separado con `actions: write` sin `statuses: write`, chunks de hasta 330 min, cadena acotada, cierre `finalize`, publicación de `failure` en vencimiento/invalidación/`chain_limit`, error de lectura persistente y error de deduplicación fail-closed, supervisor independiente ante `failure`/`cancelled`/`timed_out` con correlación verificada por API e idempotencia, y corte sin escritura sobre SHA viejo. La prueba real del supervisor con `workflow_run` solo puede hacerse después del merge. Prueba post-merge de BG-5: verificar que el supervisor (`workflow_run` `completed`) se dispara con un vigilante lanzado por el pipeline (`GITHUB_TOKEN` + `workflow_dispatch`) y también con un tramo encadenado por el propio watchdog, considerando el límite de encadenamiento de `workflow_run` de GitHub, y verificar en real que el grupo de concurrencia por clave+tramo excluye dos corridas iguales (la segunda detecta a la primera y no encadena ni publica éxito; sin bloqueo propio). El `schedule` cada 15 minutos queda solo como respaldo best-effort porque GitHub puede retrasar u omitir corridas programadas; no se declara como mecanismo confiable.
-8. Medición con publicación de estado incluida (pre-merge se mide hasta el fin del workflow; la publicación `security-policy` no está en `main` todavía).
+`measure_duration.py` fue corregido para exigir correlación estricta: `head_sha` del Security Scan
+igual al HEAD del PR y rama/evento/ruta exactos; estado `security-policy` sobre ese mismo SHA con
+`target_url` apuntando al `scan_run_id` exacto; corrida `Security Policy Publisher` (`workflow_run`,
+mismo workflow/path) cuya ventana de `publish-status` exitoso contiene el timestamp del estado y que
+fue creada después de completarse el scan; si falta o es ambigua alguna correlación falla con exit 1.
+Salida con `scan_run_id`, `publisher_run_id`, `publisher_job_id` y `security_policy_status_id`
+explícitos. Tests en `.github/security/tests/test_measure_duration.py` (8 casos: cadena válida y
+fallos por SHA incorrecto, status sin `target_url`, publisher sin ventana, publisher anterior al
+scan, correlación ambigua, status anterior al scan y error CLI).
+
+Corridas reales medidas con el script corregido (inicio `created_at` del Security Scan → `created_at`
+del estado `security-policy` publicado):
+
+| PR | SHA medido | Scan run | Publisher run (job) | Status id | Inicio UTC | Publicación UTC | Duración |
+|---|---|---|---:|---|---|---|---|---:|
+| #39 | `4448134e2917ba1e4370d73ebbdf15ca90072865` | `52325069551` | `52325454827` (`161831051444`) | `62710801105` | 2026-12-28T15:22:32Z | 2026-12-28T15:25:29Z | 177 s (2.95 min) |
+| #36 | `ae38c505c5ed234b63533d371b8f3317e60496f5` | `52180272637` | `52180506261` (`161356719013`) | `62662378901` | 2026-12-27T22:20:02Z | 2026-12-27T22:22:34Z | 152 s (2.53 min) |
+| #33 | `74e3c406a12c96464da31e6fa2ff88cd5c432a07` | `52149452336` | `52149776971` (`161257745360`) | `62652777399` | 2026-12-27T18:03:59Z | 2026-12-27T18:06:49Z | 170 s (2.83 min) |
+| #40 (este PR) | `7ae98f96f7717dfc2c0fd74ef72eb3240dd2704e` | `52331395064` | `52331729703` (`161852534663`) | `62713259936` | 2026-12-28T15:57:50Z | 2026-12-28T16:00:22Z | 152 s (2.53 min) |
+
+Todas quedan muy por debajo del objetivo de 15 minutos (máximo 2.95 min). La fila de PR #40
+corresponde al commit de código `7ae98f9` de este PR; el commit que agrega esta documentación es
+posterior y su propia corrida queda sujeta a los mismos checks.
+
+**Optimizaciones con evidencia:**
+
+- **Paralelización:** en PR #40 los 11 jobs de escaneo arrancaron en paralelo entre 15:57:56Z y
+  15:58:04Z; el más largo fue `dast-zap` 15:57:57Z–15:59:34Z (97 s), seguido por `trivy-image` 41 s y
+  `build-and-test` 38 s. `policy-evaluator` depende de los 11 (`needs` + `if: always()`) y corrió
+  15:59:41Z–15:59:48Z (7 s); el publisher arrancó 15:59:51Z y publicó 16:00:22Z. El cuello de botella
+  es `dast-zap`, no la suma secuencial de jobs.
+- **Caché:** PR #40 restauró NuGet (`nuget-Linux-b825...`), Trivy (`trivy-0.77.0-Linux-x64`),
+  Gitleaks (`gitleaks-8.30.1-Linux-x64`), Semgrep (`pip-Linux-3.12-semgrep-1.190.0`), Checkov
+  (`pip-Linux-3.12-checkov-3.4.17`) y DAST (`pip-Linux-3.12-dast-pyyaml-6.0.3`) exitosamente. La
+  única comparación histórica sin/con caché (runs pre-merge `52049834901` sin caché 99 s vs
+  `52049044031` con caché 114 s) corresponde a 11 jobs y no aísla la causalidad temporal; en las
+  corridas actuales de 12 jobs todas usaron caché y no hay una corrida reciente sin caché
+  comparable, por lo que no se declara ahorro cuantificado. La anomalía de la caché pip de
+  `build-and-test` se documenta en B3-M04.
+- **Escaneo incremental Semgrep:** en PR con cambios que no tocan configuración de seguridad el log
+  muestra `semgrep mode=differential` (por ejemplo PR #28 run `52131830783`, job `semgrep` 23 s)
+  usando `--baseline-commit`; cuando el PR cambia reglas/supresiones/workflows se ejecuta
+  `semgrep mode=full` (PR #39 run `52325069551`, job 26 s; push main `52327861005`, job 18 s),
+  porque `.github/workflows/` está en `semgrep.security_config_paths`. La optimización está activa y
+  evidenciada; su ahorro de tiempo es acotado en este tamaño de repositorio.
+
+## Limitaciones conocidas, riesgos aceptados y deuda técnica
+
+### Riesgos aceptados y limitaciones
+
+| ID | Evidencia | Impacto | Prioridad | Condición de cierre |
+|---|---|---|---|---|
+| R-01 Latencia de cola entre tramos | ADR-0012 §6; docs/security-pipeline; tests `test_expiry_exactly_at_chunk_limit_waits_through_margin_without_chain`, `test_chunk_tail_within_expiry_margin_waits_through_expiry_without_chain` | Un tramo siguiente puede arrancar tarde; el tramo que cubre el vencimiento verifica tras el margen y publica `failure` sin encadenar, pero la cola puede acortar la ventana efectiva | Media | Aceptado como riesgo de plataforma; cerrar/reevaluar si la latencia medida afecta la ventana o se cambia la política de márgenes |
+| R-02 Transición de estado entre consultas por status | Tests R4/R6 en `test_watchdog.py` y `test_publisher_main.py` (`test_watch_omitted_old_active_queued_transition_not_duplicate_and_never_success`, `test_queued_to_in_progress_omission_*`) | Una corrida activa antigua puede omitirse entre consultas; nunca produce `success` sin vigilante confirmado ni escritura sobre SHA viejo, solo duplicado/verificación fallida/`failure` | Media | Aceptado como riesgo de plataforma; cerrar con una consulta/API consistente o garantía de GitHub, conservando los tests de no-falso-verde |
+| R-03 Disponibilidad de GitHub | Tests de rate limit/transporte en `test_watchdog.py`; fallos visibles de publisher/supervisor; `schedule` best-effort | Una caída, rate limit o ausencia de ejecución de workflow/supervisor puede retrasar o impedir la publicación de estado; el flujo falla cerrado y no publica éxito no confirmado | Media | Riesgo externo aceptado; se monitorea y se reintenta en la próxima reevaluación; sin cierre local completo |
+| R-04 Dos cuentas de una misma persona | ADR-0006, `docs/threat-model.md`, README §10; cuentas `jeralingfree-alt` (373279215) y `jeralingpro-alt` (373278785) | Las dos aprobaciones de break-glass demuestran el mecanismo técnico, pero no son segregación de funciones real | Alta para producción / aceptada en la prueba | Producción con dos roles/personas distintas y cuentas organizacionales; en la prueba queda declarado y aceptado |
+| R-05 Deriva del ruleset | Exportación API `evidence/ruleset-30632274.json` consultada 2026-12-28T15:58:02Z; `.github/security/ruleset-main.json` sincronizado; ruleset `30632274` activo | El archivo versionado podía divergir de `main` (faltaban `allowed_merge_methods`, `require_extra_approval_for_unattributed_changes`, `required_reviewers`, `do_not_enforce_on_create`) | Cerrado | **Cerrado por el punto 3**: archivo sincronizado y documentado; reabrir si la API diverge en el futuro |
+| R-06 Doble falla vigilante + finalize sin supervisor para corridas del pipeline | BG-5 PR #37: supervisores `52182910911` y `52222372225` solo por corridas manuales; sin supervisor para chunk1 `52182654258` ni chunk2 `52222282343` (creados por `GITHUB_TOKEN`); eventos `GITHUB_TOKEN` no disparan `workflow_run` | Si `watch`/`publish-status` y `finalize` fallan en una corrida lanzada por el pipeline, el supervisor no se dispara; el estado puede quedar desactualizado hasta la próxima reevaluación del publicador (`schedule` best-effort) | Alta | Implementar y verificar B3-M08 (supervisor con token de GitHub App o emparejado por `workflow_dispatch`) con prueba real de falla de vigilante lanzado por pipeline |
+
+### Deuda técnica (backlog)
+
+| ID | Evidencia | Impacto | Prioridad | Condición de cierre |
+|---|---|---|---|---|
+| B3-M01 IDs únicos en el lector | `evaluate_core.py:28-34` ignora silenciosamente finding IDs repetidos (`if fid in seen_ids: continue`) al recalcular blocking | Un reporte con IDs duplicados puede ocultar un segundo hallazgo con el mismo ID y distinta severidad; el lector debe fallar cerrado | Media | `validate_trusted_report`/`recompute_blocking` rechazan IDs duplicados con error y test de regresión |
+| B3-M02 `available_for_other_workflows` | `publish_policy.py:946-970` calcula `1000 - max_single(519) - reserve(200) = 281` (test `test_watchdog.py:581`) aunque el peor pico modelado es `peak_initial=791` | Campo informativo sobreestima el margen disponible frente al peor pico y no es un límite aplicado; puede inducir a error de capacidad | Baja | Recalcular desde el peor pico (o retirar el campo), actualizar test y documentación |
+| B3-M04 Caché pip de `build-and-test` | `.github/workflows/security-scan.yml:52` restaura `pip-...-3.12-pyyaml-6.0.3-ruff-0.17.8`, pero guarda línea 62 `pip-...-3.12-pyyaml-6.0.3`; PR #40 log restaura fallback `pip-Linux-3.12-checkov-3.4.17` y guarda `pip-Linux-3.12-pyyaml-6.0.3`; push `52327861005` registra `Failed to save: Unable to reserve cache with key pip-Linux-3.12-pyyaml-6.0.3...` | El job nunca tiene hit exacto de su caché pip, restaura una caché de otra herramienta y genera intentos/conflictos de guardado; no rompe el gate | Media | Alinear claves restore/save (misma clave con versiones exactas), verificar hit exacto y ausencia de error de reserva en run real |
+| B3-M05 Límite de Issues | `publish_medium_issues.py:51-54` pagina `/repos/{repo}/issues?...&per_page=100&page=1..20` = **2.000** Issues propios; no usa la API de búsqueda (`/search/issues`, límite 1.000 resultados) | Más de 2.000 Issues con label `security/medium`/`security/critical` dejarían de revisarse y podrían duplicarse o no actualizarse; el límite de búsqueda de 1.000 no aplica a este camino | Baja | Paginar hasta la última página corta o detectar truncamiento y fallar cerrado; documentar la diferencia entre límite propio y Search API con test |
+| B3-M06 Variables sin uso | `run_python_static.py:21` define `RUFF_RULES = "F401,F821,F822,F823"` (sin `F841`); docs/README listan las mismas reglas | Variables locales asignadas y no usadas no se detectan en el gate estático | Baja | Incorporar `F841`, corregir hallazgos existentes y actualizar tests/docs |
+| B3-M08 Supervisor para corridas del pipeline | BG-5 PR #37 (ver R-06): supervisores `52182910911`/`52222372225` solo manuales; sin supervisor para `52182654258`/`52222282343` por `GITHUB_TOKEN` | Segunda capa independiente ausente para fallas de vigilantes lanzados por pipeline; R-06 | Media | Opción A: token de GitHub App con clave privada en vault/secret para despachar/observar sin `GITHUB_TOKEN`, o Opción B: supervisor emparejado por `workflow_dispatch` desde watchdog/finalize/publicador con correlación explícita; implementar, probar y demostrar en real |
+| B3-M09 `workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador | `policy.json:7-11` incluye `workflow_dispatch` en `allowed_events`; `publish_policy.py:1635` rechaza `workflow_run` cuyo run de origen es `workflow_dispatch`; run real `52328253985` (Security Scan dispatch) → publisher `52328626814` failure `unsupported workflow_run event`; medium `52328627041` y critical `52328626947` skipped | Un escaneo manual de `security-policy`/Security Scan no publica ni actualiza el estado; puede quedar un estado viejo y la ejecución manual no cumple el flujo de gate | Media | Decidir y documentar: soportar `workflow_run` de `workflow_dispatch` en el plan/handlers y condiciones de medium/critical, o retirar `workflow_dispatch` de `allowed_events` y dejar explícito que el dispatch manual solo reevalúa el publisher; agregar tests y evidencia |
