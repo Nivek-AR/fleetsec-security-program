@@ -30,10 +30,20 @@ class TerraformGateTests(unittest.TestCase):
         result = terraform_gate.evaluate_plan(fixtures.build_plan("positive"), self.gate_cfg)
         self.assertEqual(result["findings"], [])
         self.assertEqual(result["errors"], [])
-        self.assertEqual(result["wildcard_exceptions_used"]["kms-key-administration"], 2)
-        self.assertEqual(result["wildcard_exceptions_used"]["kms-cloudtrail-describe"], 1)
+        self.assertEqual(
+            result["wildcard_exceptions_used"],
+            {
+                "iam-flow-logs-describe-groups": 1,
+                "iam-flow-logs-log-streams": 1,
+                "kms-key-administration": 2,
+                "s3-cloudtrail-write": 1,
+                "s3-deny-insecure-transport": 1,
+                "s3-vended-logs-delivery-write": 1,
+            },
+        )
         self.assertIn("module.security_baseline.aws_cloudtrail.main#kms_key_id", result["tolerated_unknowns_used"])
-        self.assertIn("module.security_baseline.aws_kms_key_policy.s3#policy", result["tolerated_unknowns_used"])
+        self.assertNotIn("module.security_baseline.aws_kms_key_policy.s3#policy", result["tolerated_unknowns_used"])
+        self.assertNotIn("aws_kms_key_policy", result["resources_by_type"])
         self.assertGreater(result["resources_checked"], 30)
 
     def test_for_each_keys_and_indexed_references_resolve_by_key(self) -> None:

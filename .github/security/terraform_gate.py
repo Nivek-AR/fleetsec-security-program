@@ -862,7 +862,16 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
                 resources_list = [str(r) for r in as_list(statement.get("Resource"))]
                 conditions = statement.get("Condition") or None
                 validate_condition_arns(res.address, res.type, kind, sid, conditions, ctx, add)
-                has_wildcard = any(wildcard_in(a) for a in actions) or any(wildcard_in(r) for r in resources_list)
+                # In a KMS key policy, Resource "*" identifies the key the policy is
+                # attached to (AWS KMS Developer Guide, Key policies). It is not a
+                # wildcard there; IAM, S3 and trust policies still require an exact
+                # exception for Resource "*".
+                wildcard_resources = (
+                    [r for r in resources_list if r != "*"] if kind == "key_policy" else resources_list
+                )
+                has_wildcard = any(wildcard_in(a) for a in actions) or any(
+                    wildcard_in(r) for r in wildcard_resources
+                )
                 if not has_wildcard:
                     continue
                 matched = None

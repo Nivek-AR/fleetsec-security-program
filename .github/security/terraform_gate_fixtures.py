@@ -466,22 +466,6 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {"policy": {"references": ["local.s3_key_policy"]}},
     )
     add(
-        "aws_kms_key_policy.s3",
-        "aws_kms_key_policy",
-        {},
-        {"id": True, "key_id": True, "policy": True},
-        {
-            "key_id": {"references": ["aws_kms_key.s3.id", "aws_kms_key.s3"]},
-            "policy": {
-                "references": [
-                    "local.s3_key_policy_statements",
-                    "aws_kms_key.s3.arn",
-                    "aws_kms_key.s3",
-                ]
-            },
-        },
-    )
-    add(
         "aws_kms_key.logs",
         "aws_kms_key",
         {
@@ -830,6 +814,19 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
         change = find("aws_kms_key.s3")
         policy = json.loads(change["change"]["after"]["policy"])
         policy["Statement"][0]["Principal"] = {"AWS": "*"}
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "key-policy-wildcard-action":
+        change = find("aws_kms_key.s3")
+        policy = json.loads(change["change"]["after"]["policy"])
+        policy["Statement"].append(
+            {
+                "Sid": "BroadKeyAction",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:Create*",
+                "Resource": "*",
+            }
+        )
         change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
     elif variant == "key-policy-missing-describe":
         change = find("aws_kms_key.s3")

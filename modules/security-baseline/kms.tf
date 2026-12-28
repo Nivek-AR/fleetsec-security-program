@@ -55,10 +55,10 @@ locals {
     },
     {
       # AWS CloudTrail User Guide - Enable CloudTrail to describe KMS key properties
-      # (required statement: Principal cloudtrail.amazonaws.com, kms:DescribeKey,
-      # concrete key ARN as Resource and aws:SourceArn of the trail). The plan-time
-      # mirror keeps Resource "*" so the policy stays known for the plan gate; the
-      # applied policy below replaces it with the concrete aws_kms_key.s3.arn.
+      # (Principal cloudtrail.amazonaws.com, kms:DescribeKey and aws:SourceArn of
+      # the trail). AWS KMS Developer Guide - Key policies: in a key policy the
+      # value of Resource is "*", which means this KMS key, so no concrete key ARN
+      # is substituted.
       Sid       = "AllowCloudTrailDescribeKey"
       Effect    = "Allow"
       Principal = { Service = "cloudtrail.amazonaws.com" }
@@ -145,27 +145,6 @@ resource "aws_kms_key" "s3" {
   deletion_window_in_days = 30
   policy                  = local.s3_key_policy
   tags                    = merge(local.common_tags, { Name = "${var.name_prefix}-s3" })
-
-  # The applied policy lives in aws_kms_key_policy.s3 so the CloudTrail DescribeKey
-  # statement can use the concrete key ARN; Terraform cannot reference a resource's
-  # own arn from its inline policy. The inline policy keeps the plan gate able to
-  # inspect every statement with known values.
-  lifecycle {
-    ignore_changes = [policy]
-  }
-}
-
-resource "aws_kms_key_policy" "s3" {
-  key_id = aws_kms_key.s3.id
-  # Applied key policy: identical to the plan-time mirror except the CloudTrail
-  # DescribeKey statement uses the concrete CMK ARN required by the official guide.
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      for statement in local.s3_key_policy_statements :
-      statement.Sid == "AllowCloudTrailDescribeKey" ? merge(statement, { Resource = aws_kms_key.s3.arn }) : statement
-    ]
-  })
 }
 
 resource "aws_kms_alias" "s3" {

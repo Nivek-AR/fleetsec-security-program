@@ -67,7 +67,7 @@
       "expected_rules": [
         "WILDCARD_NOT_ALLOWED"
       ],
-      "note": "Resource * outside the exception list"
+      "note": "Resource * in an IAM policy remains a wildcard outside the exception list"
     },
     {
       "name": "administrator-access",
@@ -83,7 +83,15 @@
       "expected_rules": [
         "KEY_POLICY_WILDCARD_PRINCIPAL"
       ],
-      "note": "key policy Principal AWS *"
+      "note": "key policy Principal AWS * (blocked in all policies)"
+    },
+    {
+      "name": "key-policy-wildcard-action",
+      "expect": "fail",
+      "expected_rules": [
+        "WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "unauthorized wildcard Action kms:Create* in the s3 key policy; Resource \"*\" alone is KMS key semantics and not a wildcard"
     },
     {
       "name": "unknown-security-value",
@@ -263,10 +271,9 @@
       "name": "key-policy-missing-describe",
       "expect": "fail",
       "expected_rules": [
-        "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING",
-        "WILDCARD_EXCEPTION_MISMATCH"
+        "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING"
       ],
-      "note": "CloudTrail key policy without DescribeKey"
+      "note": "CloudTrail key policy without DescribeKey (no wildcard exception remains for key-policy Resource \"*\")"
     },
     {
       "name": "plan-non-create-action",

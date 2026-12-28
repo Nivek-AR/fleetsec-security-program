@@ -227,7 +227,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
 
   assert {
     condition = alltrue(flatten([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key_policy.s3.policy)] : [
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy)] : [
         for s in key.Statement : (
           !can(s.Principal) ? true :
           try(s.Principal.AWS, null) == null ? true :
@@ -239,7 +239,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
   }
   assert {
     condition = alltrue([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key_policy.s3.policy)] : alltrue([
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy)] : alltrue([
         for s in key.Statement : !(try(s.Principal == "*", false))
       ])
     ])
@@ -292,42 +292,42 @@ run "kms_s3_key_policy_cloudtrail_required_sections" {
 
   assert {
     condition = one([
-      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s.Action
+      for s in jsondecode(aws_kms_key.s3.policy).Statement : s.Action
       if s.Sid == "AllowCloudTrailDescribeKey"
     ]) == "kms:DescribeKey"
     error_message = "CloudTrail DescribeKey statement is required by the official key policy guide"
   }
   assert {
     condition = one([
-      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s.Principal.Service
+      for s in jsondecode(aws_kms_key.s3.policy).Statement : s.Principal.Service
       if s.Sid == "AllowCloudTrailDescribeKey"
     ]) == "cloudtrail.amazonaws.com"
     error_message = "CloudTrail DescribeKey principal must be cloudtrail.amazonaws.com"
   }
   assert {
     condition = one([
-      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s.Resource
+      for s in jsondecode(aws_kms_key.s3.policy).Statement : s.Resource
       if s.Sid == "AllowCloudTrailDescribeKey"
-    ]) == aws_kms_key.s3.arn
-    error_message = "CloudTrail DescribeKey must use the concrete CMK ARN as Resource"
+    ]) == "*"
+    error_message = "CloudTrail DescribeKey must use Resource \"*\" per the AWS KMS Developer Guide key policy semantics (Resource \"*\" means this KMS key)"
   }
   assert {
     condition = one([
-      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s.Condition.StringEquals["aws:SourceArn"]
+      for s in jsondecode(aws_kms_key.s3.policy).Statement : s.Condition.StringEquals["aws:SourceArn"]
       if s.Sid == "AllowCloudTrailDescribeKey"
     ]) == "arn:aws:cloudtrail:us-east-1:111122223333:trail/fleetsec-staging-trail"
     error_message = "CloudTrail DescribeKey must be scoped with the trail ARN"
   }
   assert {
     condition = length([
-      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s
+      for s in jsondecode(aws_kms_key.s3.policy).Statement : s
       if s.Sid == "AllowCloudTrailEncryptLogs" && s.Principal.Service == "cloudtrail.amazonaws.com"
     ]) == 1
     error_message = "CloudTrail encrypt statement is required by the official key policy guide"
   }
   assert {
     condition = length([
-      for s in jsondecode(aws_kms_key_policy.s3.policy).Statement : s
+      for s in jsondecode(aws_kms_key.s3.policy).Statement : s
       if s.Sid == "AllowCloudTrailDecryptLogs" && s.Principal.Service == "cloudtrail.amazonaws.com"
     ]) == 1
     error_message = "CloudTrail decrypt statement is required by the official key policy guide"
