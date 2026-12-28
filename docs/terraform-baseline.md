@@ -45,8 +45,8 @@ consumidor en este mismo PR.
 
 | CMK | Consumidor | Condición en la key policy | Fuente oficial |
 |---|---|---|---|
-| `s3` | `aws_s3_bucket_server_side_encryption_configuration.logs` (bucket de logs, `kms_master_key_id` por ARN completo, `bucket_key_enabled = false`) | Uso por S3 con la identidad que escribe; sin `Principal "*"` | AWS CloudWatch Logs, *Logs sent to Amazon S3 → Amazon S3 bucket server-side encryption* (`https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html#AWS-logs-SSE-KMS-S3`) |
-| `s3` | Entrega de Flow Logs a S3 (`delivery.logs.amazonaws.com`) | `StringEquals aws:SourceAccount`, `ArnLike aws:SourceArn = arn:aws:logs:<region>:<cuenta>:*` | `flow-logs-s3-cmk-policy.md` → misma sección anterior; `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html#AWS-logs-SSE-KMS-S3` |
+| `s3` | `aws_s3_bucket_server_side_encryption_configuration.logs` (bucket de logs, `kms_master_key_id` por ARN completo, `bucket_key_enabled = false`) | Uso por S3 con la identidad que escribe; sin `Principal "*"` | AWS CloudWatch Logs, *Logs sent to Amazon S3 → Amazon S3 bucket server-side encryption* (`https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html#AWS-logs-SSE-KMS-S3`) |
+| `s3` | Entrega de Flow Logs a S3 (`delivery.logs.amazonaws.com`) | `StringEquals aws:SourceAccount`, `ArnLike aws:SourceArn = arn:aws:logs:<region>:<cuenta>:*` | `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html#AWS-logs-SSE-KMS-S3` |
 | `s3` | CloudTrail (cifrado de log y digest y descifrado) | `StringEquals aws:SourceArn = arn:aws:cloudtrail:<region>:<cuenta>:trail/<trail>`, `StringLike kms:EncryptionContext:aws:cloudtrail:arn = <trail ARN exacto>`; acciones `kms:GenerateDataKey`, `kms:GenerateDataKeyWithoutPlaintext` y `kms:Decrypt` separadas | `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html#create-kms-key-policy-for-cloudtrail-encrypt` y `#create-kms-key-policy-for-cloudtrail-decrypt` |
 | `s3` | CloudTrail (describir la clave; declaración requerida por la guía oficial) | `Principal Service cloudtrail.amazonaws.com`, `Action kms:DescribeKey`, `Resource: "*"` y `StringEquals aws:SourceArn = <trail ARN>`. En una key policy `Resource: "*"` significa esta KMS key (AWS KMS Developer Guide, *Creating a key policy → Elements in a key policy*, `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`: *"In a key policy, the value of the Resource element is \"*\", which means \"this KMS key.\" The asterisk (\"*\") identifies the KMS key to which the key policy is attached."*) | `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html#create-kms-key-policy-for-cloudtrail-describe` (*Enable CloudTrail to describe KMS key properties*) |
 | `logs` | `aws_cloudwatch_log_group.flow_logs` (servicio CloudWatch Logs) | `ArnEquals kms:EncryptionContext:aws:logs:arn = <ARN del log group>` | `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg` |
@@ -96,14 +96,14 @@ Decisiones asociadas:
   `Principal Service delivery.logs.amazonaws.com`, acciones KMS de la lista sin comodines,
   `StringEquals aws:SourceAccount = <cuenta>`, `ArnLike aws:SourceArn =
   arn:aws:logs:<región>:<cuenta>:*`; fuente:
-  `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html#AWS-logs-SSE-KMS-S3`)
+  `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html#AWS-logs-SSE-KMS-S3`)
   y en la bucket policy (`AWSLogDeliveryAclCheck`: `Principal Service
   delivery.logs.amazonaws.com`, acciones `s3:GetBucketAcl` y `s3:ListBucket`; y
   `AWSLogDeliveryWrite`: mismo principal, acción `s3:PutObject` con `s3:x-amz-acl =
   bucket-owner-full-control`; ambas con `StringEquals aws:SourceAccount = <cuenta>` y el mismo
   `ArnLike aws:SourceArn = arn:aws:logs:<región>:<cuenta>:*`; fuentes:
   `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-permissions.html` y
-  `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html#AWS-logs-infrastructure-S3`).
+  `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html`).
   Los wildcards de recurso documentados por AWS (`AWSLogs/<cuenta>/*` y `log-group:*`) se comparan
   como cadenas exactas construidas por el módulo. El `Resource: "*"` de las key policies se
   documenta aparte como semántica de KMS y no como patrón de ARN.
@@ -113,7 +113,7 @@ Decisiones asociadas:
 | Destino | Mecanismo | ARN / condiciones documentadas |
 |---|---|---|
 | CloudWatch Logs | Rol IAM `fleetsec-staging-vpc-flow-logs`, principal `vpc-flow-logs.amazonaws.com` | Trust policy con `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn = arn:aws:ec2:<region>:<cuenta>:vpc-flow-log/*` (documentado con wildcard en el ID porque el rol se crea antes del flow log: *"If you don't know the flow log ID, you can replace that portion of the ARN with a wildcard (*)"* — `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html`). No afirma limitarse a un Flow Log individual. Permisos: `logs:CreateLogGroup` sobre el log group exacto; `logs:CreateLogStream`, `logs:PutLogEvents`, `logs:DescribeLogStreams` sobre el log group y `:log-stream:*`; `logs:DescribeLogGroups` sobre `*` (la API no admite permisos por recurso) |
-| S3 | Sin rol IAM: bucket policy para `delivery.logs.amazonaws.com` | `AWSLogDeliveryAclCheck`: `s3:GetBucketAcl` + `s3:ListBucket` sobre el bucket; `AWSLogDeliveryWrite`: `s3:PutObject` sobre `arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*`; condiciones `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn = arn:aws:logs:<region>:<cuenta>:*` (el ARN de origen que documenta AWS para logs vendedores). Fuente: `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-permissions.html` y `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html#AWS-logs-infrastructure-S3` |
+| S3 | Sin rol IAM: bucket policy para `delivery.logs.amazonaws.com` | `AWSLogDeliveryAclCheck`: `s3:GetBucketAcl` + `s3:ListBucket` sobre el bucket; `AWSLogDeliveryWrite`: `s3:PutObject` sobre `arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*`; condiciones `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn = arn:aws:logs:<region>:<cuenta>:*` (el ARN de origen que documenta AWS para logs vendedores). Fuente: `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-permissions.html` y `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html` |
 
 ## CloudTrail
 
@@ -160,12 +160,76 @@ IAM:
 | `iam-flow-logs-describe-groups` | rol de Flow Logs, `AllowDescribeLogGroups` | `Resource: "*"` en política IAM | ninguna (`logs:DescribeLogGroups` no admite recurso) | `flow-logs-iam-role.html` |
 
 Además de `Resource: "*"` en key policies (semántica de KMS, documentada aparte y no un patrón de
-ARN), los únicos patrones de ARN con wildcard admitidos en condiciones son los dos documentados
-arriba: `vpc-flow-log/*` en la trust policy de Flow Logs y `arn:aws:logs:<región>:<cuenta>:*` en la
-condición `ArnLike` de la entrega vía `delivery.logs.amazonaws.com`. Cualquier otro wildcard en una
-condición falla con `ARN_WILDCARD_NOT_ALLOWED`. El `Deny` de TLS usa `Principal "*"`, permitido por
-el gate sólo en declaraciones `Deny`; en un `Allow` un principal wildcard falla con
-`WILDCARD_PRINCIPAL` y en una key policy con `KEY_POLICY_WILDCARD_PRINCIPAL`.
+ARN), los únicos patrones de ARN con wildcard admitidos en condiciones son dos, y solo se aceptan si
+la **declaración completa** coincide con su contexto oficial (Effect, Principal, Action, Resource y
+Condition; el `Sid` es una etiqueta y no se valida). Las condiciones deben ser exactamente las
+documentadas: mismos operadores y claves, sin claves extra y con un solo valor en
+`aws:SourceAccount`, igual a la cuenta del plan:
+
+1. **`vpc-flow-log/*`** (región y cuenta del plan), solo en la trust policy de `aws_iam_role`, con
+   `Effect: Allow`, `Principal Service` exactamente `vpc-flow-logs.amazonaws.com`, `Action`
+   exactamente `sts:AssumeRole`, sin `Resource`, el patrón en `ArnLike aws:SourceArn` y
+   `StringEquals aws:SourceAccount` = cuenta del plan. Fuente:
+   `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html`.
+2. **`arn:aws:logs:<región>:<cuenta>:*`** (región y cuenta del plan), solo en `ArnLike
+   aws:SourceArn` de declaraciones `Allow` con `Principal Service` exactamente
+   `delivery.logs.amazonaws.com` y `StringEquals aws:SourceAccount` = cuenta del plan, en dos
+   contextos:
+   - **Key policy:** acciones dentro del conjunto publicado por AWS para la entrega de CloudWatch
+     Logs a S3 cifrado (`kms:Encrypt`, `kms:Decrypt`, `kms:ReEncrypt*`, `kms:GenerateDataKey*`,
+     `kms:DescribeKey`), aceptando su forma explícita (`kms:ReEncryptFrom`, `kms:ReEncryptTo`,
+     `kms:GenerateDataKey`, `kms:GenerateDataKeyWithoutPlaintext` y las variantes `GenerateDataKeyPair*`),
+     y `Resource: "*"` solo por ser key policy. Fuente por acción: Amazon CloudWatch Logs User Guide,
+     *Logs sent to Amazon S3 → Amazon S3 bucket server-side encryption*,
+     `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html#AWS-logs-SSE-KMS-S3`
+     (`kms:Encrypt`, `kms:Decrypt`, `kms:ReEncrypt*`, `kms:GenerateDataKey*`, `kms:DescribeKey`; las
+     formas explícitas son la expansión de esos dos wildcards).
+   - **Bucket policy:** `s3:GetBucketAcl` y `s3:ListBucket` sobre el ARN exacto del bucket, o
+     `s3:PutObject` sobre `<bucket>/AWSLogs/<cuenta del plan>/*` con
+     `StringEquals s3:x-amz-acl = bucket-owner-full-control`; en ambos casos sin condiciones extra.
+     Fuentes por acción: Amazon VPC User Guide, *Amazon S3 bucket permissions for flow logs*,
+     `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-permissions.html`
+     (`s3:GetBucketAcl`, `s3:PutObject`), y Amazon CloudWatch Logs User Guide, *Logs sent to Amazon
+     S3* (`AWSLogDeliveryAclCheck`, `AWSLogDeliveryWrite` y la nota que documenta `s3:ListBucket`:
+     *"you must grant the `s3:ListBucket` permission to `delivery.logs.amazonaws.com` ... update the
+     `AWSLogDeliveryAclCheck` to be `"Action": ["s3:GetBucketAcl", "s3:ListBucket"]`"*),
+     `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html`.
+
+Todas las acciones que usa el módulo aparecen en esas fuentes; `s3:ListBucket` está en la nota de
+CloudWatch Logs (*Logs sent to Amazon S3*) y no en la página de permisos de bucket de VPC, por lo que
+se conserva con esa fuente. Cualquier acción, principal, recurso o condición distinta, y fuera de
+esos contextos cualquiera de los dos patrones, es un hallazgo (`FLOW_LOGS_TRUST_POLICY` para
+`vpc-flow-log/*`; `ARN_WILDCARD_NOT_ALLOWED` para `arn:aws:logs:<región>:<cuenta>:*` o cualquier otro
+wildcard en condiciones).
+
+### Elementos `Not*` y forma de `Statement`
+
+El analizador revisa todas las políticas del plan (IAM de identidad, trust, bucket y key policy)
+con estas reglas:
+
+- `Allow` con `NotAction` falla con `NOT_ACTION_NOT_ALLOWED`; `Allow` con `NotResource` falla con
+  `NOT_RESOURCE_NOT_ALLOWED`.
+- `Allow` con `NotPrincipal` se rechaza como política no válida (`POLICY_UNPARSEABLE`): AWS solo
+  admite `NotPrincipal` con `Effect: Deny` (IAM User Guide, *AWS JSON policy elements: NotPrincipal*,
+  `https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_notprincipal.html`).
+- `Deny` con `NotAction` o `NotResource` se admite.
+- `Deny` con `NotPrincipal` se admite solo en `bucket_policy` (política de recursos de S3 documentada
+  como compatible); en políticas IAM de identidad, trust policies de rol y key policies de KMS falla
+  con `NOT_PRINCIPAL_NOT_ALLOWED`. La guía de IAM documenta que `NotPrincipal` no se usa en políticas
+  de identidad ni en trust policies de rol y solo está soportado en políticas de recursos de algunos
+  servicios (`https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_notprincipal.html`).
+- `Action` junto con `NotAction`, `Resource` junto con `NotResource`, o `Principal` junto con
+  `NotPrincipal` en la misma declaración falla con `POLICY_UNPARSEABLE` (elementos mutuamente
+  excluyentes, IAM User Guide, *IAM JSON policy element reference*,
+  `https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements.html`).
+- `Statement` debe ser un objeto o una lista no vacía de objetos. Una lista vacía, un `Statement` que
+  no sea objeto/lista, o cualquier elemento que no sea objeto dentro de la lista produce
+  `POLICY_UNPARSEABLE`; el elemento inválido nunca se omite aunque las demás declaraciones sean
+  válidas.
+
+El `Deny` de TLS usa `Principal "*"` (no `NotPrincipal`), permitido por el gate solo en declaraciones
+`Deny`; en un `Allow` un principal wildcard falla con `WILDCARD_PRINCIPAL` y en una key policy con
+`KEY_POLICY_WILDCARD_PRINCIPAL`.
 
 ## Valores desconocidos tolerados (lista explícita en `terraform_gate.tolerated_unknowns`)
 
@@ -190,7 +254,8 @@ suelta), `DEFAULT_SG_HAS_RULES`, `DEFAULT_SG_MISSING`, `DEFAULT_SG_DUPLICATE`, `
 `NON_CREATE_ACTION`, `RELATION_UNRESOLVED`, `WILDCARD_NOT_ALLOWED`, `WILDCARD_EXCEPTION_MISMATCH`,
 `WILDCARD_PRINCIPAL`, `KEY_POLICY_WILDCARD_PRINCIPAL`, `ADMINISTRATOR_ACCESS`,
 `UNKNOWN_SECURITY_VALUE`, `POLICY_UNPARSEABLE`, `ARN_CONDITION_MISMATCH`,
-`ARN_WILDCARD_NOT_ALLOWED`, `FLOW_LOGS_TRUST_POLICY`, `PASSWORD_POLICY_WEAK`,
+`ARN_WILDCARD_NOT_ALLOWED`, `FLOW_LOGS_TRUST_POLICY`, `NOT_ACTION_NOT_ALLOWED`,
+`NOT_RESOURCE_NOT_ALLOWED`, `NOT_PRINCIPAL_NOT_ALLOWED`, `PASSWORD_POLICY_WEAK`,
 `PUBLIC_ACCESS_BLOCK_INCOMPLETE`, `KMS_ROTATION_DISABLED`, `S3_BUCKET_MISSING`,
 `S3_VERSIONING_MISSING`, `S3_SSE_MISSING`, `S3_OBJECT_LOCK_MISSING`, `S3_LIFECYCLE_MISSING`,
 `S3_TLS_DENY_MISSING`, `CLOUDTRAIL_HARDENING`, `CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING`,
@@ -219,12 +284,15 @@ referencia al bucket; existe el public access block de cuenta con los 4 flags; e
 el recurso falta o si cualquier instancia lo incumple.
 
 Fixtures propios (`.github/security/fixtures/terraform-gate/manifest.json` +
-`.github/security/terraform_gate_fixtures.py`): 47 variantes (2 positivas: el plan real con
-`Resource: "*"` en las key policies y una excepción con recursos y patrones en orden invertido; 45
-negativas, con al menos una por cada regla definida en el gate y conjunto exacto de reglas
-esperadas, construidas sobre las direcciones expandidas reales del módulo con dos AZ e instancias
-`[0]` y `[1]`), más la raíz HCL `port-variable` que el CI planea offline: Checkov 3.4.17 **no** la
-detecta (0 hallazgos) y el gate la marca `SG_OPEN_WORLD` (el puerto se resuelve a 22 en el plan).
+`.github/security/terraform_gate_fixtures.py`): 68 variantes (3 positivas: el plan real con
+`Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido y
+`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto; 65 negativas,
+con al menos una por cada regla definida en el gate y conjunto exacto de reglas esperadas, incluidas
+las de contexto exacto de los dos patrones de ARN, `NotAction`/`NotResource`/`NotPrincipal` y forma
+de `Statement`, construidas sobre las direcciones expandidas reales del módulo con dos AZ e
+instancias `[0]` y `[1]`), más la raíz HCL `port-variable` que el CI planea offline: Checkov 3.4.17
+**no** la detecta (0 hallazgos) y el gate la marca `SG_OPEN_WORLD` (el puerto se resuelve a 22 en el
+plan).
 Un test unitario recorre todas las reglas definidas en `terraform_gate.py` y falla si alguna no
 tiene un fixture negativo que la dispare con el conjunto exacto esperado. Entre los negativos están
 `Principal "*"` en key policy (`KEY_POLICY_WILDCARD_PRINCIPAL`), acción wildcard no autorizada en

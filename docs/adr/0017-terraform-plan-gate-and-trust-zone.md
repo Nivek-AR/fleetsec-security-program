@@ -56,18 +56,32 @@ autoridad de la rama base al gate nuevo.
    no un patrón de ARN y no requiere excepción; en IAM/S3/trust `Resource: "*"` sigue requiriendo
    excepción. Los wildcards en `Action` (incluidos `kms:*` y `GenerateDataKey*`) requieren su
    excepción exacta y `Principal: "*"` sigue bloqueado en todas. Los dos únicos patrones de ARN con
-   wildcard admitidos en condiciones son el sufijo `vpc-flow-log/*` de la trust policy de Flow Logs
-   (`vpc-flow-logs.amazonaws.com`, `sts:AssumeRole`, `aws:SourceAccount` exacto) y
-   `arn:aws:logs:<region>:<cuenta>:*` en la condición `ArnLike` de la entrega vía
-   `delivery.logs.amazonaws.com` (key policy y bucket policy, con `aws:SourceAccount` exacto), cada
-   uno con su fuente oficial en `docs/terraform-baseline.md`. Cada valor desconocido tolerado
+   wildcard admitidos en condiciones solo se aceptan con la declaración completa y las condiciones
+   exactas de su contexto oficial (Effect, Principal, Action, Resource y Condition; Sid no se valida;
+   sin claves extra y un solo `aws:SourceAccount` igual a la cuenta del plan): `vpc-flow-log/*` solo
+   en la trust policy de `aws_iam_role` con Principal Service `vpc-flow-logs.amazonaws.com`, Action
+   `sts:AssumeRole`, `ArnLike aws:SourceArn` y `StringEquals aws:SourceAccount`; y
+   `arn:aws:logs:<region>:<cuenta>:*` solo en `ArnLike aws:SourceArn` de declaraciones Allow con
+   Principal Service `delivery.logs.amazonaws.com` y `aws:SourceAccount` exacto, en key policy
+   (acciones KMS publicadas para entrega de logs a S3 cifrado, `Resource: "*"`) o bucket policy
+   (`s3:GetBucketAcl`/`s3:ListBucket` sobre el bucket exacto, o `s3:PutObject` sobre
+   `<bucket>/AWSLogs/<cuenta>/*` con `s3:x-amz-acl = bucket-owner-full-control`), con las fuentes
+   oficiales por acción en `docs/terraform-baseline.md`.
+   En todas las políticas del plan, `Allow` con `NotAction`/`NotResource` falla
+   (`NOT_ACTION_NOT_ALLOWED`/`NOT_RESOURCE_NOT_ALLOWED`), `Allow` con `NotPrincipal` es
+   `POLICY_UNPARSEABLE`, `Deny` con `NotAction`/`NotResource` se admite, y `Deny` con `NotPrincipal`
+   solo se admite en `bucket_policy` (nunca en IAM de identidad, trust ni key policy:
+   `NOT_PRINCIPAL_NOT_ALLOWED`). Elementos mutuamente excluyentes y `Statement` vacío, no objeto o
+   con elementos no objeto producen `POLICY_UNPARSEABLE` sin omitir el elemento inválido. Cada valor desconocido tolerado
    declara dirección, campos, predicado (referencia a la CMK del mismo plan o argumento ausente de
    la configuración) y razón. Las fuentes oficiales están en `docs/terraform-baseline.md`.
-4. **Fixtures del gate en cada PR:** 47 variantes sintéticas (2 positivas —el plan real con
-`Resource: "*"` en las key policies y una excepción con recursos y patrones en orden invertido— y 45
-negativas, con al menos una por regla definida en el gate y conjunto exacto de reglas esperadas,
-construidas sobre las direcciones expandidas reales del módulo con dos AZ e instancias `[0]` y `[1]`)
-más la raíz HCL `port-variable` que el CI planea offline: Checkov 3.4.17 no la detecta (falso
+4. **Fixtures del gate en cada PR:** 68 variantes sintéticas (3 positivas —el plan real con
+`Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido y
+`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto— y 65 negativas,
+con al menos una por regla definida en el gate y conjunto exacto de reglas esperadas, incluidas las
+de contexto exacto de los dos patrones de ARN, `Not*` y forma de `Statement`, construidas sobre las
+direcciones expandidas reales del módulo con dos AZ e instancias `[0]` y `[1]`) más la raíz HCL
+`port-variable` que el CI planea offline: Checkov 3.4.17 no la detecta (falso
 negativo documentado por puerto no literal) y el gate la marca `SG_OPEN_WORLD`. Un test falla si
 alguna regla definida en `terraform_gate.py` no tiene un fixture negativo que la dispare. El paso de
 Checkov sobre `port-variable` usa su código de salida real y exige JSON completo, resumen coherente
