@@ -297,7 +297,13 @@ class FakeGitHubAPI:
                     "sbom_sha256": hashlib.sha256(sbom_raw).hexdigest(),
                 }
             elif tool == "checkov":
-                metadata = {"real_terraform_coverage": "DEFERRED"}
+                metadata = {
+                    "real_terraform_coverage": "scanned:40",
+                    "real_terraform": {"status": "clean", "roots": ["modules/security-baseline"], "resources": 40},
+                    "fixtures": [{"case": "safe.tf", "ok": True}],
+                }
+            elif tool == "terraform-gate":
+                metadata = {"status": "clean", "resources_checked": 1}
             elif tool == "expected-detection":
                 metadata = {"cases": [{"ok": True}], "secret_value_printed": False}
             elif tool == "policy-evaluator":

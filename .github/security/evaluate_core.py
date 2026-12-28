@@ -59,7 +59,7 @@ def recompute_blocking(tool: str, report: dict[str, Any], policy: dict[str, Any]
                         blocked = score_value >= float(cfg["indirect_threshold"])
         elif tool == "trivy-image":
             blocked = severity in {str(s).upper() for s in policy["trivy_image"]["blocked_severities"]}
-        elif tool in ("image-pin", "checkov", "gitleaks", "python-static"):
+        elif tool in ("image-pin", "checkov", "gitleaks", "python-static", "terraform-gate"):
             blocked = True
         elif tool == "zap":
             blocked = severity in {str(s).upper() for s in policy["dast"]["blocking_severities"]}
@@ -119,8 +119,21 @@ def validate_trusted_report(
             raise PipelineError("sbom report has empty inventory or filtered relations")
     elif tool == "checkov":
         metadata = report.get("metadata") or {}
-        if metadata.get("real_terraform_coverage") not in ("DEFERRED",) and not str(metadata.get("real_terraform_coverage") or "").startswith("scanned:"):
-            raise PipelineError("checkov real terraform coverage state is not declared")
+        coverage = str(metadata.get("real_terraform_coverage") or "")
+        real = metadata.get("real_terraform") if isinstance(metadata.get("real_terraform"), dict) else {}
+        if not coverage.startswith("scanned:"):
+            raise PipelineError("checkov real terraform coverage is not scanned")
+        if int(real.get("resources") or 0) < 1:
+            raise PipelineError("checkov evaluated zero real terraform resources")
+        if real.get("status") not in ("clean", "findings"):
+            raise PipelineError("checkov real terraform execution status is not classified")
+        fixtures = metadata.get("fixtures")
+        if not isinstance(fixtures, list) or not fixtures or not all(isinstance(c, dict) and c.get("ok") is True for c in fixtures):
+            raise PipelineError("checkov fixture report has failing cases")
+    elif tool == "terraform-gate":
+        metadata = report.get("metadata") or {}
+        if metadata.get("status") not in ("clean", "findings"):
+            raise PipelineError("terraform gate status is not classified")
     return report
 
 

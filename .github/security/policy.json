@@ -141,21 +141,46 @@
     ]
   },
   "checkov": {
-    "checks": [
+    "version": "3.4.17",
+    "fixture_checks": [
       "CKV_AWS_24",
       "CKV_AWS_25"
     ],
     "fixtures_dir": ".github/security/fixtures/terraform",
     "unsafe_fixtures": [
-      "unsafe-22.tf",
-      "unsafe-3389.tf",
-      "unsafe-22-ipv6.tf",
-      "unsafe-3389-ipv6.tf"
+      {
+        "file": "unsafe-22.tf",
+        "expected_checks": [
+          "CKV_AWS_24"
+        ]
+      },
+      {
+        "file": "unsafe-3389.tf",
+        "expected_checks": [
+          "CKV_AWS_25"
+        ]
+      },
+      {
+        "file": "unsafe-22-ipv6.tf",
+        "expected_checks": [
+          "CKV_AWS_24"
+        ]
+      },
+      {
+        "file": "unsafe-3389-ipv6.tf",
+        "expected_checks": [
+          "CKV_AWS_25"
+        ]
+      }
     ],
     "safe_fixtures": [
       "safe.tf"
     ],
-    "allow_deferred_real_terraform": true
+    "real_terraform_roots": [
+      "modules/security-baseline",
+      "infra/staging"
+    ],
+    "min_real_resources": 1
   },
   "image_pin": {
     "excluded_fixture_prefixes": [

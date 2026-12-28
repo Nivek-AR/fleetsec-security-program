@@ -10,6 +10,7 @@ import os
 import platform
 import tarfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 TOOLS = {
@@ -18,19 +19,28 @@ TOOLS = {
         "sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
         "member": "trivy",
         "binary": "trivy",
+        "format": "tar.gz",
+    },
+    ("terraform", "1.17.3"): {
+        "url": "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip",
+        "sha256": "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510",
+        "member": "terraform",
+        "binary": "terraform",
+        "format": "zip",
     },
     ("gitleaks", "8.30.1"): {
         "url": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz",
         "sha256": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
         "member": "gitleaks",
         "binary": "gitleaks",
+        "format": "tar.gz",
     },
 }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tool", required=True, choices=["trivy", "gitleaks"])
+    parser.add_argument("--tool", required=True, choices=["trivy", "gitleaks", "terraform"])
     parser.add_argument("--version", required=True)
     parser.add_argument("--dest", required=True)
     args = parser.parse_args()
@@ -52,9 +62,13 @@ def main() -> int:
     digest = hashlib.sha256(archive).hexdigest()
     if digest != spec["sha256"]:
         raise SystemExit(f"checksum mismatch for {args.tool}: {digest}")
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-        member = tar.getmember(spec["member"])
-        data = tar.extractfile(member).read()
+    if spec.get("format") == "zip":
+        with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+            data = zf.read(spec["member"])
+    else:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            member = tar.getmember(spec["member"])
+            data = tar.extractfile(member).read()
     target.write_bytes(data)
     target.chmod(0o755)
     print(target)
