@@ -635,6 +635,20 @@ class CheckovRunnerTests(unittest.TestCase):
         )
         self.assertIs(evaluate_core.validate_trusted_report(job, ok, "a" * 40, self.policy), ok)
 
+    def test_resolve_real_roots_declared_and_legacy_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "modules" / "m").mkdir(parents=True)
+            (repo / "modules" / "m" / "main.tf").write_text("", encoding="utf-8")
+            (repo / ".github" / "security" / "fixtures" / "terraform").mkdir(parents=True)
+            (repo / ".github" / "security" / "fixtures" / "terraform" / "safe.tf").write_text("", encoding="utf-8")
+            (repo / "local" / "x").mkdir(parents=True)
+            (repo / "local" / "x" / "tmp.tf").write_text("", encoding="utf-8")
+            self.assertEqual(
+                run_checkov.resolve_real_roots(repo, {"real_terraform_roots": ["modules/m"]}), ["modules/m"]
+            )
+            self.assertEqual(run_checkov.resolve_real_roots(repo, {}), ["modules/m"])
+
     def test_terraform_gate_tool_requires_classified_status_and_blocks_findings(self) -> None:
         report = common.make_report(
             tool="terraform-gate",

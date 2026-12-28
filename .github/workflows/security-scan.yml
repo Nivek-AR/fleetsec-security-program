@@ -453,7 +453,7 @@ jobs:
             cd "$WS/.github/security/fixtures/terraform-gate/port-variable"
             "$TF" plan -refresh=false -input=false -lock=false -no-color -var ssh_port=22 -out="$WS/gate-generated/port-variable.tfplan"
             "$TF" show -json "$WS/gate-generated/port-variable.tfplan" > "$WS/gate-generated/port-variable-plan.json"
-          ' "$GITHUB_WORKSPACE" "$TF_BIN"
+          ' netns "$GITHUB_WORKSPACE" "$TF_BIN"
       - name: Checkov on the port-variable fixture (documented false negative)
         run: |
           set -euo pipefail

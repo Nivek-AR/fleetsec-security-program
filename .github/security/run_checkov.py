@@ -22,6 +22,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, atomic_write_json, load_policy, make_finding, make_report, normalize_path  # noqa: E402
 
 TIMEOUT_SECONDS = 300
+LEGACY_EXCLUDED_PREFIXES = (
+    ".github/security/fixtures/",
+    ".security-config/",
+    "local/",
+    "Prueba/",
+    ".git/",
+)
 
 
 def find_checkov(preferred: str | None) -> str:
@@ -171,6 +178,26 @@ def fixture_case(name: str, is_unsafe: bool, expected_ids: list[str] | None, res
     return {"case": name, "expected": expected, "actual": actual or "clean", "ok": ok}
 
 
+def resolve_real_roots(repo: Path, cfg: dict) -> list[str]:
+    """Declared real Terraform roots; transitional discovery for the base-branch policy shape."""
+    declared = cfg.get("real_terraform_roots")
+    if declared is not None:
+        return [str(item) for item in declared]
+    found: set[str] = set()
+    for path in repo.rglob("*.tf"):
+        rel = normalize_path(path.relative_to(repo).as_posix())
+        if (
+            rel.startswith(LEGACY_EXCLUDED_PREFIXES)
+            or "/.terraform/" in f"/{rel}/"
+            or "/bin/" in f"/{rel}/"
+            or "/obj/" in f"/{rel}/"
+        ):
+            continue
+        found.add(normalize_path(path.parent.relative_to(repo).as_posix()))
+    return sorted(found)
+
+
+
 def terraform_files(root: Path) -> list[Path]:
     files = []
     for path in root.rglob("*.tf"):
@@ -246,9 +273,9 @@ def main() -> int:
                     errors.append(f"Checkov fixture {name} expected {case['expected']} but got {case['actual']}")
 
             # --- Real Terraform roots: all checks, blocking, never deferred ---------------------
-            roots = [str(x) for x in (cfg.get("real_terraform_roots") or [])]
+            roots = resolve_real_roots(repo, cfg)
             if not roots:
-                errors.append("no real Terraform root declared in policy")
+                errors.append("no real Terraform root declared or discovered")
             min_resources = int(cfg.get("min_real_resources") or 1)
             real_meta = {"status": "clean", "roots": [], "resources": 0, "passed": 0, "failed": 0, "skipped": 0}
             inline_skips: set[tuple[str, str]] = set()
