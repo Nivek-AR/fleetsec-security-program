@@ -97,3 +97,13 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "negative_ssh_port" {
+  description = "Port for the documented Checkov false-negative fixture. Required: no default so Checkov cannot resolve it in the module root; staging passes a Terraform expression that resolves to 22."
+  type        = number
+
+  validation {
+    condition     = var.negative_ssh_port >= 1 && var.negative_ssh_port <= 65535
+    error_message = "negative_ssh_port must be a valid TCP port."
+  }
+}
