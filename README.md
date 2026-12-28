@@ -636,6 +636,11 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   `cancel-in-progress: false`; se mantienen chequeos de SHA vigente/obsoleto y reconciliación
   periódica porque la cola tiene límite de 100 pendientes y el orden FIFO por espera no garantiza
   orden de inicio.
+- Runtime de Actions: todas las `uses:` se fijan por SHA completo con tag en comentario a releases
+  oficiales `runs.using: node24`: `actions/checkout` v5.1.0, `actions/setup-python` v6.3.0,
+  `actions/setup-dotnet` v5.4.0, `actions/cache/restore`/`save` v5.1.0, `actions/upload-artifact`
+  v6.0.0 y `actions/download-artifact` v7.0.0. No cambian las versiones de Node, .NET, Python ni las
+  imágenes de la aplicación; un test de workflows falla ante un pin node20 o un SHA incompleto.
 
 ### Controles
 

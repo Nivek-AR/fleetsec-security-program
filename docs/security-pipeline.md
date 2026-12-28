@@ -21,6 +21,16 @@ garantizado. Por eso se mantienen validaciones de SHA vigente/obsoleto, deduplic
 identificador estable y reconciliación periódica cada 15 min desde `main` sin depender de bloqueo de
 archivo local.
 
+### Runtime de las Actions
+
+Las Actions externas se fijan por SHA completo de 40 hex con el tag oficial en comentario y usan
+releases oficiales que declaran `runs.using: node24` (GitHub retiró Node 20 de los runners el
+23-09-2026): `actions/checkout` v5.1.0, `actions/setup-python` v6.3.0, `actions/setup-dotnet`
+v5.4.0, `actions/cache/restore`/`save` v5.1.0, `actions/upload-artifact` v6.0.0 y
+`actions/download-artifact` v7.0.0. El runtime de Node, .NET, Python y las imágenes de la aplicación
+no cambia. `test_workflows.py` falla si una Action vuelve a un pin node20 o pierde el SHA completo, y
+verifica el contrato de artefactos entre `security-scan.yml` y `policy-evaluator`.
+
 ## Jobs del escaneo y artefactos
 
 | Job | Herramienta / versión | Reporte | Control |
