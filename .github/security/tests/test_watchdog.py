@@ -2199,13 +2199,14 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
 
         api.watchdog_before_runs_page = transition_before_waiting_query
         api.dispatch_creates_run = False
-        plan = publish_policy.build_plan(
-            api,
-            self.policy,
-            "pull_request_review",
-            {"pull_request": {"number": BG5_PR}},
-            common.iso_now(),
-        )
+        with mock.patch.object(publish_policy, "utcnow", return_value=self.clock.now):
+            plan = publish_policy.build_plan(
+                api,
+                self.policy,
+                "pull_request_review",
+                {"pull_request": {"number": BG5_PR}},
+                self.iso(self.clock.now),
+            )
         self.assertEqual(plan["items"][0]["state"], "success")
         confirmations = publish_policy.dispatch_plan_confirmations(
             api, self.policy, plan, sleep_fn=lambda _seconds: None
