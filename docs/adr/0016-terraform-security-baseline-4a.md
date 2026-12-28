@@ -32,9 +32,12 @@ cumplimiento).
    S3 y CloudTrail) y `logs` (log group de Flow Logs). Las CMK de `rds` y `ecs` se crean en 4b con
    sus consumidores. Ninguna key policy usa `Principal "*"`; cada acceso de servicio queda restringido
    con las condiciones documentadas por AWS (matriz completa en `docs/terraform-baseline.md`). La
-   CMK `s3` conserva una política espejo conocida en `aws_kms_key.s3` para el gate del plan y aplica
-   en `aws_kms_key_policy.s3` la declaración requerida por la guía de CloudTrail
-   (`kms:DescribeKey` con el ARN concreto de la clave como `Resource`).
+   CMK `s3` tiene una sola key policy inline en `aws_kms_key.s3`, que el gate inspecciona directo.
+   La declaración requerida por la guía de CloudTrail usa `kms:DescribeKey` con `Resource: "*"`:
+   según la AWS KMS Developer Guide (*Creating a key policy → Elements in a key policy*,
+   `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`),
+   en una key policy el valor de `Resource` es `"*"`, que significa `"this KMS key"`; el asterisco
+   identifica la KMS key a la que está adjunta la policy.
 5. **Un bucket de logs con Object Lock.** Bucket `fleetsec-<env>-logs` con Block Public Access de
    bucket y de cuenta (4 flags), SSE-KMS con la CMK `s3` referenciada por ARN completo, versionado,
    lifecycle a Glacier a los 180 días, deny de tráfico sin TLS y Object Lock `COMPLIANCE` con
@@ -53,7 +56,8 @@ cumplimiento).
 8. **CloudTrail** multi-región, con validación de integridad de archivos, cifrado con la CMK `s3` y
    bucket policy con `aws:SourceArn` del trail. La key policy `s3` incluye las tres secciones
    requeridas por la guía oficial de CloudTrail: cifrado, descifrado y `kms:DescribeKey` para
-   `cloudtrail.amazonaws.com` con el ARN concreto de la clave y `aws:SourceArn` del trail.
+   `cloudtrail.amazonaws.com` con `Resource: "*"` (semántica de key policy de KMS, no un wildcard)
+   y `aws:SourceArn` del trail.
 9. **Política de contraseñas IAM** 14/90/24. "Sin claves de root activas" queda como N/A operativo
    en 4a y trazado a la regla Config de 4c.
 10. **Respeto de decisiones de 4b en la documentación:** CloudFront con VPC Origins y ALB interno;

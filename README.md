@@ -678,9 +678,11 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
   `validate`, `terraform test` con `mock_provider`, plan offline sin red (namespace sin interfaces) y
   el gate propio sobre `plan.json` con resolución de direcciones count/for_each, guardia de acciones
   create, asociaciones de capa, rutas privadas, NACL de data, SG por defecto, controles base por
-  instancia y excepciones exactas contra los valores del plan; fixtures positivos y negativos
-  (34 variantes más la raíz HCL `port-variable`, incluido el puerto por variable que Checkov no
-  detecta) y validación del resultado de Checkov sobre `port-variable` con código de salida real,
+  instancia y excepciones exactas contra los valores del plan (en key policies el `Resource: "*"`
+  exacto es semántica de KMS y no wildcard; en IAM/S3/trust sigue requiriendo excepción; `Principal:
+  "*"` bloqueado en todas), con al menos un fixture negativo por cada regla definida y test de
+  cobertura; fixtures positivos y negativos (47 variantes más la raíz HCL `port-variable`, incluido
+  el puerto por variable que Checkov no detecta) y validación del resultado de Checkov sobre `port-variable` con código de salida real,
   JSON completo y `resource_count > 0` (`docs/terraform-baseline.md`, ADR-0016 y ADR-0017); Checkov
   bloqueante sobre el Terraform real; Gitleaks 8.30.1
   en pre-commit local (`.pre-commit-config.yaml`, configuración solo del repo) y como gate del
@@ -775,10 +777,11 @@ código de los scanners en todo el pipeline; deuda B3-M01 IDs
 únicos en el lector, B3-M02 `available_for_other_workflows`, B3-M04 caché pip de `build-and-test`,
 B3-M05 límite propio de Issues (2.000, distinto del límite 1.000 de la API de búsqueda), B3-M06
 variables sin uso (`F841` ausente), B3-M08 supervisor para corridas del pipeline, B3-M09
-`workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador y B4-01..B4-03 del
+`workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador y B4-01..B4-05 del
 bloque 4a (retiro de la compatibilidad transitoria de `run_checkov.py` en 4b, rechazo del reporte
-`terraform` con `policy_source=head-candidate` cuando la base ya tiene `terraform_gate`, y retiro de
-los skips `CKV_AWS_252`/`CKV2_AWS_10` en 4c).
+`terraform` con `policy_source=head-candidate` cuando la base ya tiene `terraform_gate`, retiro de
+los skips `CKV_AWS_252`/`CKV2_AWS_10` en 4c, contratos recurso a recurso en el gate y procedencia
+ técnica del código de scanners).
 
 
 ## 9. Desafíos y próximos pasos

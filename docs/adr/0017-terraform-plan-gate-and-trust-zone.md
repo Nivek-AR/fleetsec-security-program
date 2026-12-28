@@ -42,25 +42,36 @@ autoridad de la rama base al gate nuevo.
    declaración `kms:DescribeKey` de CloudTrail. Con el mismo criterio, todo control base falla si el
    recurso falta o si cualquier instancia lo incumple. También falla si algún SG admite 0.0.0.0/0 o
    ::/0, si el SG default tiene reglas, si hay un wildcard en `Action`/`Resource` fuera de las
-   excepciones, si hay `AdministratorAccess`, si una key policy tiene `Principal AWS "*"`, si un
-   valor de seguridad queda desconocido sin tolerancia documentada o si un ARN de condición no
-   coincide con partición/región/cuenta del plan.
+   excepciones (en las key policies el `Resource: "*"` exacto no cuenta como wildcard porque
+   identifica la propia KMS key según la AWS KMS Developer Guide, mientras que en políticas IAM, de
+   S3 y de confianza sigue requiriendo excepción documentada), si hay `AdministratorAccess`, si una
+   key policy tiene `Principal AWS "*"`, si un valor de seguridad queda desconocido sin tolerancia
+   documentada o si un ARN de condición no coincide con partición/región/cuenta del plan.
 3. **Excepciones y tolerancias explícitas en `policy.json`:** cada excepción de wildcard declara
    servicio/tipo, `Sid`, `Effect`, acciones, recursos, condiciones y `expected_uses`; el gate expande
    los valores desde el propio plan (`account_id`, región, partición, `name_prefix` y ARNs que
    construye el módulo) y compara partición, servicio, región, cuenta y tipo de recurso
-   exactamente, con correspondencia uno a uno entre recursos y patrones independiente del orden; el
-   único wildcard de ARN de identificador admitido es el sufijo `vpc-flow-log/*` de la trust policy
-   de Flow Logs, con región, cuenta y `aws:SourceAccount` exactos. Cada valor desconocido tolerado
+   exactamente, con correspondencia uno a uno entre recursos y patrones independiente del orden.
+   En las key policies el `Resource: "*"` exacto es semántica de KMS (identifica la propia clave),
+   no un patrón de ARN y no requiere excepción; en IAM/S3/trust `Resource: "*"` sigue requiriendo
+   excepción. Los wildcards en `Action` (incluidos `kms:*` y `GenerateDataKey*`) requieren su
+   excepción exacta y `Principal: "*"` sigue bloqueado en todas. Los dos únicos patrones de ARN con
+   wildcard admitidos en condiciones son el sufijo `vpc-flow-log/*` de la trust policy de Flow Logs
+   (`vpc-flow-logs.amazonaws.com`, `sts:AssumeRole`, `aws:SourceAccount` exacto) y
+   `arn:aws:logs:<region>:<cuenta>:*` en la condición `ArnLike` de la entrega vía
+   `delivery.logs.amazonaws.com` (key policy y bucket policy, con `aws:SourceAccount` exacto), cada
+   uno con su fuente oficial en `docs/terraform-baseline.md`. Cada valor desconocido tolerado
    declara dirección, campos, predicado (referencia a la CMK del mismo plan o argumento ausente de
    la configuración) y razón. Las fuentes oficiales están en `docs/terraform-baseline.md`.
-4. **Fixtures del gate en cada PR:** 34 variantes sintéticas (2 positivas —el plan real y una
-excepción con recursos y patrones en orden invertido— y 32 negativas, una por regla, construidas
-sobre las direcciones expandidas reales del módulo con dos AZ e instancias `[0]` y `[1]`) más la raíz
-HCL `port-variable` que el CI planea offline: Checkov 3.4.17 no la detecta (falso negativo
-documentado por puerto no literal) y el gate la marca `SG_OPEN_WORLD`. El paso de Checkov sobre
-`port-variable` usa su código de salida real y exige JSON completo, resumen coherente con
-`resource_count > 0`, cero `parsing_errors`, código 0 y cero hallazgos; la evidencia conserva el
+4. **Fixtures del gate en cada PR:** 47 variantes sintéticas (2 positivas —el plan real con
+`Resource: "*"` en las key policies y una excepción con recursos y patrones en orden invertido— y 45
+negativas, con al menos una por regla definida en el gate y conjunto exacto de reglas esperadas,
+construidas sobre las direcciones expandidas reales del módulo con dos AZ e instancias `[0]` y `[1]`)
+más la raíz HCL `port-variable` que el CI planea offline: Checkov 3.4.17 no la detecta (falso
+negativo documentado por puerto no literal) y el gate la marca `SG_OPEN_WORLD`. Un test falla si
+alguna regla definida en `terraform_gate.py` no tiene un fixture negativo que la dispare. El paso de
+Checkov sobre `port-variable` usa su código de salida real y exige JSON completo, resumen coherente
+con `resource_count > 0`, cero `parsing_errors`, código 0 y cero hallazgos; la evidencia conserva el
 código real y la salida completa.
 5. **Checkov bloqueante sobre el Terraform real:** todos los checks de AWS (sin `--check`) sobre las
    raíces declaradas; clasificación por ejecución en hallazgos / sin hallazgos / error (código de
@@ -121,3 +132,6 @@ del job `terraform` y de `security-policy`, y cerrar el PR sin merge.
   (`account_id`, región, partición, `name_prefix` y ARNs que construye el módulo); la correspondencia
   de recursos es uno a uno e independiente del orden. Agregar un servicio, ARN o condición nueva
   exige actualizar `policy.json`/el gate de forma explícita; el gate falla cerrado, no en silencio.
+- Deuda registrada como B4-04: los contratos recurso a recurso (bucket→CMK, Flow Logs→destino y rol,
+  CloudTrail→bucket, cobertura completa de lifecycle y deny TLS, matriz CMK→consumidor) hoy los
+  aserta `terraform test`; el gate cubre las invariantes genéricas.

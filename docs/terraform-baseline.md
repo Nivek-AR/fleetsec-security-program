@@ -28,14 +28,14 @@ Fijado: `required_version = "= 1.17.3"`, `version = "= 6.75.0"`, lockfiles commi
 
 | Archivo | Recursos |
 |---|---|
-| `modules/security-baseline/kms.tf` | `aws_kms_key.s3` + alias + `aws_kms_key_policy.s3` (política aplicada con el ARN concreto de la clave en la declaración DescribeKey de CloudTrail), `aws_kms_key.logs` + alias; rotación anual (`enable_key_rotation = true`); key policies con `jsonencode` |
+| `modules/security-baseline/kms.tf` | `aws_kms_key.s3` + alias y `aws_kms_key.logs` + alias; una sola key policy inline en cada `aws_kms_key` (con `Resource: "*"` en todas las declaraciones, semántica de KMS), rotación anual (`enable_key_rotation = true`) y policies con `jsonencode` |
 | `modules/security-baseline/iam.tf` | `aws_iam_account_password_policy.main` (14/90/24), `aws_iam_role.flow_logs` + `aws_iam_role_policy.flow_logs` |
 | `modules/security-baseline/s3.tf` | `aws_s3_account_public_access_block.main` (4 flags), bucket de logs (`object_lock_enabled`), versionado, BPA del bucket, ownership `BucketOwnerEnforced`, SSE-KMS, lifecycle a Glacier 180 días, Object Lock `COMPLIANCE`, bucket policy |
 | `modules/security-baseline/cloudtrail.tf` | `aws_cloudtrail.main` multi-región, validación de integridad, CMK, bucket de logs |
 | `modules/security-baseline/vpc.tf` | VPC, IGW, subredes public/app/data en las AZ de `az_ids`, route tables (sólo la pública tiene ruta a IGW), `aws_default_security_group.default` sin reglas, `aws_network_acl.data` sin reglas (deny all) |
 | `modules/security-baseline/flow_logs.tf` | `aws_cloudwatch_log_group.flow_logs` (CMK, retención), `aws_flow_log.cloudwatch` (rol), `aws_flow_log.s3` (sin rol) |
 | `modules/security-baseline/locals.tf` | ARNs determinísticos desde `account_id`, `aws_region` y `name_prefix` para que las policies queden conocidas en el plan |
-| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 24 pruebas con `mock_provider "aws"` (sin credenciales): cada control, la declaración DescribeKey de CloudTrail, asociaciones de capa, tablas app/data sin rutas, NACL de data exacta, SG por defecto sin reglas y cada validación variable |
+| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 24 pruebas con `mock_provider "aws"` (sin credenciales): cada control, la declaración DescribeKey de CloudTrail con `Resource: "*"` (semántica de key policy de KMS), asociaciones de capa, tablas app/data sin rutas, NACL de data exacta, SG por defecto sin reglas y cada validación variable |
 | `infra/staging/` | raíz de staging que llama al módulo; sin backend ni data sources |
 
 ## Matriz CMK → consumidores → condiciones
@@ -48,10 +48,10 @@ consumidor en este mismo PR.
 | `s3` | `aws_s3_bucket_server_side_encryption_configuration.logs` (bucket de logs, `kms_master_key_id` por ARN completo, `bucket_key_enabled = false`) | Uso por S3 con la identidad que escribe; sin `Principal "*"` | AWS CloudWatch Logs, *Logs sent to Amazon S3 → Amazon S3 bucket server-side encryption* (`https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html#AWS-logs-SSE-KMS-S3`) |
 | `s3` | Entrega de Flow Logs a S3 (`delivery.logs.amazonaws.com`) | `StringEquals aws:SourceAccount`, `ArnLike aws:SourceArn = arn:aws:logs:<region>:<cuenta>:*` | `flow-logs-s3-cmk-policy.md` → misma sección anterior; `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html#AWS-logs-SSE-KMS-S3` |
 | `s3` | CloudTrail (cifrado de log y digest y descifrado) | `StringEquals aws:SourceArn = arn:aws:cloudtrail:<region>:<cuenta>:trail/<trail>`, `StringLike kms:EncryptionContext:aws:cloudtrail:arn = <trail ARN exacto>`; acciones `kms:GenerateDataKey`, `kms:GenerateDataKeyWithoutPlaintext` y `kms:Decrypt` separadas | `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html#create-kms-key-policy-for-cloudtrail-encrypt` y `#create-kms-key-policy-for-cloudtrail-decrypt` |
-| `s3` | CloudTrail (describir la clave; declaración requerida por la guía oficial) | `Principal Service cloudtrail.amazonaws.com`, `Action kms:DescribeKey`, `Resource` = ARN concreto de la clave (`aws_kms_key.s3.arn`) y `StringEquals aws:SourceArn = <trail ARN>` | `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html#create-kms-key-policy-for-cloudtrail-describe` (*Enable CloudTrail to describe KMS key properties*) |
+| `s3` | CloudTrail (describir la clave; declaración requerida por la guía oficial) | `Principal Service cloudtrail.amazonaws.com`, `Action kms:DescribeKey`, `Resource: "*"` y `StringEquals aws:SourceArn = <trail ARN>`. En una key policy `Resource: "*"` significa esta KMS key (AWS KMS Developer Guide, *Creating a key policy → Elements in a key policy*, `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`: *"In a key policy, the value of the Resource element is \"*\", which means \"this KMS key.\" The asterisk (\"*\") identifies the KMS key to which the key policy is attached."*) | `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html#create-kms-key-policy-for-cloudtrail-describe` (*Enable CloudTrail to describe KMS key properties*) |
 | `logs` | `aws_cloudwatch_log_group.flow_logs` (servicio CloudWatch Logs) | `ArnEquals kms:EncryptionContext:aws:logs:arn = <ARN del log group>` | `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg` |
 | `logs` | `aws_iam_role.flow_logs` (principal que llama `PutLogEvents`) | `StringEquals kms:ViaService = logs.<region>.amazonaws.com`, `ArnEquals kms:EncryptionContext:aws:logs:arn = <ARN del log group>` | `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-caller` |
-| `s3` y `logs` | Administración de la propia clave (raíz de la cuenta) | `Principal: arn:aws:iam::<cuenta>:root`, `Action: kms:*`, `Resource: "*"` (la propia clave) | ejemplo de key policy de `encrypt-log-data-kms.html#cmk-permissions-lg` |
+| `s3` y `logs` | Administración de la propia clave (raíz de la cuenta) | `Principal: arn:aws:iam::<cuenta>:root`, `Action: kms:*`, `Resource: "*"` (la propia clave según AWS KMS Developer Guide, *Creating a key policy → Elements in a key policy*, `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`) | ejemplo de key policy de `encrypt-log-data-kms.html#cmk-permissions-lg` |
 
 Acciones KMS enumeradas sin comodines (`kms:Encrypt`, `kms:Decrypt`, `kms:ReEncryptFrom`,
 `kms:ReEncryptTo`, `kms:GenerateDataKey`, `kms:GenerateDataKeyWithoutPlaintext`, `kms:DescribeKey`)
@@ -62,13 +62,15 @@ para trails las secciones requeridas son (1) permiso de cifrado `kms:GenerateDat
 `aws:SourceArn` y `kms:EncryptionContext:aws:cloudtrail:arn`, (2) permiso de descifrado
 `kms:Decrypt` y (3) habilitar a CloudTrail a describir la clave con la declaración
 `AllowCloudTrailAccess`/`AllowCloudTrailDescribeKey` (`kms:DescribeKey`,
-`Principal Service cloudtrail.amazonaws.com`, `Resource` = ARN concreto de la clave,
-`StringEquals aws:SourceArn` del trail). Las tres están presentes. Terraform no permite que
-`aws_kms_key.s3.policy` referencie su propio `arn` (bloque autorreferencial); por eso la política
-conocida en el plan se mantiene como espejo en `aws_kms_key.s3` (con `Resource: "*"` en DescribeKey,
-tolerado por el gate y verificado por `terraform test`) y la política aplicada por
-`aws_kms_key_policy.s3` sustituye ese `Resource` por `aws_kms_key.s3.arn` concreto, con
-`StringEquals aws:SourceArn` del trail.
+`Principal Service cloudtrail.amazonaws.com`, `StringEquals aws:SourceArn` del trail y
+`Resource: "*"`). Las tres están presentes en la única key policy inline de `aws_kms_key.s3`.
+`Resource: "*"` no es un wildcard en una key policy: la AWS KMS Developer Guide
+(*Creating a key policy → Elements in a key policy*,
+`https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`)
+dice que en una key policy el valor de `Resource` es `"*"`, que significa `"this KMS key"`, y el
+asterisco identifica la KMS key a la que está adjunta la policy. No hay política espejo ni
+`aws_kms_key_policy` separado: el gate inspecciona directamente el `policy` de `aws_kms_key.s3` y
+`terraform test` aserta `Resource == "*"` en `AllowCloudTrailDescribeKey`.
 
 Decisiones asociadas:
 
@@ -79,15 +81,32 @@ Decisiones asociadas:
   validada) compartido por Flow Logs (destino S3) y CloudTrail; ambos con prefijo `AWSLogs/<cuenta>/*`.
 - **ARNs de policy construidos desde variables validadas**: los valores de las políticas quedan
   conocidos en el plan; los únicos ARNs que el provider calcula son los de las CMK (tolerados con
-  referencia explícita, ver abajo). La política aplicada de la CMK `s3` se actualiza con
-  `aws_kms_key_policy.s3` para poner el ARN concreto en `DescribeKey`; el gate verifica la política
-  espejo conocida y tolera el `policy` calculado de `aws_kms_key_policy.s3` con referencia a
-  `aws_kms_key.s3.arn`.
-- **Condition ARNs exactos**: la condición `kms:EncryptionContext:aws:cloudtrail:arn` usa el ARN
-  exacto del trail (sin wildcard de región ni de nombre), de modo que el único wildcard de ARN de
-  identificador admitido es el sufijo `vpc-flow-log/*` de la trust policy de Flow Logs; los
-  wildcards de recurso documentados por AWS (`AWSLogs/<cuenta>/*`, `log-group:*` y
-  `arn:aws:logs:<region>:<cuenta>:*`) se comparan como cadenas exactas construidas por el módulo.
+  referencia explícita, ver abajo). Las key policies viven inline en `aws_kms_key.s3` y
+  `aws_kms_key.logs` y el gate las inspecciona directamente.
+- **Condition ARNs y wildcards admitidos**: la condición `kms:EncryptionContext:aws:cloudtrail:arn`
+  usa el ARN exacto del trail (sin wildcard de región ni de nombre). Los dos únicos patrones de ARN
+  con wildcard legítimos, cada uno ligado a su declaración, principal, acciones y
+  `aws:SourceAccount` exactos, son: (1) el sufijo `vpc-flow-log/*` en la trust policy de Flow Logs
+  (`VpcFlowLogsAssumeRole`, `Principal Service vpc-flow-logs.amazonaws.com`, `Action
+  sts:AssumeRole`, `StringEquals aws:SourceAccount = <cuenta>`, `ArnLike aws:SourceArn =
+  arn:aws:ec2:<región>:<cuenta>:vpc-flow-log/*`; fuente:
+  `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html`); y (2) el alcance
+  `arn:aws:logs:<región>:<cuenta>:*` en la condición `ArnLike` de la entrega vía
+  `delivery.logs.amazonaws.com`, presente en la key policy `s3` (`AllowVendedLogsDeliveryToS3`:
+  `Principal Service delivery.logs.amazonaws.com`, acciones KMS de la lista sin comodines,
+  `StringEquals aws:SourceAccount = <cuenta>`, `ArnLike aws:SourceArn =
+  arn:aws:logs:<región>:<cuenta>:*`; fuente:
+  `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html#AWS-logs-SSE-KMS-S3`)
+  y en la bucket policy (`AWSLogDeliveryAclCheck`: `Principal Service
+  delivery.logs.amazonaws.com`, acciones `s3:GetBucketAcl` y `s3:ListBucket`; y
+  `AWSLogDeliveryWrite`: mismo principal, acción `s3:PutObject` con `s3:x-amz-acl =
+  bucket-owner-full-control`; ambas con `StringEquals aws:SourceAccount = <cuenta>` y el mismo
+  `ArnLike aws:SourceArn = arn:aws:logs:<región>:<cuenta>:*`; fuentes:
+  `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-permissions.html` y
+  `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-and-resource-policy.html#AWS-logs-infrastructure-S3`).
+  Los wildcards de recurso documentados por AWS (`AWSLogs/<cuenta>/*` y `log-group:*`) se comparan
+  como cadenas exactas construidas por el módulo. El `Resource: "*"` de las key policies se
+  documenta aparte como semántica de KMS y no como patrón de ARN.
 
 ## Flow Logs: entrega documentada
 
@@ -105,9 +124,11 @@ Decisiones asociadas:
   según `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-s3-bucket-policy-for-cloudtrail.html`.
 - Key policy `s3` con las tres secciones requeridas por
   `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html`:
-  cifrado, descifrado y `kms:DescribeKey` para `cloudtrail.amazonaws.com` con `Resource` = ARN
-  concreto de la CMK y `StringEquals aws:SourceArn` del trail; `terraform test` aserta la declaración
-  describir y las secciones requeridas.
+  cifrado, descifrado y `kms:DescribeKey` para `cloudtrail.amazonaws.com` con `Resource: "*"`
+  (AWS KMS Developer Guide, *Creating a key policy → Elements in a key policy*:
+  `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`)
+  y `StringEquals aws:SourceArn` del trail; `terraform test` aserta la declaración describir y las
+  secciones requeridas.
 
 ## Excepciones a wildcards (lista explícita en `.github/security/policy.json` → `terraform_gate.wildcard_exceptions`)
 
@@ -116,29 +137,35 @@ Toda `Action` o `Resource` con `*`/`?` en una policy del plan debe coincidir con
 declara `expected_uses`. Una excepción no usada o usada de más falla. Desde la ronda de corrección,
 los valores de recursos y condiciones son plantillas que el gate expande con los valores del propio
 plan (`account_id`, región, partición, `name_prefix` y ARNs que construye el módulo); partición,
-servicio, región, cuenta y tipo de recurso se comparan exactamente, la correspondencia entre
-recursos y patrones es uno a uno e independiente del orden, y el único wildcard de ARN de
-identificador admitido es el sufijo `vpc-flow-log/*` de la trust policy de Flow Logs, con región,
-cuenta y `aws:SourceAccount` exactos.
+servicio, región, cuenta y tipo de recurso se comparan exactamente y la correspondencia entre
+recursos y patrones es uno a uno e independiente del orden. En las key policies el valor exacto
+`Resource: "*"` no se trata como wildcard porque identifica exclusivamente la KMS key a la que está
+adjunta la policy (AWS KMS Developer Guide, *Creating a key policy → Elements in a key policy*,
+`https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`);
+sí se tratan como wildcard los `Resource` con `*`/`?` que no sean `"*"` exacto y todas las
+`Action` con `*`/`?` (incluidos `kms:*` y `GenerateDataKey*`). En políticas IAM, de S3 y de confianza,
+`Resource: "*"` sigue requiriendo una excepción documentada. `Principal: "*"` sigue bloqueado en
+todas las policies en declaraciones `Allow` (y en cualquier declaración de key policy). Por eso se
+eliminaron las excepciones que existían sólo por `Resource: "*"` en key policies; quedan las
+siguientes, todas por `Action` o `Resource` con wildcard real o por `Resource: "*"` de una política
+IAM:
 
-| Id | Dónde | Wildcard | Condiciones | Fuente |
+| Id | Dónde | Wildcard admitido | Condiciones | Fuente |
 |---|---|---|---|---|
-| `kms-key-administration` | key policy, `Sid: KeyAdministration` | `kms:*` / `Resource "*"` | ninguna (Principal raíz de cuenta) | `encrypt-log-data-kms.html#cmk-permissions-lg` |
-| `kms-cloudtrail-encrypt` | key policy `s3`, `AllowCloudTrailEncryptLogs` | `Resource "*"` | `aws:SourceArn` y `kms:EncryptionContext:aws:cloudtrail:arn` = ARN exacto del trail | `create-kms-key-policy-for-cloudtrail.html#create-kms-key-policy-for-cloudtrail-encrypt` |
-| `kms-cloudtrail-decrypt` | key policy `s3`, `AllowCloudTrailDecryptLogs` | `Resource "*"` | idem | `…#create-kms-key-policy-for-cloudtrail-decrypt` |
-| `kms-cloudtrail-describe` | key policy `s3` (espejo del plan), `AllowCloudTrailDescribeKey` | `Resource "*"` | `StringEquals aws:SourceArn` = ARN exacto del trail | `…#create-kms-key-policy-for-cloudtrail-describe` |
-| `kms-vended-logs-delivery-s3` | key policy `s3`, `AllowVendedLogsDeliveryToS3` | `Resource "*"` | `aws:SourceAccount`, `ArnLike aws:SourceArn` | `AWS-logs-and-resource-policy.html#AWS-logs-SSE-KMS-S3` |
-| `kms-logs-service-encryption-context` | key policy `logs`, `AllowCloudWatchLogsService` | `Resource "*"` | `ArnEquals kms:EncryptionContext:aws:logs:arn` | `encrypt-log-data-kms.html#cmk-permissions-lg` |
-| `kms-logs-flow-logs-role` | key policy `logs`, `AllowFlowLogsRole` | `Resource "*"` | `kms:ViaService`, `kms:EncryptionContext:aws:logs:arn` | `encrypt-log-data-kms.html#cmk-permissions-caller` |
-| `s3-deny-insecure-transport` | bucket policy, `DenyInsecureTransport` (`Effect: Deny`) | `s3:*`, recursos `bucket` y `bucket/*` | `Bool aws:SecureTransport = false` | `example-bucket-policies.html#example-bucket-policies-use-case-HTTP-HTTPS-1` |
-| `s3-cloudtrail-write` | bucket policy, `AWSCloudTrailWrite` | `arn:aws:s3:::*/AWSLogs/*/*` | `s3:x-amz-acl`, `aws:SourceArn` | `create-s3-bucket-policy-for-cloudtrail.html` |
-| `s3-vended-logs-delivery-write` | bucket policy, `AWSLogDeliveryWrite` | `arn:aws:s3:::*/AWSLogs/*/*` | `s3:x-amz-acl`, `aws:SourceAccount`, `ArnLike aws:SourceArn` | `flow-logs-s3-permissions.html` |
-| `iam-flow-logs-log-streams` | rol de Flow Logs, `AllowLogStreamWrites` | `log-group:/fleetsec-staging/vpc-flow-logs:*` | ninguna | `flow-logs-iam-role.html` |
-| `iam-flow-logs-describe-groups` | rol de Flow Logs, `AllowDescribeLogGroups` | `Resource "*"` | ninguna (`logs:DescribeLogGroups` no admite recurso) | `flow-logs-iam-role.html` |
+| `kms-key-administration` | key policy, `Sid: KeyAdministration` | `Action: kms:*` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `encrypt-log-data-kms.html#cmk-permissions-lg` |
+| `s3-deny-insecure-transport` | bucket policy, `DenyInsecureTransport` (`Effect: Deny`) | `Action: s3:*` y recursos `bucket`/`bucket/*` | `Bool aws:SecureTransport = false` | `example-bucket-policies.html#example-bucket-policies-use-case-HTTP-HTTPS-1` |
+| `s3-cloudtrail-write` | bucket policy, `AWSCloudTrailWrite` | `Resource: arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*` | `s3:x-amz-acl`, `aws:SourceArn` | `create-s3-bucket-policy-for-cloudtrail.html` |
+| `s3-vended-logs-delivery-write` | bucket policy, `AWSLogDeliveryWrite` | `Resource: arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*` | `s3:x-amz-acl`, `aws:SourceAccount`, `ArnLike aws:SourceArn` | `flow-logs-s3-permissions.html` |
+| `iam-flow-logs-log-streams` | rol de Flow Logs, `AllowLogStreamWrites` | `Resource: <log-group>:*` | ninguna | `flow-logs-iam-role.html` |
+| `iam-flow-logs-describe-groups` | rol de Flow Logs, `AllowDescribeLogGroups` | `Resource: "*"` en política IAM | ninguna (`logs:DescribeLogGroups` no admite recurso) | `flow-logs-iam-role.html` |
 
-En las key policies, `Resource "*"` significa la propia clave (AWS KMS no admite otro recurso para
-sus propias declaraciones). El `Deny` de TLS usa `Principal "*"`, permitido por el gate sólo en
-declaraciones `Deny`; en un `Allow` un principal wildcard falla (`WILDCARD_PRINCIPAL`).
+Además de `Resource: "*"` en key policies (semántica de KMS, documentada aparte y no un patrón de
+ARN), los únicos patrones de ARN con wildcard admitidos en condiciones son los dos documentados
+arriba: `vpc-flow-log/*` en la trust policy de Flow Logs y `arn:aws:logs:<región>:<cuenta>:*` en la
+condición `ArnLike` de la entrega vía `delivery.logs.amazonaws.com`. Cualquier otro wildcard en una
+condición falla con `ARN_WILDCARD_NOT_ALLOWED`. El `Deny` de TLS usa `Principal "*"`, permitido por
+el gate sólo en declaraciones `Deny`; en un `Allow` un principal wildcard falla con
+`WILDCARD_PRINCIPAL` y en una key policy con `KEY_POLICY_WILDCARD_PRINCIPAL`.
 
 ## Valores desconocidos tolerados (lista explícita en `terraform_gate.tolerated_unknowns`)
 
@@ -150,7 +177,6 @@ declaraciones `Deny`; en un `Allow` un principal wildcard falla (`WILDCARD_PRINC
 | `module.security_baseline.aws_default_security_group.default` | `ingress`, `egress` | `ingress`/`egress` ausentes de la configuración | el provider calcula las reglas; Terraform las elimina todas cuando no se declara bloque |
 | `module.security_baseline.aws_network_acl.data` | `ingress`, `egress` | `ingress`/`egress` ausentes de la configuración | NACL de data sin reglas (deny all) |
 | `module.security_baseline.aws_iam_role.flow_logs` | `managed_policy_arns` | `managed_policy_arns` ausente de la configuración | sin políticas administradas adjuntas |
-| `module.security_baseline.aws_kms_key_policy.s3` | `policy` | referencia `aws_kms_key.s3.arn` | política aplicada con el ARN concreto de la CMK en `DescribeKey`; la política espejo sobre `aws_kms_key.s3` se revisa declaración por declaración |
 
 Cualquier otro valor de seguridad desconocido (`after_unknown`) falla con `UNKNOWN_SECURITY_VALUE`.
 
@@ -193,11 +219,16 @@ referencia al bucket; existe el public access block de cuenta con los 4 flags; e
 el recurso falta o si cualquier instancia lo incumple.
 
 Fixtures propios (`.github/security/fixtures/terraform-gate/manifest.json` +
-`.github/security/terraform_gate_fixtures.py`): 34 variantes (2 positivas: el plan real y una
-excepción con recursos y patrones en orden invertido; 32 negativas, una por regla nueva o existente,
-construidas sobre las direcciones expandidas reales del módulo con dos AZ e instancias `[0]` y `[1]`),
-más la raíz HCL `port-variable` que el CI planea offline: Checkov 3.4.17 **no** la detecta
-(0 hallazgos) y el gate la marca `SG_OPEN_WORLD` (el puerto se resuelve a 22 en el plan).
+`.github/security/terraform_gate_fixtures.py`): 47 variantes (2 positivas: el plan real con
+`Resource: "*"` en las key policies y una excepción con recursos y patrones en orden invertido; 45
+negativas, con al menos una por cada regla definida en el gate y conjunto exacto de reglas
+esperadas, construidas sobre las direcciones expandidas reales del módulo con dos AZ e instancias
+`[0]` y `[1]`), más la raíz HCL `port-variable` que el CI planea offline: Checkov 3.4.17 **no** la
+detecta (0 hallazgos) y el gate la marca `SG_OPEN_WORLD` (el puerto se resuelve a 22 en el plan).
+Un test unitario recorre todas las reglas definidas en `terraform_gate.py` y falla si alguna no
+tiene un fixture negativo que la dispare con el conjunto exacto esperado. Entre los negativos están
+`Principal "*"` en key policy (`KEY_POLICY_WILDCARD_PRINCIPAL`), acción wildcard no autorizada en
+key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILDCARD_NOT_ALLOWED`).
 
 ## Checkov sobre el Terraform real
 
