@@ -1,0 +1,20 @@
+run_id=52367882570
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52367882570
+head_sha=8b9d95ee2b3be60b427a9355ae773122b5629a2b
+conclusion=success
+started_at=2026-12-28T19:23:15Z
+updated_at=2026-12-28T19:25:09Z
+jobs:
+  trivy-image	success	2026-12-28T19:23:21Z	2026-12-28T19:24:05Z
+  gitleaks	success	2026-12-28T19:23:33Z	2026-12-28T19:23:46Z
+  terraform	success	2026-12-28T19:23:22Z	2026-12-28T19:24:34Z
+  expected-detection	success	2026-12-28T19:23:21Z	2026-12-28T19:23:40Z
+  trivy-fs	success	2026-12-28T19:23:37Z	2026-12-28T19:23:50Z
+  image-pin-check	success	2026-12-28T19:23:22Z	2026-12-28T19:23:31Z
+  semgrep	success	2026-12-28T19:23:22Z	2026-12-28T19:23:44Z
+  checkov	success	2026-12-28T19:23:21Z	2026-12-28T19:24:00Z
+  build-and-test	success	2026-12-28T19:23:21Z	2026-12-28T19:23:57Z
+  python-static	success	2026-12-28T19:23:22Z	2026-12-28T19:23:32Z
+  dast-zap	success	2026-12-28T19:23:22Z	2026-12-28T19:24:53Z
+  sbom	success	2026-12-28T19:23:21Z	2026-12-28T19:23:35Z
+  policy-evaluator	success	2026-12-28T19:24:59Z	2026-12-28T19:25:08Z

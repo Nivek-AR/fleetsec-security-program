@@ -1,0 +1,336 @@
+{
+  "blocking": [],
+  "commit": "8b9d95ee2b3be60b427a9355ae773122b5629a2b",
+  "complete": true,
+  "errors": [],
+  "findings": [],
+  "generated_at": "2026-12-28T19:24:27Z",
+  "metadata": {
+    "checkov_port_variable": {
+      "failed_checks": [],
+      "returncode": 0,
+      "summary": {
+        "checkov_version": "3.4.17",
+        "failed": 0,
+        "parsing_errors": 0,
+        "passed": 2,
+        "resource_count": 1,
+        "skipped": 0
+      }
+    },
+    "fixtures": [
+      {
+        "actual_rules": [],
+        "case": "positive",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "complete 4a baseline plan passes every gate rule",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "case": "port-22-literal",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "match": "exact",
+        "note": "literal port 22 open to 0.0.0.0/0",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "case": "port-variable",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "match": "exact",
+        "note": "plan resolves var.ssh_port=22; Checkov 3.4.17 misses it",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "case": "sg-open-ipv6",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "match": "exact",
+        "note": "IPv6 ::/0 ingress on 22",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "DEFAULT_SG_HAS_RULES"
+        ],
+        "case": "default-sg-rules",
+        "expect": "fail",
+        "expected_rules": [
+          "DEFAULT_SG_HAS_RULES"
+        ],
+        "match": "exact",
+        "note": "default security group with rules",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NACL_DATA_HAS_RULES"
+        ],
+        "case": "nacl-data-rules",
+        "expect": "fail",
+        "expected_rules": [
+          "NACL_DATA_HAS_RULES"
+        ],
+        "match": "exact",
+        "note": "data tier NACL with an allow rule",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "wildcard-action",
+        "expect": "fail",
+        "expected_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Action s3:* outside the exception list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "wildcard-resource",
+        "expect": "fail",
+        "expected_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Resource * outside the exception list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ADMINISTRATOR_ACCESS"
+        ],
+        "case": "administrator-access",
+        "expect": "fail",
+        "expected_rules": [
+          "ADMINISTRATOR_ACCESS"
+        ],
+        "match": "exact",
+        "note": "AdministratorAccess attached",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "KEY_POLICY_WILDCARD_PRINCIPAL"
+        ],
+        "case": "key-policy-wildcard-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "KEY_POLICY_WILDCARD_PRINCIPAL"
+        ],
+        "match": "exact",
+        "note": "key policy Principal AWS *",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "UNKNOWN_SECURITY_VALUE"
+        ],
+        "case": "unknown-security-value",
+        "expect": "fail",
+        "expected_rules": [
+          "UNKNOWN_SECURITY_VALUE"
+        ],
+        "match": "exact",
+        "note": "security group rules unknown at plan without tolerance",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "PASSWORD_POLICY_WEAK"
+        ],
+        "case": "password-policy-weak",
+        "expect": "fail",
+        "expected_rules": [
+          "PASSWORD_POLICY_WEAK"
+        ],
+        "match": "exact",
+        "note": "max_password_age 365 instead of 90",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "PUBLIC_ACCESS_BLOCK_INCOMPLETE"
+        ],
+        "case": "bpa-flag",
+        "expect": "fail",
+        "expected_rules": [
+          "PUBLIC_ACCESS_BLOCK_INCOMPLETE"
+        ],
+        "match": "exact",
+        "note": "bucket public access block flag false",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "KMS_ROTATION_DISABLED"
+        ],
+        "case": "kms-rotation",
+        "expect": "fail",
+        "expected_rules": [
+          "KMS_ROTATION_DISABLED"
+        ],
+        "match": "exact",
+        "note": "key rotation disabled",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "IGW_ROUTE_NOT_PUBLIC"
+        ],
+        "case": "igw-route-app",
+        "expect": "fail",
+        "expected_rules": [
+          "IGW_ROUTE_NOT_PUBLIC"
+        ],
+        "match": "exact",
+        "note": "internet route attached to app route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "FLOW_LOGS_MISSING"
+        ],
+        "case": "flow-logs-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "FLOW_LOGS_MISSING"
+        ],
+        "match": "exact",
+        "note": "S3 flow log missing",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_TLS_DENY_MISSING",
+          "WILDCARD_EXCEPTION_MISMATCH"
+        ],
+        "case": "tls-deny-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_TLS_DENY_MISSING",
+          "WILDCARD_EXCEPTION_MISMATCH"
+        ],
+        "match": "exact",
+        "note": "TLS deny statement removed; the deny wildcard exception becomes unused",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDTRAIL_HARDENING"
+        ],
+        "case": "cloudtrail-multi-region-false",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDTRAIL_HARDENING"
+        ],
+        "match": "exact",
+        "note": "trail not multi-region",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "FLOW_LOGS_MISSING",
+          "PASSWORD_POLICY_WEAK",
+          "PUBLIC_ACCESS_BLOCK_INCOMPLETE",
+          "S3_LIFECYCLE_MISSING",
+          "S3_OBJECT_LOCK_MISSING",
+          "S3_SSE_MISSING",
+          "S3_TLS_DENY_MISSING",
+          "S3_VERSIONING_MISSING",
+          "SG_OPEN_WORLD",
+          "SUBNET_TIER_COVERAGE",
+          "WILDCARD_EXCEPTION_MISMATCH"
+        ],
+        "case": "hcl-port-variable",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "match": "contains",
+        "note": "committed HCL root planned offline in CI; Checkov 3.4.17 reports zero failed checks for it",
+        "ok": true
+      }
+    ],
+    "mode": "plan",
+    "policy_source": "head-candidate",
+    "resources_by_type": {
+      "aws_cloudtrail": 1,
+      "aws_cloudwatch_log_group": 1,
+      "aws_default_security_group": 1,
+      "aws_flow_log": 2,
+      "aws_iam_account_password_policy": 1,
+      "aws_iam_role": 1,
+      "aws_iam_role_policy": 1,
+      "aws_internet_gateway": 1,
+      "aws_kms_alias": 2,
+      "aws_kms_key": 2,
+      "aws_network_acl": 1,
+      "aws_route": 1,
+      "aws_route_table": 3,
+      "aws_route_table_association": 6,
+      "aws_s3_account_public_access_block": 1,
+      "aws_s3_bucket": 1,
+      "aws_s3_bucket_lifecycle_configuration": 1,
+      "aws_s3_bucket_object_lock_configuration": 1,
+      "aws_s3_bucket_ownership_controls": 1,
+      "aws_s3_bucket_policy": 1,
+      "aws_s3_bucket_public_access_block": 1,
+      "aws_s3_bucket_server_side_encryption_configuration": 1,
+      "aws_s3_bucket_versioning": 1,
+      "aws_subnet": 6,
+      "aws_vpc": 1
+    },
+    "resources_checked": 40,
+    "status": "clean",
+    "tolerated_unknowns_used": [
+      "module.security_baseline.aws_cloudtrail.main#kms_key_id",
+      "module.security_baseline.aws_cloudwatch_log_group.flow_logs#kms_key_id",
+      "module.security_baseline.aws_default_security_group.default#egress",
+      "module.security_baseline.aws_default_security_group.default#ingress",
+      "module.security_baseline.aws_iam_role.flow_logs#managed_policy_arns",
+      "module.security_baseline.aws_network_acl.data#egress",
+      "module.security_baseline.aws_network_acl.data#ingress",
+      "module.security_baseline.aws_s3_bucket_server_side_encryption_configuration.logs#rule"
+    ],
+    "wildcard_exceptions_used": {
+      "iam-flow-logs-describe-groups": 1,
+      "iam-flow-logs-log-streams": 1,
+      "kms-cloudtrail-decrypt": 1,
+      "kms-cloudtrail-encrypt": 1,
+      "kms-key-administration": 2,
+      "kms-logs-flow-logs-role": 1,
+      "kms-logs-service-encryption-context": 1,
+      "kms-vended-logs-delivery-s3": 1,
+      "s3-cloudtrail-write": 1,
+      "s3-deny-insecure-transport": 1,
+      "s3-vended-logs-delivery-write": 1
+    }
+  },
+  "schema": "fleetsec.scan-report.v1",
+  "tool": "terraform-gate",
+  "tool_version": "terraform-gate-1"
+}
