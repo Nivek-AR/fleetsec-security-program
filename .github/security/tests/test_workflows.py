@@ -407,6 +407,21 @@ class TerraformJobContractTests(unittest.TestCase):
         self.assertIn("source=head-candidate", select["run"])
         self.assertIn("source=base-trusted", select["run"])
 
+    def test_port_variable_checkov_step_uses_real_exit_code_and_validates_complete_json(self) -> None:
+        step = next(
+            step
+            for step in self.job["steps"]
+            if "Checkov on the port-variable fixture" in str(step.get("name") or "")
+        )
+        run = step["run"]
+        self.assertIn("code=$?", run)
+        self.assertIn('--returncode "${code}"', run)
+        self.assertIn("check_port_variable_checkov.py", run)
+        self.assertIn("--raw gate-generated/port-variable-checkov-raw.json", run)
+        self.assertIn("--output gate-generated/port-variable-checkov.json", run)
+        self.assertNotIn("0 if not failed else 1", run)
+        self.assertNotIn('"returncode": 0 if', run)
+
 
 if __name__ == "__main__":
     unittest.main()

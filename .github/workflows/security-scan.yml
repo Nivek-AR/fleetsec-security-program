@@ -461,16 +461,8 @@ jobs:
           checkov -d .github/security/fixtures/terraform-gate/port-variable --framework terraform --check CKV_AWS_24,CKV_AWS_25 --output json --quiet --compact > gate-generated/port-variable-checkov-raw.json 2> gate-generated/port-variable-checkov.err
           code=$?
           set -e
-          python - <<'PY'
-          import json
-          import pathlib
-          raw = pathlib.Path("gate-generated/port-variable-checkov-raw.json")
-          data = json.loads(raw.read_text(encoding="utf-8"))
-          failed = sorted({str(f.get("check_id")) for f in data.get("results", {}).get("failed_checks", [])})
-          out = {"returncode": 0 if not failed else 1, "failed_checks": failed, "summary": data.get("summary", {})}
-          pathlib.Path("gate-generated/port-variable-checkov.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
-          print("checkov port-variable fixture failed_checks:", failed)
-          PY
+          echo "checkov port-variable real exit code: ${code}"
+          python .github/security/check_port_variable_checkov.py --raw gate-generated/port-variable-checkov-raw.json --returncode "${code}" --output gate-generated/port-variable-checkov.json --stderr gate-generated/port-variable-checkov.err
       - name: Run plan gate and gate self-check fixtures
         run: |
           set -euo pipefail
