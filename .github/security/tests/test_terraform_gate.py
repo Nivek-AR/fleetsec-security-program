@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -148,6 +149,23 @@ class TerraformGateTests(unittest.TestCase):
                 result = terraform_gate.evaluate_plan(fixtures.build_plan(variant["name"]), self.gate_cfg)
                 actual = sorted({item["rule"] for item in result["findings"]})
                 self.assertEqual(actual, sorted(variant["expected_rules"]))
+
+    def test_every_gate_rule_has_a_negative_fixture_with_exact_expected_rules(self) -> None:
+        source = (SECURITY_DIR / "terraform_gate.py").read_text(encoding="utf-8")
+        defined_rules = set(re.findall(r'add\(\s*"([A-Z][A-Z0-9_]+)"', source))
+        self.assertTrue(defined_rules)
+        triggered: dict[str, list[str]] = {}
+        for variant in self.manifest["variants"]:
+            if variant["expect"] != "fail":
+                continue
+            result = terraform_gate.evaluate_plan(fixtures.build_plan(variant["name"]), self.gate_cfg)
+            actual = sorted({item["rule"] for item in result["findings"]})
+            self.assertEqual(actual, sorted(variant["expected_rules"]), variant["name"])
+            self.assertTrue(actual, variant["name"])
+            for rule in actual:
+                triggered.setdefault(rule, []).append(variant["name"])
+        missing = sorted(defined_rules - set(triggered))
+        self.assertEqual(missing, [], f"gate rules without a negative fixture: {missing}")
 
     def test_port_variable_plan_fails_gate_even_though_checkov_misses_it(self) -> None:
         # terraform_gate_fixtures "port-variable" mirrors the resolved plan of the committed HCL root.

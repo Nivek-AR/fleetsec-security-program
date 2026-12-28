@@ -282,6 +282,102 @@
         "NON_CREATE_ACTION"
       ],
       "note": "plan with an action other than create"
+    },
+    {
+      "name": "s3-sse-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_SSE_MISSING"
+      ],
+      "note": "bucket without SSE-KMS configuration related by reference"
+    },
+    {
+      "name": "s3-object-lock-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_OBJECT_LOCK_MISSING"
+      ],
+      "note": "bucket without Object Lock COMPLIANCE configuration related by reference"
+    },
+    {
+      "name": "s3-lifecycle-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_LIFECYCLE_MISSING"
+      ],
+      "note": "bucket without Enabled 180-day GLACIER lifecycle related by reference"
+    },
+    {
+      "name": "s3-bucket-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_BUCKET_MISSING"
+      ],
+      "note": "no aws_s3_bucket in plan"
+    },
+    {
+      "name": "policy-unparseable",
+      "expect": "fail",
+      "expected_rules": [
+        "POLICY_UNPARSEABLE"
+      ],
+      "note": "IAM policy document is not valid JSON"
+    },
+    {
+      "name": "wildcard-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "WILDCARD_PRINCIPAL"
+      ],
+      "note": "Allow statement with Principal * in an IAM policy"
+    },
+    {
+      "name": "arn-condition-mismatch",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_CONDITION_MISMATCH"
+      ],
+      "note": "condition ARN in another region than the plan"
+    },
+    {
+      "name": "arn-wildcard-not-allowed",
+      "expect": "fail",
+      "expected_rules": [
+        "ARN_WILDCARD_NOT_ALLOWED"
+      ],
+      "note": "condition ARN wildcard outside the two documented Flow Logs/vended-log patterns"
+    },
+    {
+      "name": "flow-logs-trust-policy",
+      "expect": "fail",
+      "expected_rules": [
+        "FLOW_LOGS_TRUST_POLICY"
+      ],
+      "note": "Flow Logs trust policy with vpc-flow-log/* but without exact aws:SourceAccount"
+    },
+    {
+      "name": "default-sg-duplicate",
+      "expect": "fail",
+      "expected_rules": [
+        "DEFAULT_SG_DUPLICATE"
+      ],
+      "note": "two aws_default_security_group resources linked to the same VPC"
+    },
+    {
+      "name": "relation-unresolved",
+      "expect": "fail",
+      "expected_rules": [
+        "RELATION_UNRESOLVED"
+      ],
+      "note": "plan instance with no configuration resource to resolve relations"
+    },
+    {
+      "name": "subnet-tier-coverage",
+      "expect": "fail",
+      "expected_rules": [
+        "SUBNET_TIER_COVERAGE"
+      ],
+      "note": "data tier subnets collapse to one Availability Zone ID"
     }
   ],
   "hcl_root": {

@@ -1130,6 +1130,147 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
         change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
     elif variant == "flow-logs-missing":
         remove("aws_flow_log.s3")
+    elif variant == "s3-sse-missing":
+        remove("aws_s3_bucket_server_side_encryption_configuration.logs")
+    elif variant == "s3-object-lock-missing":
+        remove("aws_s3_bucket_object_lock_configuration.logs")
+    elif variant == "s3-lifecycle-missing":
+        remove("aws_s3_bucket_lifecycle_configuration.logs")
+    elif variant == "s3-bucket-missing":
+        remove("aws_s3_bucket.logs")
+    elif variant == "policy-unparseable":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {"name": "extra", "policy": "{not-json"},
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "wildcard-principal":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "WildcardPrincipal",
+                                    "Effect": "Allow",
+                                    "Principal": "*",
+                                    "Action": ["s3:GetObject"],
+                                    "Resource": BUCKET_ARN,
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "arn-condition-mismatch":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "ConditionArnOtherRegion",
+                                    "Effect": "Allow",
+                                    "Principal": {"Service": "cloudtrail.amazonaws.com"},
+                                    "Action": ["s3:GetObject"],
+                                    "Resource": BUCKET_ARN,
+                                    "Condition": {
+                                        "StringEquals": {
+                                            "aws:SourceArn": "arn:aws:cloudtrail:us-west-2:111122223333:trail/other"
+                                        }
+                                    },
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "arn-wildcard-not-allowed":
+        changes.append(
+            _change(
+                "aws_iam_policy.extra",
+                "aws_iam_policy",
+                {
+                    "name": "extra",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "ConditionArnWildcard",
+                                    "Effect": "Allow",
+                                    "Principal": {"Service": "cloudtrail.amazonaws.com"},
+                                    "Action": ["s3:GetObject"],
+                                    "Resource": BUCKET_ARN,
+                                    "Condition": {
+                                        "ArnLike": {
+                                            "aws:SourceArn": "arn:aws:s3:::fleetsec-staging-logs/*"
+                                        }
+                                    },
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "flow-logs-trust-policy":
+        change = find("aws_iam_role.flow_logs")
+        policy = json.loads(change["change"]["after"]["assume_role_policy"])
+        policy["Statement"][0]["Condition"].pop("StringEquals", None)
+        change["change"]["after"]["assume_role_policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "default-sg-duplicate":
+        changes.append(
+            _change(
+                "aws_default_security_group.duplicate",
+                "aws_default_security_group",
+                {"tags": _tags(f"{PREFIX}-duplicate-default-sg")},
+                {"id": True},
+            )
+        )
+        configs["aws_default_security_group.duplicate"] = _config(
+            "aws_default_security_group.duplicate",
+            "aws_default_security_group",
+            {"vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]}},
+        )
+    elif variant == "relation-unresolved":
+        changes.append(
+            _change(
+                "aws_iam_policy.orphan",
+                "aws_iam_policy",
+                {"name": "orphan"},
+                {"arn": True, "id": True},
+            )
+        )
+    elif variant == "subnet-tier-coverage":
+        for change in changes:
+            if change["address"] == f"module.security_baseline.aws_subnet.data[1]":
+                change["change"]["after"]["availability_zone_id"] = "use1-az1"
     else:
         raise KeyError(f"unknown gate fixture variant: {variant}")
 
