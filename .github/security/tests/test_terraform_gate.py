@@ -31,8 +31,105 @@ class TerraformGateTests(unittest.TestCase):
         self.assertEqual(result["findings"], [])
         self.assertEqual(result["errors"], [])
         self.assertEqual(result["wildcard_exceptions_used"]["kms-key-administration"], 2)
+        self.assertEqual(result["wildcard_exceptions_used"]["kms-cloudtrail-describe"], 1)
         self.assertIn("module.security_baseline.aws_cloudtrail.main#kms_key_id", result["tolerated_unknowns_used"])
+        self.assertIn("module.security_baseline.aws_kms_key_policy.s3#policy", result["tolerated_unknowns_used"])
         self.assertGreater(result["resources_checked"], 30)
+
+    def test_for_each_keys_and_indexed_references_resolve_by_key(self) -> None:
+        plan = {
+            "variables": {"account_id": {"value": fixtures.ACCOUNT}, "aws_region": {"value": fixtures.REGION}},
+            "resource_changes": [
+                {
+                    "address": f'module.m.aws_subnet.by_key["{key}"]',
+                    "type": "aws_subnet",
+                    "name": "by_key",
+                    "index": key,
+                    "change": {"actions": ["create"], "after": {}, "after_unknown": {}},
+                }
+                for key in ("a", "b")
+            ]
+            + [
+                {
+                    "address": 'module.m.aws_route_table_association.by_key["a"]',
+                    "type": "aws_route_table_association",
+                    "name": "by_key",
+                    "index": "a",
+                    "change": {"actions": ["create"], "after": {}, "after_unknown": {}},
+                },
+                {
+                    "address": "module.m.aws_route_table.main",
+                    "type": "aws_route_table",
+                    "name": "main",
+                    "change": {"actions": ["create"], "after": {}, "after_unknown": {}},
+                },
+            ],
+            "configuration": {
+                "root_module": {
+                    "module_calls": {
+                        "m": {
+                            "module": {
+                                "resources": [
+                                    {
+                                        "address": "aws_subnet.by_key",
+                                        "type": "aws_subnet",
+                                        "name": "by_key",
+                                        "for_each_expression": {"references": ["var.az_ids"]},
+                                        "expressions": {},
+                                    },
+                                    {
+                                        "address": "aws_route_table.main",
+                                        "type": "aws_route_table",
+                                        "name": "main",
+                                        "expressions": {},
+                                    },
+                                    {
+                                        "address": "aws_route_table_association.by_key",
+                                        "type": "aws_route_table_association",
+                                        "name": "by_key",
+                                        "for_each_expression": {"references": ["var.az_ids"]},
+                                        "expressions": {
+                                            "subnet_id": {
+                                                "references": [
+                                                    "aws_subnet.by_key[each.key].id",
+                                                    "aws_subnet.by_key",
+                                                    "each.key",
+                                                ]
+                                            },
+                                            "route_table_id": {
+                                                "references": ["aws_route_table.main.id", "aws_route_table.main"]
+                                            },
+                                        },
+                                    },
+                                ]
+                            }
+                        }
+                    }
+                }
+            },
+        }
+        findings: list[dict] = []
+        model = terraform_gate.PlanModel(plan, lambda rule, path, message: findings.append({"rule": rule}))
+        resolver = terraform_gate.Resolver(model)
+        owner = model.instances['module.m.aws_route_table_association.by_key["a"]']
+        self.assertEqual(
+            resolver.single(owner, "subnet_id"),
+            'module.m.aws_subnet.by_key["a"]',
+        )
+        self.assertEqual(
+            resolver.single(owner, "route_table_id"),
+            "module.m.aws_route_table.main",
+        )
+        self.assertEqual(findings, [])
+
+    def test_unresolved_relation_reference_fails(self) -> None:
+        plan = fixtures.build_plan("positive")
+        module = plan["configuration"]["root_module"]["module_calls"]["security_baseline"]["module"]
+        for resource in module["resources"]:
+            if resource["address"] == "aws_route_table_association.app":
+                resource["expressions"]["route_table_id"] = {"constant_value": "aws_route_table.app.id"}
+        result = terraform_gate.evaluate_plan(plan, self.gate_cfg)
+        self.assertIn("RELATION_UNRESOLVED", {item["rule"] for item in result["findings"]})
 
     def test_every_declared_fixture_matches_its_exact_expected_rules(self) -> None:
         self.assertGreaterEqual(len(self.manifest["variants"]), 15)

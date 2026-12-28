@@ -1,8 +1,8 @@
 """Synthetic Terraform plan fixtures for the plan gate.
 
-These fixtures are deterministic, contain no real values, and are generated in memory (plus the
-committed port-variable HCL root that CI plans offline). They cover the positive baseline and one
-negative variant per gate rule.
+These fixtures are deterministic, contain no real values, and mirror the real module's expanded
+addresses (two Availability Zones, counted instances [0] and [1], count.index references and
+splats). They cover the positive baseline and one negative variant per gate rule.
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{ROLE}"
 ROOT_ARN = f"arn:aws:iam::{ACCOUNT}:root"
 LOGS_SERVICE_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:*"
 FLOW_LOG_ARN = f"arn:aws:ec2:{REGION}:{ACCOUNT}:vpc-flow-log/*"
-CTX = f"arn:aws:cloudtrail:*:{ACCOUNT}:trail/*"
 KMS_SERVICE_ACTIONS = [
     "kms:Encrypt",
     "kms:Decrypt",
@@ -37,52 +36,63 @@ KMS_SERVICE_ACTIONS = [
 ]
 
 
-def s3_key_policy() -> dict[str, Any]:
-    return {
-        "Version": "2012-10-17",
-        "Statement": [
-            {
-                "Sid": "KeyAdministration",
-                "Effect": "Allow",
-                "Principal": {"AWS": ROOT_ARN},
-                "Action": "kms:*",
-                "Resource": "*",
+def s3_key_policy(include_describe: bool = True) -> dict[str, Any]:
+    statements: list[dict[str, Any]] = [
+        {
+            "Sid": "KeyAdministration",
+            "Effect": "Allow",
+            "Principal": {"AWS": ROOT_ARN},
+            "Action": "kms:*",
+            "Resource": "*",
+        },
+        {
+            "Sid": "AllowCloudTrailEncryptLogs",
+            "Effect": "Allow",
+            "Principal": {"Service": "cloudtrail.amazonaws.com"},
+            "Action": ["kms:GenerateDataKey", "kms:GenerateDataKeyWithoutPlaintext"],
+            "Resource": "*",
+            "Condition": {
+                "StringEquals": {"aws:SourceArn": TRAIL_ARN},
+                "StringLike": {"kms:EncryptionContext:aws:cloudtrail:arn": TRAIL_ARN},
             },
+        },
+        {
+            "Sid": "AllowCloudTrailDecryptLogs",
+            "Effect": "Allow",
+            "Principal": {"Service": "cloudtrail.amazonaws.com"},
+            "Action": ["kms:Decrypt"],
+            "Resource": "*",
+            "Condition": {
+                "StringEquals": {"aws:SourceArn": TRAIL_ARN},
+                "StringLike": {"kms:EncryptionContext:aws:cloudtrail:arn": TRAIL_ARN},
+            },
+        },
+    ]
+    if include_describe:
+        statements.append(
             {
-                "Sid": "AllowCloudTrailEncryptLogs",
+                "Sid": "AllowCloudTrailDescribeKey",
                 "Effect": "Allow",
                 "Principal": {"Service": "cloudtrail.amazonaws.com"},
-                "Action": ["kms:GenerateDataKey", "kms:GenerateDataKeyWithoutPlaintext"],
+                "Action": "kms:DescribeKey",
                 "Resource": "*",
-                "Condition": {
-                    "StringEquals": {"aws:SourceArn": TRAIL_ARN},
-                    "StringLike": {"kms:EncryptionContext:aws:cloudtrail:arn": CTX},
-                },
+                "Condition": {"StringEquals": {"aws:SourceArn": TRAIL_ARN}},
+            }
+        )
+    statements.append(
+        {
+            "Sid": "AllowVendedLogsDeliveryToS3",
+            "Effect": "Allow",
+            "Principal": {"Service": "delivery.logs.amazonaws.com"},
+            "Action": KMS_SERVICE_ACTIONS,
+            "Resource": "*",
+            "Condition": {
+                "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                "ArnLike": {"aws:SourceArn": LOGS_SERVICE_ARN},
             },
-            {
-                "Sid": "AllowCloudTrailDecryptLogs",
-                "Effect": "Allow",
-                "Principal": {"Service": "cloudtrail.amazonaws.com"},
-                "Action": ["kms:Decrypt"],
-                "Resource": "*",
-                "Condition": {
-                    "StringEquals": {"aws:SourceArn": TRAIL_ARN},
-                    "StringLike": {"kms:EncryptionContext:aws:cloudtrail:arn": CTX},
-                },
-            },
-            {
-                "Sid": "AllowVendedLogsDeliveryToS3",
-                "Effect": "Allow",
-                "Principal": {"Service": "delivery.logs.amazonaws.com"},
-                "Action": KMS_SERVICE_ACTIONS,
-                "Resource": "*",
-                "Condition": {
-                    "StringEquals": {"aws:SourceAccount": ACCOUNT},
-                    "ArnLike": {"aws:SourceArn": LOGS_SERVICE_ARN},
-                },
-            },
-        ],
-    }
+        }
+    )
+    return {"Version": "2012-10-17", "Statement": statements}
 
 
 def logs_key_policy() -> dict[str, Any]:
@@ -119,7 +129,7 @@ def logs_key_policy() -> dict[str, Any]:
     }
 
 
-def bucket_policy() -> dict[str, Any]:
+def bucket_policy(bucket_arn: str = BUCKET_ARN, account: str = ACCOUNT) -> dict[str, Any]:
     return {
         "Version": "2012-10-17",
         "Statement": [
@@ -128,7 +138,7 @@ def bucket_policy() -> dict[str, Any]:
                 "Effect": "Deny",
                 "Principal": "*",
                 "Action": "s3:*",
-                "Resource": [BUCKET_ARN, f"{BUCKET_ARN}/*"],
+                "Resource": [bucket_arn, f"{bucket_arn}/*"],
                 "Condition": {"Bool": {"aws:SecureTransport": "false"}},
             },
             {
@@ -136,7 +146,7 @@ def bucket_policy() -> dict[str, Any]:
                 "Effect": "Allow",
                 "Principal": {"Service": "cloudtrail.amazonaws.com"},
                 "Action": "s3:GetBucketAcl",
-                "Resource": BUCKET_ARN,
+                "Resource": bucket_arn,
                 "Condition": {"StringEquals": {"aws:SourceArn": TRAIL_ARN}},
             },
             {
@@ -144,7 +154,7 @@ def bucket_policy() -> dict[str, Any]:
                 "Effect": "Allow",
                 "Principal": {"Service": "cloudtrail.amazonaws.com"},
                 "Action": "s3:PutObject",
-                "Resource": f"{BUCKET_ARN}/AWSLogs/{ACCOUNT}/*",
+                "Resource": f"{bucket_arn}/AWSLogs/{account}/*",
                 "Condition": {
                     "StringEquals": {
                         "s3:x-amz-acl": "bucket-owner-full-control",
@@ -157,9 +167,9 @@ def bucket_policy() -> dict[str, Any]:
                 "Effect": "Allow",
                 "Principal": {"Service": "delivery.logs.amazonaws.com"},
                 "Action": ["s3:GetBucketAcl", "s3:ListBucket"],
-                "Resource": BUCKET_ARN,
+                "Resource": bucket_arn,
                 "Condition": {
-                    "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                    "StringEquals": {"aws:SourceAccount": account},
                     "ArnLike": {"aws:SourceArn": LOGS_SERVICE_ARN},
                 },
             },
@@ -168,11 +178,11 @@ def bucket_policy() -> dict[str, Any]:
                 "Effect": "Allow",
                 "Principal": {"Service": "delivery.logs.amazonaws.com"},
                 "Action": "s3:PutObject",
-                "Resource": f"{BUCKET_ARN}/AWSLogs/{ACCOUNT}/*",
+                "Resource": f"{bucket_arn}/AWSLogs/{account}/*",
                 "Condition": {
                     "StringEquals": {
                         "s3:x-amz-acl": "bucket-owner-full-control",
-                        "aws:SourceAccount": ACCOUNT,
+                        "aws:SourceAccount": account,
                     },
                     "ArnLike": {"aws:SourceArn": LOGS_SERVICE_ARN},
                 },
@@ -225,36 +235,6 @@ def flow_logs_role_policy() -> dict[str, Any]:
     }
 
 
-def _res(
-    rel: str,
-    rtype: str,
-    after: dict[str, Any] | None = None,
-    after_unknown: dict[str, Any] | None = None,
-    expressions: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    address = f"module.security_baseline.{rel}"
-    change = {
-        "address": address,
-        "mode": "managed",
-        "type": rtype,
-        "name": rel.split(".")[-1],
-        "change": {
-            "actions": ["create"],
-            "after": after or {},
-            "after_unknown": after_unknown or {},
-            "before": None,
-        },
-    }
-    config = {
-        "address": rel,
-        "mode": "managed",
-        "type": rtype,
-        "name": rel.split(".")[-1],
-        "expressions": expressions or {},
-    }
-    return change, config
-
-
 def _tags(name: str, tier: str | None = None) -> dict[str, str]:
     tags = {"Project": "fleetsec", "ManagedBy": "terraform", "Environment": PREFIX, "Block": "4a", "Name": name}
     if tier:
@@ -262,11 +242,72 @@ def _tags(name: str, tier: str | None = None) -> dict[str, str]:
     return tags
 
 
-def base_resources() -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    items: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    add = lambda rel, rtype, after=None, unknown=None, expr=None: items.append(  # noqa: E731
-        _res(rel, rtype, after, unknown, expr)
-    )
+def _config(rel: str, rtype: str, expressions: dict[str, Any] | None = None, count: bool = False) -> dict[str, Any]:
+    config: dict[str, Any] = {
+        "address": rel,
+        "mode": "managed",
+        "type": rtype,
+        "name": rel.split(".")[-1],
+        "expressions": expressions or {},
+    }
+    if count:
+        config["count_expression"] = {"references": ["local.subnet_count"]}
+    return config
+
+
+def _change(
+    rel: str,
+    rtype: str,
+    after: dict[str, Any] | None = None,
+    after_unknown: dict[str, Any] | None = None,
+    index: int | None = None,
+    actions: list[str] | None = None,
+) -> dict[str, Any]:
+    address = f"module.security_baseline.{rel}" + (f"[{index}]" if index is not None else "")
+    change: dict[str, Any] = {
+        "address": address,
+        "mode": "managed",
+        "type": rtype,
+        "name": rel.split(".")[-1],
+        "change": {
+            "actions": actions or ["create"],
+            "after": after if after is not None else {},
+            "after_unknown": after_unknown or {},
+            "before": None,
+        },
+    }
+    if index is not None:
+        change["index"] = index
+    return change
+
+
+def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    changes: list[dict[str, Any]] = []
+    configs: dict[str, dict[str, Any]] = {}
+
+    def add(
+        rel: str,
+        rtype: str,
+        after: dict[str, Any] | None = None,
+        unknown: dict[str, Any] | None = None,
+        expr: dict[str, Any] | None = None,
+        count: bool = False,
+    ) -> None:
+        changes.append(_change(rel, rtype, after, unknown))
+        configs[rel] = _config(rel, rtype, expr, count=count)
+
+    def add_indexed(
+        rel: str,
+        rtype: str,
+        index: int,
+        after: dict[str, Any],
+        unknown: dict[str, Any],
+        expr: dict[str, Any],
+        count: bool = True,
+    ) -> None:
+        changes.append(_change(rel, rtype, after, unknown, index=index))
+        if rel not in configs:
+            configs[rel] = _config(rel, rtype, expr, count=count)
 
     add(
         "aws_iam_account_password_policy.main",
@@ -321,13 +362,14 @@ def base_resources() -> list[tuple[dict[str, Any], dict[str, Any]]]:
             "website_domain": True,
             "website_endpoint": True,
         },
-        {"bucket": {"constant_value": BUCKET}, "object_lock_enabled": {"constant_value": True}},
+        {"bucket": {"references": ["local.logs_bucket_name"]}},
     )
     add(
         "aws_s3_bucket_versioning.logs",
         "aws_s3_bucket_versioning",
         {"versioning_configuration": [{"status": "Enabled"}]},
         {"bucket": True, "id": True, "versioning_configuration": [{"mfa_delete": True}]},
+        {"bucket": {"references": ["aws_s3_bucket.logs.id", "aws_s3_bucket.logs"]}},
     )
     add(
         "aws_s3_bucket_public_access_block.logs",
@@ -339,12 +381,14 @@ def base_resources() -> list[tuple[dict[str, Any], dict[str, Any]]]:
             "restrict_public_buckets": True,
         },
         {"bucket": True, "id": True},
+        {"bucket": {"references": ["aws_s3_bucket.logs.id", "aws_s3_bucket.logs"]}},
     )
     add(
         "aws_s3_bucket_ownership_controls.logs",
         "aws_s3_bucket_ownership_controls",
         {"rule": [{"object_ownership": "BucketOwnerEnforced"}]},
         {"bucket": True, "id": True},
+        {"bucket": {"references": ["aws_s3_bucket.logs.id", "aws_s3_bucket.logs"]}},
     )
     add(
         "aws_s3_bucket_server_side_encryption_configuration.logs",
@@ -394,18 +438,21 @@ def base_resources() -> list[tuple[dict[str, Any], dict[str, Any]]]:
             ]
         },
         {"bucket": True, "id": True, "expected_bucket_owner": True},
+        {"bucket": {"references": ["aws_s3_bucket.logs.id", "aws_s3_bucket.logs"]}},
     )
     add(
         "aws_s3_bucket_object_lock_configuration.logs",
         "aws_s3_bucket_object_lock_configuration",
         {"rule": [{"default_retention": [{"mode": "COMPLIANCE", "days": 365}]}]},
         {"bucket": True, "id": True},
+        {"bucket": {"references": ["aws_s3_bucket.logs.id", "aws_s3_bucket.logs"]}},
     )
     add(
         "aws_s3_bucket_policy.logs",
         "aws_s3_bucket_policy",
         {"policy": json.dumps(bucket_policy(), sort_keys=True)},
         {"bucket": True, "id": True},
+        {"bucket": {"references": ["aws_s3_bucket.logs.id", "aws_s3_bucket.logs"]}},
     )
     add(
         "aws_kms_key.s3",
@@ -417,6 +464,22 @@ def base_resources() -> list[tuple[dict[str, Any], dict[str, Any]]]:
         },
         {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
         {"policy": {"references": ["local.s3_key_policy"]}},
+    )
+    add(
+        "aws_kms_key_policy.s3",
+        "aws_kms_key_policy",
+        {},
+        {"id": True, "key_id": True, "policy": True},
+        {
+            "key_id": {"references": ["aws_kms_key.s3.id", "aws_kms_key.s3"]},
+            "policy": {
+                "references": [
+                    "local.s3_key_policy_statements",
+                    "aws_kms_key.s3.arn",
+                    "aws_kms_key.s3",
+                ]
+            },
+        },
     )
     add(
         "aws_kms_key.logs",
@@ -438,9 +501,14 @@ def base_resources() -> list[tuple[dict[str, Any], dict[str, Any]]]:
             "is_multi_region_trail": True,
             "enable_log_file_validation": True,
             "include_global_service_events": True,
+            "tags": _tags(TRAIL),
         },
         {"arn": True, "kms_key_id": True, "id": True, "home_region": True, "sns_topic_arn": True},
-        {"kms_key_id": {"references": ["aws_kms_key.s3.arn", "aws_kms_key.s3"]}},
+        {
+            "kms_key_id": {"references": ["aws_kms_key.s3.arn", "aws_kms_key.s3"]},
+            "name": {"references": ["local.trail_name"]},
+            "s3_bucket_name": {"references": ["local.logs_bucket_name"]},
+        },
     )
     add(
         "aws_cloudwatch_log_group.flow_logs",
@@ -458,52 +526,66 @@ def base_resources() -> list[tuple[dict[str, Any], dict[str, Any]]]:
         "aws_iam_role",
         {"name": ROLE, "assume_role_policy": json.dumps(assume_role_policy(), sort_keys=True)},
         {"arn": True, "id": True, "managed_policy_arns": True, "inline_policy": True, "create_date": True},
+        {"assume_role_policy": {"references": ["local.flow_logs_trust_policy"]}},
     )
     add(
         "aws_iam_role_policy.flow_logs",
         "aws_iam_role_policy",
         {"name": f"{ROLE}-policy", "policy": json.dumps(flow_logs_role_policy(), sort_keys=True)},
         {"role": True, "id": True, "name_prefix": True},
+        {"role": {"references": ["aws_iam_role.flow_logs.id", "aws_iam_role.flow_logs"]}},
     )
     add(
         "aws_vpc.main",
         "aws_vpc",
         {"cidr_block": "10.20.0.0/16", "enable_dns_support": True, "enable_dns_hostnames": True},
-        {"arn": True, "id": True, "default_network_acl_id": True, "default_route_table_id": True, "default_security_group_id": True},
+        {
+            "arn": True,
+            "id": True,
+            "default_network_acl_id": True,
+            "default_route_table_id": True,
+            "default_security_group_id": True,
+        },
     )
-    for tier, azi, cidr in [
-        ("public", "use1-az1", "10.20.0.0/24"),
-        ("public", "use1-az4", "10.20.1.0/24"),
-        ("app", "use1-az1", "10.20.10.0/24"),
-        ("app", "use1-az4", "10.20.11.0/24"),
-        ("data", "use1-az1", "10.20.20.0/24"),
-        ("data", "use1-az4", "10.20.21.0/24"),
+    add(
+        "aws_internet_gateway.main",
+        "aws_internet_gateway",
+        {"tags": _tags(f"{PREFIX}-igw")},
+        {"arn": True, "id": True, "vpc_id": True, "owner_id": True},
+        {"vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]}},
+    )
+    for tier, azs, base_octet in [
+        ("public", ["use1-az1", "use1-az4"], 0),
+        ("app", ["use1-az1", "use1-az4"], 10),
+        ("data", ["use1-az1", "use1-az4"], 20),
     ]:
-        idx = 0 if azi == "use1-az1" else 1
-        add(
-            f"aws_subnet.{tier}[{idx}]",
-            "aws_subnet",
-            {
-                "cidr_block": cidr,
-                "availability_zone_id": azi,
-                "map_public_ip_on_launch": False,
-                "tags": _tags(f"{PREFIX}-{tier}-{idx}", tier),
-            },
-            {"arn": True, "id": True, "vpc_id": True, "availability_zone": True, "owner_id": True},
-        )
+        for idx, azi in enumerate(azs):
+            add_indexed(
+                f"aws_subnet.{tier}",
+                "aws_subnet",
+                idx,
+                {
+                    "cidr_block": f"10.20.{base_octet + idx}.0/24",
+                    "availability_zone_id": azi,
+                    "map_public_ip_on_launch": False,
+                    "tags": _tags(f"{PREFIX}-{tier}-{idx}", tier),
+                },
+                {"arn": True, "id": True, "vpc_id": True, "availability_zone": True, "owner_id": True},
+                {
+                    "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+                    "availability_zone_id": {"references": ["var.az_ids", "count.index"]},
+                    "cidr_block": {"references": ["var.vpc_cidr", "count.index"]},
+                    "tags": {"references": ["local.common_tags", "count.index"]},
+                },
+            )
     for tier in ("public", "app", "data"):
         add(
             f"aws_route_table.{tier}",
             "aws_route_table",
             {"tags": _tags(f"{PREFIX}-{tier}-rt", tier)},
             {"arn": True, "id": True, "vpc_id": True, "route": True, "owner_id": True},
+            {"vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]}},
         )
-    add(
-        "aws_internet_gateway.main",
-        "aws_internet_gateway",
-        {"tags": _tags(f"{PREFIX}-igw")},
-        {"arn": True, "id": True, "vpc_id": True, "owner_id": True},
-    )
     add(
         "aws_route.public_internet",
         "aws_route",
@@ -515,12 +597,30 @@ def base_resources() -> list[tuple[dict[str, Any], dict[str, Any]]]:
             "destination_cidr_block": {"constant_value": "0.0.0.0/0"},
         },
     )
+    for tier in ("public", "app", "data"):
+        for idx in (0, 1):
+            add_indexed(
+                f"aws_route_table_association.{tier}",
+                "aws_route_table_association",
+                idx,
+                {"gateway_id": None},
+                {"id": True, "route_table_id": True, "subnet_id": True},
+                {
+                    "subnet_id": {"references": [f"aws_subnet.{tier}", "count.index"]},
+                    "route_table_id": {
+                        "references": [f"aws_route_table.{tier}.id", f"aws_route_table.{tier}"]
+                    },
+                },
+            )
     add(
         "aws_default_security_group.default",
         "aws_default_security_group",
         {"tags": _tags(f"{PREFIX}-default-sg")},
         {"arn": True, "id": True, "vpc_id": True, "ingress": True, "egress": True, "name": True, "owner_id": True},
-        {"tags": {"references": ["local.common_tags"]}, "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]}},
+        {
+            "tags": {"references": ["local.common_tags"]},
+            "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+        },
     )
     add(
         "aws_network_acl.data",
@@ -557,29 +657,45 @@ def base_resources() -> list[tuple[dict[str, Any], dict[str, Any]]]:
         },
         {"arn": True, "id": True, "vpc_id": True, "log_format": True},
     )
-    return items
+    return changes, configs
 
 
 def build_plan(variant: str = "positive") -> dict[str, Any]:
-    items = base_resources()
+    changes, configs = base_resources()
 
     def find(rel: str) -> dict[str, Any]:
-        for change, _config in items:
-            if change["address"] == f"module.security_baseline.{rel}":
+        target = f"module.security_baseline.{rel}"
+        for change in changes:
+            if change["address"] == target:
                 return change
         raise KeyError(rel)
 
     def find_config(rel: str) -> dict[str, Any]:
-        for change, config in items:
-            if change["address"] == f"module.security_baseline.{rel}":
-                return config
-        raise KeyError(rel)
+        return configs[rel]
+
+    def remove(rel: str) -> None:
+        target = f"module.security_baseline.{rel}"
+        changes[:] = [change for change in changes if change["address"] != target]
+        configs.pop(rel, None)
 
     if variant == "positive":
         pass
+    elif variant == "positive-exception-order":
+        bucket = find("aws_s3_bucket_policy.logs")
+        policy = json.loads(bucket["change"]["after"]["policy"])
+        for statement in policy["Statement"]:
+            if statement["Sid"] == "DenyInsecureTransport":
+                statement["Resource"] = list(reversed(statement["Resource"]))
+        bucket["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+        role_policy = find("aws_iam_role_policy.flow_logs")
+        document = json.loads(role_policy["change"]["after"]["policy"])
+        for statement in document["Statement"]:
+            if statement["Sid"] == "AllowLogStreamWrites":
+                statement["Resource"] = list(reversed(statement["Resource"]))
+        role_policy["change"]["after"]["policy"] = json.dumps(document, sort_keys=True)
     elif variant in ("port-22-literal", "port-variable"):
-        items.append(
-            _res(
+        changes.append(
+            _change(
                 "aws_security_group.unsafe",
                 "aws_security_group",
                 {
@@ -599,12 +715,16 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
                     "egress": [],
                 },
                 {"id": True, "arn": True, "vpc_id": True},
-                {"ingress": [{"from_port": {"references": ["var.ssh_port"]}, "to_port": {"references": ["var.ssh_port"]}}]},
             )
         )
+        configs["aws_security_group.unsafe"] = _config(
+            "aws_security_group.unsafe",
+            "aws_security_group",
+            {"ingress": [{"from_port": {"references": ["var.ssh_port"]}, "to_port": {"references": ["var.ssh_port"]}}]},
+        )
     elif variant == "sg-open-ipv6":
-        items.append(
-            _res(
+        changes.append(
+            _change(
                 "aws_security_group.unsafe_ipv6",
                 "aws_security_group",
                 {
@@ -623,23 +743,33 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
                 {"id": True, "arn": True, "vpc_id": True},
             )
         )
+        configs["aws_security_group.unsafe_ipv6"] = _config("aws_security_group.unsafe_ipv6", "aws_security_group")
     elif variant == "default-sg-rules":
         change = find("aws_default_security_group.default")
         change["change"]["after"]["ingress"] = [
             {"from_port": 443, "to_port": 443, "protocol": "tcp", "cidr_blocks": ["10.0.0.0/8"]}
         ]
         change["change"]["after_unknown"].pop("ingress", None)
-        find_config("aws_default_security_group.default")["expressions"]["ingress"] = [{"from_port": {"constant_value": 443}}]
+        find_config("aws_default_security_group.default")["expressions"]["ingress"] = [
+            {"from_port": {"constant_value": 443}}
+        ]
     elif variant == "nacl-data-rules":
         change = find("aws_network_acl.data")
         change["change"]["after"]["ingress"] = [
-            {"rule_no": 100, "action": "allow", "protocol": "tcp", "from_port": 5432, "to_port": 5432, "cidr_block": "10.20.10.0/24"}
+            {
+                "rule_no": 100,
+                "action": "allow",
+                "protocol": "tcp",
+                "from_port": 5432,
+                "to_port": 5432,
+                "cidr_block": "10.20.10.0/24",
+            }
         ]
         change["change"]["after_unknown"].pop("ingress", None)
         find_config("aws_network_acl.data")["expressions"]["ingress"] = [{"rule_no": {"constant_value": 100}}]
     elif variant == "wildcard-action":
-        items.append(
-            _res(
+        changes.append(
+            _change(
                 "aws_iam_policy.extra",
                 "aws_iam_policy",
                 {
@@ -652,14 +782,15 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
                             ],
                         },
                         sort_keys=True,
-                    )
+                    ),
                 },
                 {"arn": True, "id": True},
             )
         )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
     elif variant == "wildcard-resource":
-        items.append(
-            _res(
+        changes.append(
+            _change(
                 "aws_iam_policy.extra",
                 "aws_iam_policy",
                 {
@@ -677,37 +808,42 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
                             ],
                         },
                         sort_keys=True,
-                    )
+                    ),
                 },
                 {"arn": True, "id": True},
             )
         )
+        configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
     elif variant == "administrator-access":
-        items.append(
-            _res(
+        changes.append(
+            _change(
                 "aws_iam_role_policy_attachment.admin",
                 "aws_iam_role_policy_attachment",
-                {
-                    "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess",
-                    "role": ROLE,
-                },
+                {"policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess", "role": ROLE},
                 {"id": True},
             )
+        )
+        configs["aws_iam_role_policy_attachment.admin"] = _config(
+            "aws_iam_role_policy_attachment.admin", "aws_iam_role_policy_attachment"
         )
     elif variant == "key-policy-wildcard-principal":
         change = find("aws_kms_key.s3")
         policy = json.loads(change["change"]["after"]["policy"])
         policy["Statement"][0]["Principal"] = {"AWS": "*"}
         change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "key-policy-missing-describe":
+        change = find("aws_kms_key.s3")
+        change["change"]["after"]["policy"] = json.dumps(s3_key_policy(include_describe=False), sort_keys=True)
     elif variant == "unknown-security-value":
-        items.append(
-            _res(
+        changes.append(
+            _change(
                 "aws_security_group.unknown",
                 "aws_security_group",
                 {"name": "unknown", "ingress": [], "egress": []},
                 {"id": True, "ingress": True, "egress": True, "vpc_id": True},
             )
         )
+        configs["aws_security_group.unknown"] = _config("aws_security_group.unknown", "aws_security_group")
     elif variant == "password-policy-weak":
         change = find("aws_iam_account_password_policy.main")
         change["change"]["after"]["max_password_age"] = 365
@@ -718,40 +854,301 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
         change = find("aws_kms_key.logs")
         change["change"]["after"]["enable_key_rotation"] = False
     elif variant == "igw-route-app":
-        items.append(
-            _res(
+        changes.append(
+            _change(
                 "aws_route.app_internet",
                 "aws_route",
                 {"destination_cidr_block": "0.0.0.0/0"},
                 {"gateway_id": True, "route_table_id": True, "id": True},
-                {
-                    "route_table_id": {"references": ["aws_route_table.app.id", "aws_route_table.app"]},
-                    "gateway_id": {"references": ["aws_internet_gateway.main.id", "aws_internet_gateway.main"]},
-                    "destination_cidr_block": {"constant_value": "0.0.0.0/0"},
-                },
             )
         )
-    elif variant == "flow-logs-missing":
-        items = [item for item in items if item[0]["address"] != "module.security_baseline.aws_flow_log.s3"]
-    elif variant == "tls-deny-missing":
-        change = find("aws_s3_bucket_policy.logs")
-        policy = json.loads(change["change"]["after"]["policy"])
-        policy["Statement"] = [s for s in policy["Statement"] if s["Sid"] != "DenyInsecureTransport"]
-        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+        configs["aws_route.app_internet"] = _config(
+            "aws_route.app_internet",
+            "aws_route",
+            {
+                "route_table_id": {"references": ["aws_route_table.app.id", "aws_route_table.app"]},
+                "gateway_id": {"references": ["aws_internet_gateway.main.id", "aws_internet_gateway.main"]},
+                "destination_cidr_block": {"constant_value": "0.0.0.0/0"},
+            },
+        )
+    elif variant == "subnet-app-public-table":
+        config = find_config("aws_route_table_association.app")
+        config["expressions"]["route_table_id"] = {
+            "references": ["aws_route_table.public.id", "aws_route_table.public"]
+        }
+    elif variant == "association-cross-index":
+        config = find_config("aws_route_table_association.app")
+        config["expressions"]["subnet_id"] = {
+            "references": ["aws_subnet.app[1].id", "aws_subnet.app[1]", "aws_subnet.app"]
+        }
+    elif variant == "route-block-app":
+        config = find_config("aws_route_table.app")
+        config["expressions"]["route"] = [
+            {
+                "destination_cidr_block": {"constant_value": "0.0.0.0/0"},
+                "gateway_id": {"references": ["aws_internet_gateway.main.id", "aws_internet_gateway.main"]},
+            }
+        ]
+    elif variant == "route-aws-route-data":
+        changes.append(
+            _change(
+                "aws_route.data_internet",
+                "aws_route",
+                {"destination_cidr_block": "0.0.0.0/0"},
+                {"gateway_id": True, "route_table_id": True, "id": True},
+            )
+        )
+        configs["aws_route.data_internet"] = _config(
+            "aws_route.data_internet",
+            "aws_route",
+            {
+                "route_table_id": {"references": ["aws_route_table.data.id", "aws_route_table.data"]},
+                "gateway_id": {"references": ["aws_internet_gateway.main.id", "aws_internet_gateway.main"]},
+                "destination_cidr_block": {"constant_value": "0.0.0.0/0"},
+            },
+        )
+    elif variant == "route-nat-app":
+        changes.append(
+            _change(
+                "aws_nat_gateway.main",
+                "aws_nat_gateway",
+                {"tags": _tags(f"{PREFIX}-nat")},
+                {"id": True, "network_interface_id": True, "private_ip": True, "public_ip": True},
+            )
+        )
+        configs["aws_nat_gateway.main"] = _config("aws_nat_gateway.main", "aws_nat_gateway")
+        changes.append(
+            _change(
+                "aws_route.app_nat",
+                "aws_route",
+                {"destination_cidr_block": "0.0.0.0/0"},
+                {"nat_gateway_id": True, "route_table_id": True, "id": True},
+            )
+        )
+        configs["aws_route.app_nat"] = _config(
+            "aws_route.app_nat",
+            "aws_route",
+            {
+                "route_table_id": {"references": ["aws_route_table.app.id", "aws_route_table.app"]},
+                "nat_gateway_id": {"references": ["aws_nat_gateway.main.id", "aws_nat_gateway.main"]},
+                "destination_cidr_block": {"constant_value": "0.0.0.0/0"},
+            },
+        )
+    elif variant == "subnet-data-missing-association":
+        changes[:] = [
+            change
+            for change in changes
+            if change["address"] != "module.security_baseline.aws_route_table_association.data[1]"
+        ]
+    elif variant == "data-nacl-missing":
+        remove("aws_network_acl.data")
+    elif variant == "data-nacl-missing-subnet":
+        config = find_config("aws_network_acl.data")
+        config["expressions"]["subnet_ids"] = {
+            "references": ["aws_subnet.data[0].id", "aws_subnet.data[0]", "aws_subnet.data"]
+        }
+    elif variant == "data-subnet-other-nacl":
+        changes.append(
+            _change(
+                "aws_network_acl.other",
+                "aws_network_acl",
+                {"tags": _tags(f"{PREFIX}-other-nacl")},
+                {"arn": True, "id": True, "vpc_id": True, "subnet_ids": True},
+            )
+        )
+        configs["aws_network_acl.other"] = _config(
+            "aws_network_acl.other",
+            "aws_network_acl",
+            {"vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]}},
+        )
+        changes.append(
+            _change(
+                "aws_network_acl_association.extra",
+                "aws_network_acl_association",
+                {"network_acl_id": None, "subnet_id": None},
+                {"id": True, "network_acl_id": True, "subnet_id": True},
+            )
+        )
+        configs["aws_network_acl_association.extra"] = _config(
+            "aws_network_acl_association.extra",
+            "aws_network_acl_association",
+            {
+                "network_acl_id": {"references": ["aws_network_acl.other.id", "aws_network_acl.other"]},
+                "subnet_id": {"references": ["aws_subnet.data[0].id", "aws_subnet.data[0]", "aws_subnet.data"]},
+            },
+        )
+    elif variant == "vpc-without-default-sg":
+        remove("aws_default_security_group.default")
+    elif variant == "second-bucket-missing-control":
+        extra_bucket = f"{PREFIX}-extra"
+        extra_bucket_arn = f"arn:aws:s3:::{extra_bucket}"
+        changes.append(
+            _change(
+                "aws_s3_bucket.extra",
+                "aws_s3_bucket",
+                {"bucket": extra_bucket, "object_lock_enabled": True, "force_destroy": False, "tags": _tags(extra_bucket)},
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_s3_bucket.extra"] = _config(
+            "aws_s3_bucket.extra", "aws_s3_bucket", {"bucket": {"constant_value": extra_bucket}}
+        )
+        changes.append(
+            _change(
+                "aws_s3_bucket_public_access_block.extra",
+                "aws_s3_bucket_public_access_block",
+                {
+                    "block_public_acls": True,
+                    "block_public_policy": True,
+                    "ignore_public_acls": True,
+                    "restrict_public_buckets": True,
+                },
+                {"bucket": True, "id": True},
+            )
+        )
+        configs["aws_s3_bucket_public_access_block.extra"] = _config(
+            "aws_s3_bucket_public_access_block.extra",
+            "aws_s3_bucket_public_access_block",
+            {"bucket": {"references": ["aws_s3_bucket.extra.id", "aws_s3_bucket.extra"]}},
+        )
+        changes.append(
+            _change(
+                "aws_s3_bucket_server_side_encryption_configuration.extra",
+                "aws_s3_bucket_server_side_encryption_configuration",
+                {
+                    "rule": [
+                        {
+                            "bucket_key_enabled": False,
+                            "apply_server_side_encryption_by_default": [
+                                {
+                                    "sse_algorithm": "aws:kms",
+                                    "kms_master_key_id": "arn:aws:kms:us-east-1:111122223333:key/11111111-1111-1111-1111-111111111111",
+                                }
+                            ],
+                        }
+                    ]
+                },
+                {"bucket": True, "id": True},
+            )
+        )
+        configs["aws_s3_bucket_server_side_encryption_configuration.extra"] = _config(
+            "aws_s3_bucket_server_side_encryption_configuration.extra",
+            "aws_s3_bucket_server_side_encryption_configuration",
+            {
+                "bucket": {"references": ["aws_s3_bucket.extra.id", "aws_s3_bucket.extra"]},
+                "rule": [
+                    {
+                        "apply_server_side_encryption_by_default": [
+                            {"kms_master_key_id": {"references": ["aws_kms_key.s3.arn", "aws_kms_key.s3"]}}
+                        ],
+                        "bucket_key_enabled": {"constant_value": False},
+                    }
+                ],
+            },
+        )
+        changes.append(
+            _change(
+                "aws_s3_bucket_lifecycle_configuration.extra",
+                "aws_s3_bucket_lifecycle_configuration",
+                {
+                    "rule": [
+                        {
+                            "id": "glacier-after-180-days",
+                            "status": "Enabled",
+                            "transition": [{"days": 180, "storage_class": "GLACIER"}],
+                            "filter": [{}],
+                        }
+                    ]
+                },
+                {"bucket": True, "id": True},
+            )
+        )
+        configs["aws_s3_bucket_lifecycle_configuration.extra"] = _config(
+            "aws_s3_bucket_lifecycle_configuration.extra",
+            "aws_s3_bucket_lifecycle_configuration",
+            {"bucket": {"references": ["aws_s3_bucket.extra.id", "aws_s3_bucket.extra"]}},
+        )
+        changes.append(
+            _change(
+                "aws_s3_bucket_object_lock_configuration.extra",
+                "aws_s3_bucket_object_lock_configuration",
+                {"rule": [{"default_retention": [{"mode": "COMPLIANCE", "days": 365}]}]},
+                {"bucket": True, "id": True},
+            )
+        )
+        configs["aws_s3_bucket_object_lock_configuration.extra"] = _config(
+            "aws_s3_bucket_object_lock_configuration.extra",
+            "aws_s3_bucket_object_lock_configuration",
+            {"bucket": {"references": ["aws_s3_bucket.extra.id", "aws_s3_bucket.extra"]}},
+        )
+        changes.append(
+            _change(
+                "aws_s3_bucket_policy.extra",
+                "aws_s3_bucket_policy",
+                {
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Sid": "DenyInsecureTransportExtra",
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:GetObject",
+                                    "Resource": extra_bucket_arn,
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                        sort_keys=True,
+                    )
+                },
+                {"bucket": True, "id": True},
+            )
+        )
+        configs["aws_s3_bucket_policy.extra"] = _config(
+            "aws_s3_bucket_policy.extra",
+            "aws_s3_bucket_policy",
+            {"bucket": {"references": ["aws_s3_bucket.extra.id", "aws_s3_bucket.extra"]}},
+        )
+    elif variant == "cloudtrail-missing":
+        remove("aws_cloudtrail.main")
     elif variant == "cloudtrail-multi-region-false":
         change = find("aws_cloudtrail.main")
         change["change"]["after"]["is_multi_region_trail"] = False
+    elif variant == "exception-condition-other-account":
+        change = find("aws_s3_bucket_policy.logs")
+        policy = json.loads(change["change"]["after"]["policy"])
+        for statement in policy["Statement"]:
+            if statement["Sid"] == "AWSLogDeliveryWrite":
+                statement["Condition"]["StringEquals"]["aws:SourceAccount"] = "999999999999"
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "plan-non-create-action":
+        change = find("aws_iam_account_password_policy.main")
+        change["change"]["actions"] = ["update"]
+    elif variant == "tls-deny-missing":
+        change = find("aws_s3_bucket_policy.logs")
+        policy = json.loads(change["change"]["after"]["policy"])
+        policy["Statement"] = [statement for statement in policy["Statement"] if statement["Sid"] != "DenyInsecureTransport"]
+        change["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "flow-logs-missing":
+        remove("aws_flow_log.s3")
     else:
         raise KeyError(f"unknown gate fixture variant: {variant}")
 
-    changes = [change for change, _config in items]
-    configs = [config for _change, config in items]
     return {
         "format_version": "1.2",
         "terraform_version": "1.17.3",
+        "variables": {
+            "account_id": {"value": ACCOUNT},
+            "aws_region": {"value": REGION},
+            "az_ids": {"value": ["use1-az1", "use1-az4"]},
+            "flow_log_retention_days": {"value": 365},
+            "name_prefix": {"value": PREFIX},
+            "object_lock_retention_days": {"value": 365},
+        },
         "resource_changes": changes,
         "configuration": {
-            "root_module": {"module_calls": {"security_baseline": {"module": {"resources": configs}}}}
+            "root_module": {"module_calls": {"security_baseline": {"module": {"resources": list(configs.values())}}}}
         },
     }
-

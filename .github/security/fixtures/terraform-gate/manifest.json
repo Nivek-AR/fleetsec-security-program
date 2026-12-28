@@ -8,6 +8,12 @@
       "note": "complete 4a baseline plan passes every gate rule"
     },
     {
+      "name": "positive-exception-order",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "exception resources and policy resources in reversed order still match one-to-one"
+    },
+    {
       "name": "port-22-literal",
       "expect": "fail",
       "expected_rules": [
@@ -115,7 +121,8 @@
       "name": "igw-route-app",
       "expect": "fail",
       "expected_rules": [
-        "IGW_ROUTE_NOT_PUBLIC"
+        "IGW_ROUTE_NOT_PUBLIC",
+        "ROUTE_IN_PRIVATE_TABLE"
       ],
       "note": "internet route attached to app route table"
     },
@@ -143,6 +150,131 @@
         "CLOUDTRAIL_HARDENING"
       ],
       "note": "trail not multi-region"
+    },
+    {
+      "name": "subnet-app-public-table",
+      "expect": "fail",
+      "expected_rules": [
+        "ROUTE_TABLE_ASSOCIATION_MISMATCH"
+      ],
+      "note": "app subnet associated with the public route table"
+    },
+    {
+      "name": "association-cross-index",
+      "expect": "fail",
+      "expected_rules": [
+        "ROUTE_TABLE_ASSOCIATION_DUPLICATE",
+        "ROUTE_TABLE_ASSOCIATION_MISSING"
+      ],
+      "note": "count association resolves crossed explicit index [1], duplicating one subnet and omitting another"
+    },
+    {
+      "name": "route-block-app",
+      "expect": "fail",
+      "expected_rules": [
+        "IGW_ROUTE_NOT_PUBLIC",
+        "ROUTE_IN_PRIVATE_TABLE"
+      ],
+      "note": "inline route block in the app route table"
+    },
+    {
+      "name": "route-aws-route-data",
+      "expect": "fail",
+      "expected_rules": [
+        "IGW_ROUTE_NOT_PUBLIC",
+        "ROUTE_IN_PRIVATE_TABLE"
+      ],
+      "note": "explicit aws_route targeting the data route table"
+    },
+    {
+      "name": "route-nat-app",
+      "expect": "fail",
+      "expected_rules": [
+        "ROUTE_IN_PRIVATE_TABLE"
+      ],
+      "note": "NAT route in an app route table"
+    },
+    {
+      "name": "subnet-data-missing-association",
+      "expect": "fail",
+      "expected_rules": [
+        "ROUTE_TABLE_ASSOCIATION_MISSING"
+      ],
+      "note": "data subnet [1] without an explicit route table association"
+    },
+    {
+      "name": "data-nacl-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "NACL_DATA_MISSING"
+      ],
+      "note": "data tier NACL absent"
+    },
+    {
+      "name": "data-nacl-missing-subnet",
+      "expect": "fail",
+      "expected_rules": [
+        "NACL_DATA_ASSOCIATION_MISMATCH"
+      ],
+      "note": "data tier NACL missing data subnet [1]"
+    },
+    {
+      "name": "data-subnet-other-nacl",
+      "expect": "fail",
+      "expected_rules": [
+        "NACL_DATA_WRONG_ASSOCIATION"
+      ],
+      "note": "data subnet associated with another NACL through aws_network_acl_association"
+    },
+    {
+      "name": "vpc-without-default-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "DEFAULT_SG_MISSING"
+      ],
+      "note": "VPC without aws_default_security_group"
+    },
+    {
+      "name": "second-bucket-missing-control",
+      "expect": "fail",
+      "expected_rules": [
+        "S3_VERSIONING_MISSING"
+      ],
+      "note": "second bucket without versioning control"
+    },
+    {
+      "name": "cloudtrail-missing",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDTRAIL_HARDENING"
+      ],
+      "note": "CloudTrail absent"
+    },
+    {
+      "name": "exception-condition-other-account",
+      "expect": "fail",
+      "expected_rules": [
+        "WILDCARD_NOT_ALLOWED",
+        "WILDCARD_EXCEPTION_MISMATCH"
+      ],
+      "note": "exception condition with another account"
+    },
+    {
+      "name": "key-policy-missing-describe",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING",
+        "WILDCARD_EXCEPTION_MISMATCH"
+      ],
+      "note": "CloudTrail key policy without DescribeKey"
+    },
+    {
+      "name": "plan-non-create-action",
+      "expect": "fail",
+      "expected_rules": [
+        "NON_CREATE_ACTION"
+      ],
+      "note": "plan with an action other than create"
     }
   ],
   "hcl_root": {

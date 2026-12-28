@@ -349,10 +349,10 @@
         ],
         "conditions": {
           "StringEquals": {
-            "aws:SourceArn": "arn:aws:cloudtrail:*:*:trail/*"
+            "aws:SourceArn": "{trail_arn}"
           },
           "StringLike": {
-            "kms:EncryptionContext:aws:cloudtrail:arn": "arn:aws:cloudtrail:*:*:trail/*"
+            "kms:EncryptionContext:aws:cloudtrail:arn": "{trail_arn}"
           }
         },
         "expected_uses": 1,
@@ -376,10 +376,10 @@
         ],
         "conditions": {
           "StringEquals": {
-            "aws:SourceArn": "arn:aws:cloudtrail:*:*:trail/*"
+            "aws:SourceArn": "{trail_arn}"
           },
           "StringLike": {
-            "kms:EncryptionContext:aws:cloudtrail:arn": "arn:aws:cloudtrail:*:*:trail/*"
+            "kms:EncryptionContext:aws:cloudtrail:arn": "{trail_arn}"
           }
         },
         "expected_uses": 1,
@@ -387,6 +387,30 @@
         "source": {
           "url": "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html#create-kms-key-policy-for-cloudtrail-decrypt",
           "section": "Granting decrypt permissions for trails"
+        }
+      },
+      {
+        "id": "kms-cloudtrail-describe",
+        "resource_type": "aws_kms_key",
+        "policy_kind": "key_policy",
+        "sid": "AllowCloudTrailDescribeKey",
+        "effect": "Allow",
+        "actions": [
+          "kms:DescribeKey"
+        ],
+        "resources": [
+          "*"
+        ],
+        "conditions": {
+          "StringEquals": {
+            "aws:SourceArn": "{trail_arn}"
+          }
+        },
+        "expected_uses": 1,
+        "reason": "CloudTrail official guide requires kms:DescribeKey for cloudtrail.amazonaws.com with aws:SourceArn; the plan-time mirror keeps Resource \"*\" and the applied aws_kms_key_policy substitutes the concrete key ARN.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html#create-kms-key-policy-for-cloudtrail-describe",
+          "section": "Enable CloudTrail to describe KMS key properties"
         }
       },
       {
@@ -409,10 +433,10 @@
         ],
         "conditions": {
           "StringEquals": {
-            "aws:SourceAccount": "*"
+            "aws:SourceAccount": "{account_id}"
           },
           "ArnLike": {
-            "aws:SourceArn": "arn:aws:logs:*:*:*"
+            "aws:SourceArn": "{logs_service_arn}"
           }
         },
         "expected_uses": 1,
@@ -442,7 +466,7 @@
         ],
         "conditions": {
           "ArnEquals": {
-            "kms:EncryptionContext:aws:logs:arn": "arn:aws:logs:*:*:log-group:*"
+            "kms:EncryptionContext:aws:logs:arn": "{flow_log_group_arn}"
           }
         },
         "expected_uses": 1,
@@ -472,10 +496,10 @@
         ],
         "conditions": {
           "StringEquals": {
-            "kms:ViaService": "logs.*.amazonaws.com"
+            "kms:ViaService": "{logs_endpoint}"
           },
           "ArnEquals": {
-            "kms:EncryptionContext:aws:logs:arn": "arn:aws:logs:*:*:log-group:*"
+            "kms:EncryptionContext:aws:logs:arn": "{flow_log_group_arn}"
           }
         },
         "expected_uses": 1,
@@ -495,8 +519,8 @@
           "s3:*"
         ],
         "resources": [
-          "arn:aws:s3:::fleetsec-staging-logs",
-          "arn:aws:s3:::fleetsec-staging-logs/*"
+          "{logs_bucket_arn}",
+          "{logs_bucket_arn}/*"
         ],
         "conditions": {
           "Bool": {
@@ -520,12 +544,12 @@
           "s3:PutObject"
         ],
         "resources": [
-          "arn:aws:s3:::*/AWSLogs/*/*"
+          "{logs_bucket_arn}/AWSLogs/{account_id}/*"
         ],
         "conditions": {
           "StringEquals": {
             "s3:x-amz-acl": "bucket-owner-full-control",
-            "aws:SourceArn": "arn:aws:cloudtrail:*:*:trail/*"
+            "aws:SourceArn": "{trail_arn}"
           }
         },
         "expected_uses": 1,
@@ -545,15 +569,15 @@
           "s3:PutObject"
         ],
         "resources": [
-          "arn:aws:s3:::*/AWSLogs/*/*"
+          "{logs_bucket_arn}/AWSLogs/{account_id}/*"
         ],
         "conditions": {
           "StringEquals": {
             "s3:x-amz-acl": "bucket-owner-full-control",
-            "aws:SourceAccount": "*"
+            "aws:SourceAccount": "{account_id}"
           },
           "ArnLike": {
-            "aws:SourceArn": "arn:aws:logs:*:*:*"
+            "aws:SourceArn": "{logs_service_arn}"
           }
         },
         "expected_uses": 1,
@@ -575,8 +599,8 @@
           "logs:DescribeLogStreams"
         ],
         "resources": [
-          "arn:aws:logs:*:*:log-group:/fleetsec-staging/vpc-flow-logs",
-          "arn:aws:logs:*:*:log-group:/fleetsec-staging/vpc-flow-logs:*"
+          "{flow_log_group_arn}",
+          "{flow_log_group_arn}:*"
         ],
         "conditions": null,
         "expected_uses": 1,
@@ -665,6 +689,14 @@
           "managed_policy_arns"
         ],
         "reason": "No AWS managed policy is attached to the Flow Logs role; the provider computes the empty managed_policy_arns list."
+      },
+      {
+        "address": "module.security_baseline.aws_kms_key_policy.s3",
+        "fields": [
+          "policy"
+        ],
+        "allow_reference": "aws_kms_key.s3.arn",
+        "reason": "Applied s3 key policy includes the concrete CMK ARN in the CloudTrail DescribeKey Resource; the plan-time mirror on aws_kms_key.s3 is checked statement by statement and terraform test asserts the applied concrete ARN."
       }
     ]
   }
