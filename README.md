@@ -7,9 +7,9 @@ Estado de avance: **bloques 1 y 2 ejecutados en local** (base documental + aplic
 PoC, remediación y rondas de revisión, incluido el cierre de revisión del PR #1: aislamiento del
 anfitrión, cadena del certificado cliente contra la CA del broker, privilegios mínimos de
 contenedores y corrección de V-07 para degradación controlada ante fallas de DynamoDB) y **bloque 3
-(Pipeline DevSecOps) implementado en la rama del PR**, pendiente de las verificaciones que requieren
-el workflow en `main` y las aprobaciones de Kevin (ver §10 y `docs/security-pipeline.md`). Bloques 4
-a 9 pendientes (ver "Próximos pasos").
+(Pipeline DevSecOps) implementado y verificado en `main`** (ruleset aplicado, fase B, BG-5 y Node 24;
+el cierre documental está en revisión; ver §10 y `docs/security-pipeline.md`). Bloques 4 a 9
+pendientes (ver "Próximos pasos").
 
 ## 1. Qué hay en este repositorio
 
@@ -569,7 +569,8 @@ funciona o no está permitido y queda registrado en el archivo local del plan.
 ## 10. Pipeline DevSecOps (bloque 3)
 
 Implementado en `.github/workflows/` y documentado en `docs/security-pipeline.md` y ADR-0010 a
-ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
+ADR-0015. En `main` ya están aplicados el ruleset `30632274` y los workflows privilegiados; el
+detalle de verificaciones post-merge y evidencia real está en `docs/security-pipeline.md`.
 
 ### Triggers y estructura
 
@@ -625,8 +626,11 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   completada y su correlación exacta con el evento `workflow_run` y con PR/SHA/clave/chunk vía API,
   y publica `failure` ante `failure`, `cancelled`, `timed_out` o `startup_failure` si el PR sigue
   abierto en el mismo HEAD,
-  sin duplicar ni contradecir ante eventos repetidos. Prueba real con `workflow_run` pendiente
-  post-merge.
+  sin duplicar ni contradecir ante eventos repetidos. Prueba real BG-5 (PR #37): el supervisor solo
+  se disparó con corridas manuales (`52182910911`, `52222372225`), no con los tramos del pipeline
+  creados por `GITHUB_TOKEN` (`52182654258`, `52222282343`), porque los eventos generados por
+  `GITHUB_TOKEN` no disparan `workflow_run`; la segunda capa real es `finalize` más la reevaluación
+  del publicador. Queda como R-06/B3-M08 (ver `docs/security-pipeline.md`).
 - `security-medium-issues.yml` y `security-critical-issues.yml`: `workflow_run` de Security Scan y
   reconciliación programada cada 15 min, código solo de `main`, `issues: write` acotado,
   concurrencia serializada; publican/reabren los Issues `security/medium` (id estable) y el Issue
@@ -679,10 +683,14 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   reportes saneados sin usuarios, JWT ni cabeceras. Mapeo ZAP: riskcode 3 High -> HIGH bloquea; 2
   Medium -> MEDIUM crea/actualiza/reabre Issue `security/medium`; 1 -> LOW; 0 -> INFORMATIONAL. El
   staging no prueba ALB, WAF, TLS público ni perímetro AWS (bloque 5).
-- **Política y break-glass:** único requisito de seguridad `security-policy`, publicado solo desde
-  `main`; el publicador consulta jobs y reportes reales, recalcula blocking con la política de `main`
-  y bloquea ante failure/cancelled/timed_out/skipped/informe ausente; `build-and-test` en rojo nunca
-  se salta. Excepción `.security/break-glass.json` (esquema `fleetsec.break-glass.v1`, ejemplo en
+- **Política y break-glass:** el ruleset vigente de `main` (id `30632274`) exige **dos checks
+  obligatorios**: `security-policy`, publicado solo desde `main`, y `build-and-test`; el publicador
+  consulta jobs y reportes reales, recalcula blocking con la política de `main` y bloquea ante
+  failure/cancelled/timed_out/skipped/informe ausente; `build-and-test` en rojo nunca se salta. Los
+  5 jobs no exceptuables de `policy.json` son `build-and-test`, `python-static`, `sbom`,
+  `expected-detection` y `policy-evaluator` (evaluador interno no requerido por el ruleset pero no
+  exceptuable); exceptuable no perdona un job fallido ni un reporte ausente. Excepción
+  `.security/break-glass.json` (esquema `fleetsec.break-glass.v1`, ejemplo en
   ADR-0012), vida máxima 24 h, hallazgos exactos, Issue CRITICAL abierto que los referencia, dos
   aprobaciones vigentes sobre el `pull_request.head.sha` de `jeralingfree-alt` (id 373279215) y
   `jeralingpro-alt` (id 373278785), cuentas distintas con escritura, no autoras, dueñas CODEOWNERS;
@@ -697,35 +705,56 @@ ADR-0015. No se aplicó el ruleset de `main` ni se hizo merge en este bloque.
   revalida con reintentos acotados, publica `failure` al vencer/invalidarse o en `chain_limit` y
   cierra con `finalize`; el supervisor `break-glass-watchdog-supervisor.yml` cubre `failure`,
   `cancelled` y `timed_out` verificando la correlación contra la API e idempotencia. El `schedule`
-  cada 15 minutos es solo respaldo best-effort. Riesgo residual único de plataforma: que GitHub no
-  ejecute el supervisor o rechace la escritura del estado; la prueba real del supervisor con
-  `workflow_run` queda pendiente post-merge, junto con verificar en real la exclusión del grupo de
-  concurrencia por clave+tramo entre dos corridas iguales (la segunda detecta a la primera, no
-  encadena ni publica éxito; sin bloqueo propio). Riesgos residuales de plataforma: latencia de la
-  cola entre tramos encadenados y transición de estado de una corrida activa antigua entre consultas
-  por status (puede omitirse; solo deriva en vigilante duplicado, verificación fallida o `failure`,
-  nunca `success` sin vigilante confirmado ni escritura sobre SHA viejo).
+  cada 15 minutos es solo respaldo best-effort. BG-5 repetido (PR #37) aprobó el vencimiento, la
+  cadena y la concurrencia (chunk1 `52182654258`, duplicado `52182964610` sin encadenar ni publicar
+  éxito, chunk2 `52222282343`, failure post-vencimiento 08:34:11Z status `62686414869`, sin tercera
+  corrida); PR #34 quedó como evidencia inválida por el defecto de identificación. Limitación real:
+  el supervisor `workflow_run` no se dispara con vigilantes lanzados por el pipeline vía
+  `GITHUB_TOKEN` (solo con corridas manuales); la segunda capa real es `finalize` más la
+  reevaluación del publicador (R-06/B3-M08). Riesgos residuales de plataforma: latencia de la cola
+  entre tramos encadenados (R-01), transición de estado de una corrida activa antigua entre consultas
+  por status (R-02; nunca `success` sin vigilante confirmado ni escritura sobre SHA viejo) y
+  disponibilidad de GitHub (R-03).
 - **Cuentas:** `jeralingfree-alt` y `jeralingpro-alt` son dos identidades de una misma persona;
   demuestran el mecanismo técnico, no una separación real de funciones. Las aprobaciones las hace
   Kevin con esas cuentas; no se usan sus credenciales.
-- **Ruleset preparado (no aplicado antes del merge):** `.github/security/ruleset-main.json` con PR
-  obligatorio, **1 aprobación de CODEOWNERS** para un PR normal, descarte de aprobaciones viejas,
-  aprobación posterior al último push, checks requeridos `security-policy` y `build-and-test`, sin
-  force push, sin borrado y sin bypass administrativo. Las 2 aprobaciones validadas de break-glass
-  se exigen solo a través de `security-policy`, no en el conteo general del ruleset. El estado
-  `security-policy` debe aceptarse solo desde GitHub Actions (verificar por API qué aplicación lo
-  crea antes de aplicar).
-- **Bootstrap:** `main` no tenía `.github/` al iniciar el bloque. Antes del merge se ejecutan scans,
-  unitarias, regresión, fixtures y negativos independientes; quedan para después del merge la
-  activación/verificación real del ruleset, del estado `security-policy`, de los Issues MEDIUM y
-  CRITICAL y del break-glass/vencimiento. No se hace push directo a `main`.
+- **Ruleset aplicado y sincronizado (R-05 cerrado):** id `30632274` (`main-security`), exportado por
+  API con fecha de consulta `2026-12-28T15:58:02Z` en `evidence/ruleset-30632274.json` y sincronizado
+  en `.github/security/ruleset-main.json`: PR obligatorio, **1 aprobación de CODEOWNERS** para un PR
+  normal, descarte de aprobaciones viejas, aprobación posterior al último push, resolución de
+  threads, dos checks obligatorios `security-policy` y `build-and-test` desde GitHub Actions
+  (`integration_id: 15368`), `allowed_merge_methods: ["merge"]`,
+  `require_extra_approval_for_unattributed_changes: true` (aprobación adicional solo para PRs de
+  Copilot no atribuidos a una persona según la documentación oficial de rulesets), sin force push,
+  sin borrado y sin bypass administrativo. Las 2 aprobaciones del break-glass se validan solo a
+  través de `security-policy`.
+- **Fase B y post-merge:** reglas de PR/CODEOWNERS, estado `security-policy`, Issues MEDIUM/CRITICAL,
+  concurrencia, fork y BG-1..BG-6 verificados en PR temporales y en `main`; Node 24 completado en
+  PR #39 (merge `54ffcfb`) con Security Scan y publicadores post-merge sin advertencias Node 20. La
+  evidencia y las limitaciones/deuda restantes están en `docs/security-pipeline.md`.
 
 ### Tiempos y cachés
 
 Cachés fijadas por SHA con claves por lockfile, versión de herramienta y plataforma; la base de
-vulnerabilidades de Trivy no se cachea. Duración punta a punta objetivo <= 15 minutos, medida con
-`.github/security/measure_duration.py` en corrida fría (sin caché) y corrida con caché; el resultado
-medido se publica en el reporte del bloque 3.
+vulnerabilidades de Trivy no se cachea. `measure_duration.py` exige correlación estricta entre
+Security Scan, corrida del publicador y estado `security-policy` del mismo SHA (run IDs explícitos) y
+falla si no puede correlacionarlos. Medición real con publicación incluida (inicio del scan →
+`security-policy`): PR #39 run `52325069551`/publisher `52325454827` 177 s (2.95 min); PR #36
+`52180272637`/`52180506261` 152 s (2.53 min); PR #33 `52149452336`/`52149776971` 170 s (2.83 min);
+PR #40 `52331395064`/`52331729703` 152 s (2.53 min). Todas ≤ 15 minutos; detalle de caché,
+paralelización y Semgrep diferencial en `docs/security-pipeline.md`.
+
+### Limitaciones conocidas, riesgos aceptados y deuda técnica
+
+El detalle con evidencia, impacto, prioridad y condición de cierre está en
+`docs/security-pipeline.md#limitaciones-conocidas-riesgos-aceptados-y-deuda-técnica`:
+riesgos R-01 latencia de cola, R-02 transición de estado entre consultas, R-03 disponibilidad de
+GitHub, R-04 cuentas de una misma persona, R-05 ruleset (cerrado por exportación/sincronización) y
+R-06 doble falla vigilante+finalize sin supervisor para corridas del pipeline; deuda B3-M01 IDs
+únicos en el lector, B3-M02 `available_for_other_workflows`, B3-M04 caché pip de `build-and-test`,
+B3-M05 límite propio de Issues (2.000, distinto del límite 1.000 de la API de búsqueda), B3-M06
+variables sin uso (`F841` ausente), B3-M08 supervisor para corridas del pipeline y B3-M09
+`workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador.
 
 
 ## 9. Desafíos y próximos pasos
@@ -752,9 +781,10 @@ internet público).
 
 Próximos pasos (bloques 4-9):
 
-1. Bloque 4: verificación post-merge del pipeline (ruleset, estado real `security-policy`, Issues
-   MEDIUM/CRITICAL, break-glass con las dos cuentas y vencimiento), preflight de AWS (pendiente de
-   conectar la cuenta) y módulo `modules/security-baseline` con Checkov sobre el Terraform real.
+1. Bloque 4: resolver la deuda/riesgos abiertos del bloque 3 (en especial B3-M08 supervisor para
+   corridas del pipeline, B3-M09 `workflow_dispatch`, B3-M04 caché pip y B3-M01/M02/M05/M06),
+   preflight de AWS (pendiente de conectar la cuenta) y módulo `modules/security-baseline` con
+   Checkov sobre el Terraform real.
 2. Bloque 5: despliegue por fases y staging AWS para el mismo plan ZAP; el bloque 3 no prueba ALB,
    WAF, TLS público ni perímetro AWS.
 3. Bloques 6-9: VAPT en PDF con pandoc, reglas Sigma, playbook IR, MITRE ATT&CK, resumen CEO, video de
