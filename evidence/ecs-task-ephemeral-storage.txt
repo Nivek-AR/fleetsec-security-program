@@ -1,0 +1,15 @@
+# command: python poc/tests/ecs_task_ephemeral_storage.py
+# date_utc: 2026-12-29T05:22:25Z
+# commit: da8ff87
+# exit_code: 0
+PASS image_architecture_matches_x86_64: architecture=amd64
+PASS image_declares_volumes: volumes=['/app/data', '/tmp']
+PASS image_user_is_non_root: user=1654
+PASS ready_endpoint_200_readonly_rootfs: {"status":"ready","ready":true,"service":"FleetSec.Api.Secure","version":"1.0.0"}
+PASS sqlite_database_created: owner=1654 size=20480
+PASS root_filesystem_read_only: read-only
+PASS sqlite_database_rewritten_by_app: api=201 sha_changed=True
+PASS sqlite_auxiliary_and_tmp_files_writable: ok
+PASS sqlite_database_deleted_and_recreated_on_restart: ready=200 sha_changed=True
+PASS sqlite_database_deletable_by_app_user: deleted
+ecs-task-ephemeral-storage: 10/10 checks passed

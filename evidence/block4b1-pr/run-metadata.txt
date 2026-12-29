@@ -1,0 +1,24 @@
+run_id=52455369276
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52455369276
+head_sha=da8ff87754b4d54cce3e1e6a77f89deabf850bd5
+tested_code_sha=da8ff87754b4d54cce3e1e6a77f89deabf850bd5
+tested_code_run_id=52455369276
+tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52455369276
+documentation_commit_sha=da8ff87
+conclusion=success
+started_at=2026-12-29T05:18:18Z
+updated_at=2026-12-29T05:20:13Z
+jobs:
+  sbom	success	2026-12-29T05:18:39Z	2026-12-29T05:18:59Z
+  dast-zap	success	2026-12-29T05:18:38Z	2026-12-29T05:19:57Z
+  semgrep	success	2026-12-29T05:18:24Z	2026-12-29T05:18:46Z
+  image-pin-check	success	2026-12-29T05:18:35Z	2026-12-29T05:18:47Z
+  terraform	success	2026-12-29T05:18:24Z	2026-12-29T05:19:26Z
+  gitleaks	success	2026-12-29T05:18:26Z	2026-12-29T05:18:37Z
+  expected-detection	success	2026-12-29T05:18:25Z	2026-12-29T05:18:50Z
+  checkov	success	2026-12-29T05:18:24Z	2026-12-29T05:19:15Z
+  python-static	success	2026-12-29T05:18:24Z	2026-12-29T05:18:33Z
+  trivy-fs	success	2026-12-29T05:18:24Z	2026-12-29T05:18:40Z
+  trivy-image	success	2026-12-29T05:18:24Z	2026-12-29T05:19:08Z
+  build-and-test	success	2026-12-29T05:18:24Z	2026-12-29T05:19:08Z
+  policy-evaluator	success	2026-12-29T05:20:04Z	2026-12-29T05:20:13Z
