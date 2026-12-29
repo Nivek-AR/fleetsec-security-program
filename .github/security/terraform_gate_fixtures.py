@@ -38,6 +38,8 @@ ECR_ENDPOINT = f"ecr.{REGION}.amazonaws.com"
 ECR_REPOSITORY = f"{PREFIX}-api"
 DYNAMODB_ENDPOINT = f"dynamodb.{REGION}.amazonaws.com"
 DYNAMODB_TABLE = f"{PREFIX}-rate-limits"
+ENDPOINTS_SG = f"{PREFIX}-endpoints"
+TASKS_SG = f"{PREFIX}-tasks"
 JWT_SECRET_NAME = f"{PREFIX}-jwt-signing-key"
 HMAC_SECRET_NAME = f"{PREFIX}-auth-account-hmac-key"
 KMS_SERVICE_ACTIONS = [
@@ -1009,6 +1011,138 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         },
     )
     add(
+        "aws_security_group.endpoints",
+        "aws_security_group",
+        {
+            "name": ENDPOINTS_SG,
+            "description": f"{PREFIX} interface VPC endpoints, 443 only from the tasks security group",
+            "ingress": [],
+            "egress": [],
+            "tags": _tags(ENDPOINTS_SG),
+        },
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+        {
+            "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+            "ingress": {"constant_value": []},
+            "egress": {"constant_value": []},
+        },
+    )
+    add(
+        "aws_security_group.tasks",
+        "aws_security_group",
+        {
+            "name": TASKS_SG,
+            "description": f"{PREFIX} ECS tasks, egress only to VPC endpoints and gateway prefix lists",
+            "ingress": [],
+            "egress": [],
+            "tags": _tags(TASKS_SG),
+        },
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+        {
+            "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+            "ingress": {"constant_value": []},
+            "egress": {"constant_value": []},
+        },
+    )
+    add(
+        "aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks",
+        "aws_vpc_security_group_ingress_rule",
+        {"from_port": 443, "to_port": 443, "ip_protocol": "tcp"},
+        {"arn": True, "id": True, "security_group_rule_id": True, "security_group_id": True, "referenced_security_group_id": True},
+        {
+            "security_group_id": {"references": ["aws_security_group.endpoints.id", "aws_security_group.endpoints"]},
+            "referenced_security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+        },
+    )
+    add(
+        "aws_vpc_security_group_egress_rule.tasks_to_endpoints_https",
+        "aws_vpc_security_group_egress_rule",
+        {"from_port": 443, "to_port": 443, "ip_protocol": "tcp"},
+        {"arn": True, "id": True, "security_group_rule_id": True, "security_group_id": True, "referenced_security_group_id": True},
+        {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+            "referenced_security_group_id": {"references": ["aws_security_group.endpoints.id", "aws_security_group.endpoints"]},
+        },
+    )
+    add(
+        "aws_vpc_security_group_egress_rule.tasks_to_s3_gateway",
+        "aws_vpc_security_group_egress_rule",
+        {"from_port": 443, "to_port": 443, "ip_protocol": "tcp"},
+        {"arn": True, "id": True, "security_group_rule_id": True, "security_group_id": True, "prefix_list_id": True},
+        {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+            "prefix_list_id": {"references": ["aws_vpc_endpoint.s3.prefix_list_id", "aws_vpc_endpoint.s3"]},
+        },
+    )
+    add(
+        "aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway",
+        "aws_vpc_security_group_egress_rule",
+        {"from_port": 443, "to_port": 443, "ip_protocol": "tcp"},
+        {"arn": True, "id": True, "security_group_rule_id": True, "security_group_id": True, "prefix_list_id": True},
+        {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+            "prefix_list_id": {"references": ["aws_vpc_endpoint.dynamodb.prefix_list_id", "aws_vpc_endpoint.dynamodb"]},
+        },
+    )
+    for name, service in (
+        ("ecr_api", "ecr.api"),
+        ("ecr_dkr", "ecr.dkr"),
+        ("logs", "logs"),
+        ("secretsmanager", "secretsmanager"),
+    ):
+        add(
+            f"aws_vpc_endpoint.{name}",
+            "aws_vpc_endpoint",
+            {
+                "service_name": f"com.amazonaws.{REGION}.{service}",
+                "vpc_endpoint_type": "Interface",
+                "private_dns_enabled": True,
+                "tags": _tags(f"{PREFIX}-{name.replace('_', '-')}"),
+            },
+            {
+                "arn": True,
+                "id": True,
+                "security_group_ids": True,
+                "subnet_ids": True,
+                "prefix_list_id": True,
+                "network_interface_ids": True,
+                "dns_entry": True,
+                "state": True,
+            },
+            {
+                "security_group_ids": {"references": ["aws_security_group.endpoints.id", "aws_security_group.endpoints"]},
+                "subnet_ids": {"references": ["aws_subnet.app"]},
+                "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+                "service_name": {"references": ["var.aws_region"]},
+                "vpc_endpoint_type": {"constant_value": "Interface"},
+                "private_dns_enabled": {"constant_value": True},
+            },
+        )
+    for name, service in (("s3", "s3"), ("dynamodb", "dynamodb")):
+        add(
+            f"aws_vpc_endpoint.{name}",
+            "aws_vpc_endpoint",
+            {
+                "service_name": f"com.amazonaws.{REGION}.{service}",
+                "vpc_endpoint_type": "Gateway",
+                "tags": _tags(f"{PREFIX}-{service}"),
+            },
+            {
+                "arn": True,
+                "id": True,
+                "route_table_ids": True,
+                "prefix_list_id": True,
+                "cidr_blocks": True,
+                "state": True,
+            },
+            {
+                "route_table_ids": {"references": ["aws_route_table.app.id", "aws_route_table.app"]},
+                "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+                "service_name": {"references": ["var.aws_region"]},
+                "vpc_endpoint_type": {"constant_value": "Gateway"},
+            },
+        )
+    add(
         "aws_flow_log.cloudwatch",
         "aws_flow_log",
         {
@@ -1191,7 +1325,14 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
     elif variant == "default-sg-rules":
         change = find("aws_default_security_group.default")
         change["change"]["after"]["ingress"] = [
-            {"from_port": 443, "to_port": 443, "protocol": "tcp", "cidr_blocks": ["10.0.0.0/8"]}
+            {
+                "from_port": 443,
+                "to_port": 443,
+                "protocol": "tcp",
+                "security_groups": ["sg-0123456789abcdef0"],
+                "cidr_blocks": None,
+                "ipv6_cidr_blocks": None,
+            }
         ]
         change["change"]["after_unknown"].pop("ingress", None)
         find_config("aws_default_security_group.default")["expressions"]["ingress"] = [
@@ -2040,6 +2181,56 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
             )
         )
         configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "sg-rule-cidr":
+        rule = find("aws_vpc_security_group_egress_rule.tasks_to_endpoints_https")
+        rule["change"]["after"]["cidr_ipv4"] = "10.20.0.0/16"
+        rule["change"]["after_unknown"].pop("referenced_security_group_id", None)
+        cfg = find_config("aws_vpc_security_group_egress_rule.tasks_to_endpoints_https")
+        cfg["expressions"].pop("referenced_security_group_id", None)
+        cfg["expressions"]["cidr_ipv4"] = {"constant_value": "10.20.0.0/16"}
+    elif variant == "sg-rule-target-not-sg":
+        rule = find("aws_vpc_security_group_egress_rule.tasks_to_endpoints_https")
+        rule["change"]["after"]["referenced_security_group_id"] = "vpce-0123456789abcdef0"
+        rule["change"]["after_unknown"].pop("referenced_security_group_id", None)
+        cfg = find_config("aws_vpc_security_group_egress_rule.tasks_to_endpoints_https")
+        cfg["expressions"]["referenced_security_group_id"] = {
+            "references": ["aws_vpc_endpoint.s3.id", "aws_vpc_endpoint.s3"]
+        }
+    elif variant == "sg-rule-prefix-list-not-approved":
+        rule = find("aws_vpc_security_group_egress_rule.tasks_to_s3_gateway")
+        rule["change"]["after"]["prefix_list_id"] = "pl-0123456789abcdef0"
+        rule["change"]["after_unknown"].pop("prefix_list_id", None)
+        cfg = find_config("aws_vpc_security_group_egress_rule.tasks_to_s3_gateway")
+        cfg["expressions"]["prefix_list_id"] = {
+            "references": ["aws_vpc_endpoint.ecr_api.prefix_list_id", "aws_vpc_endpoint.ecr_api"]
+        }
+    elif variant == "nat-gateway":
+        changes.append(
+            _change(
+                "aws_nat_gateway.main",
+                "aws_nat_gateway",
+                {"allocation_id": "eipalloc-0123456789abcdef0", "subnet_id": "subnet-0123456789abcdef0"},
+                {"id": True},
+            )
+        )
+        configs["aws_nat_gateway.main"] = _config("aws_nat_gateway.main", "aws_nat_gateway")
+    elif variant == "gateway-endpoint-public-route-table":
+        cfg = find_config("aws_vpc_endpoint.s3")
+        cfg["expressions"]["route_table_ids"] = {
+            "references": ["aws_route_table.public.id", "aws_route_table.public"]
+        }
+    elif variant == "rds-sg-with-rules":
+        sg = find("aws_security_group.rds")
+        sg["change"]["after"]["ingress"] = [
+            {
+                "from_port": 5432,
+                "to_port": 5432,
+                "protocol": "tcp",
+                "security_groups": ["sg-0123456789abcdef0"],
+                "cidr_blocks": None,
+                "ipv6_cidr_blocks": None,
+            }
+        ]
     else:
         raise KeyError(f"unknown gate fixture variant: {variant}")
 

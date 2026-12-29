@@ -17,6 +17,9 @@ locals {
 
   dynamodb_table_name = "${var.name_prefix}-rate-limits"
 
+  endpoints_sg_name = "${var.name_prefix}-endpoints"
+  tasks_sg_name     = "${var.name_prefix}-tasks"
+
   # ARNs are built from validated inputs so policy documents are fully known at plan time.
   logs_bucket_arn    = "arn:aws:s3:::${local.logs_bucket_name}"
   flow_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.flow_log_group_name}"

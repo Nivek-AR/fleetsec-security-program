@@ -245,6 +245,40 @@ TTL en el atributo `ttl`, `point_in_time_recovery.enabled = true`,
   `https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.tutorial.html`) y AWS KMS
   Developer Guide, `kms:ViaService`.
 
+## Endpoints privados y grupos de seguridad (4b-1)
+
+Sin NAT: los endpoints privados cubren la funcionalidad. La NACL de data sigue sin reglas (deny all)
+y las subredes app y public mantienen la NACL por defecto de la VPC; el control de acceso lo hacen
+los security groups (documentado, no se presenta la NACL por defecto como control).
+
+- **Endpoints de interfaz:** `ecr.api`, `ecr.dkr`, `logs` y `secretsmanager` (`com.amazonaws.us-east-1.*`),
+  `vpc_endpoint_type = "Interface"`, `private_dns_enabled = true`, `subnet_ids = aws_subnet.app[*].id`
+  y `security_group_ids = [aws_security_group.endpoints.id]`.
+- **Endpoints gateway:** `s3` y `dynamodb`, `vpc_endpoint_type = "Gateway"`, asociados **solo** a
+  `aws_route_table.app.id` (no a la tabla public ni a la data); sus prefix lists son los únicos
+  destinos de salida de prefijos admitidos en el SG de tareas.
+- **SG de endpoints (`fleetsec-staging-endpoints`):** sin reglas inline; única regla
+  `aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks`: TCP 443 con
+  `referenced_security_group_id = aws_security_group.tasks.id`. Sin salida.
+- **SG de tareas (`fleetsec-staging-tasks`):** sin reglas de entrada en este PR (la entrada desde el
+  ALB nace en el 4b-2). Salida **solo** a referencias a SG (`aws_vpc_security_group_egress_rule.tasks_to_endpoints_https`:
+  TCP 443 al SG de endpoints) y a los prefix lists de los gateway endpoints aprobados
+  (`tasks_to_s3_gateway` y `tasks_to_dynamodb_gateway`, `prefix_list_id = aws_vpc_endpoint.<s3|dynamodb>.prefix_list_id`,
+  TCP 443). Sin `0.0.0.0/0`, sin `::/0` y **sin regla de DNS**: AWS documenta que el tráfico hacia el
+  resolver de la VPC (Route 53 Resolver) *no* se puede filtrar con security groups ni network ACLs
+  (*Understanding Amazon DNS → Rules and considerations*,
+  `https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html`: *"You cannot filter
+  traffic to or from the Amazon DNS server using network ACLs or security groups."*). Por eso la
+  ausencia de regla de DNS no es un control contra exfiltración y así se documenta.
+- **SG de RDS (`fleetsec-staging-rds`):** sin reglas de entrada ni de salida (ver sección RDS).
+- **Skip temporal `CKV2_AWS_5` (aprobado, no falso positivo, por secuenciación 4b-1/4b-2):** inline
+  exclusivamente dentro de `aws_security_group.tasks`, con el texto exacto aprobado:
+  `#checkov:skip=CKV2_AWS_5: Temporary staged IaC exception. The task security group is intentionally unattached in PR 4b-1 because the ECS service is out of scope. PR 4b-2 must attach it through the ECS service network_configuration and remove this exception. Owner: Kevin Avilez. Approved: 2026-12-28.`
+  El SG no se adjunta artificialmente a ninguna ENI ni endpoint. **Condición de salida en 4b-2:**
+  asociar el SG a `aws_ecs_service` (`network_configuration`), eliminar el skip, `CKV2_AWS_5` pasando
+  sin skip y los mismos controles de entrada y salida; la evidencia de Checkov 3.4.17 debe mostrar el
+  recurso `SKIPPED` solo por esta excepción, sin ocultar ningún otro hallazgo.
+
 ## Excepciones a wildcards (lista explícita en `.github/security/policy.json` → `terraform_gate.wildcard_exceptions`)
 
 Toda `Action` o `Resource` con `*`/`?` en una policy del plan debe coincidir con una entrada
@@ -357,6 +391,15 @@ El `Deny` de TLS usa `Principal "*"` (no `NotPrincipal`), permitido por el gate 
 | `module.security_baseline.aws_network_acl.data` | `ingress`, `egress` | `ingress`/`egress` ausentes de la configuración | NACL de data sin reglas (deny all) |
 | `module.security_baseline.aws_iam_role.flow_logs` | `managed_policy_arns` | `managed_policy_arns` ausente de la configuración | sin políticas administradas adjuntas |
 
+Además de las tolerancias del 4a, el 4b-1 agrega solo valores desconocidos con referencia exacta al
+recurso que los produce (sin referencias abiertas): CMK `rds`/`secrets`/`ecr`/`dynamodb`/`logs` en RDS,
+sus secretos, log groups, repositorio ECR y tabla DynamoDB; `vpc_security_group_ids`,
+`monitoring_role_arn` y `subnet_ids` de RDS/db subnet group hacia sus recursos del mismo plan;
+`secret_id` de la rotación hacia `aws_db_instance.main.master_user_secret[0].secret_arn`; y, en las
+reglas de SG sueltas, `security_group_id`, `referenced_security_group_id` y `prefix_list_id` hacia el SG
+o el `prefix_list_id` exactos del gateway endpoint. `managed_policy_arns` ausente en el rol de
+monitoreo de RDS (política adjunta por `aws_iam_role_policy_attachment`).
+
 Cualquier otro valor de seguridad desconocido (`after_unknown`) falla con `UNKNOWN_SECURITY_VALUE`.
 
 ## Reglas del gate sobre `plan.json` (`terraform_gate.py`)
@@ -374,7 +417,14 @@ suelta), `DEFAULT_SG_HAS_RULES`, `DEFAULT_SG_MISSING`, `DEFAULT_SG_DUPLICATE`, `
 `PUBLIC_ACCESS_BLOCK_INCOMPLETE`, `KMS_ROTATION_DISABLED`, `S3_BUCKET_MISSING`,
 `S3_VERSIONING_MISSING`, `S3_SSE_MISSING`, `S3_OBJECT_LOCK_MISSING`, `S3_LIFECYCLE_MISSING`,
 `S3_TLS_DENY_MISSING`, `CLOUDTRAIL_HARDENING`, `CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING`,
-`FLOW_LOGS_MISSING`, `SUBNET_TIER_COVERAGE`.
+`FLOW_LOGS_MISSING`, `SUBNET_TIER_COVERAGE`, y en 4b-1: `SG_RULE_CIDR_NOT_ALLOWED` (reglas de SG solo
+hacia referencias a SG o prefix lists de los gateway endpoints aprobados; cualquier CIDR en una regla
+que no sea el 0.0.0.0/0 o ::/0 ya cubierto por `SG_OPEN_WORLD` falla), `SG_RULE_TARGET_NOT_APPROVED`
+(`referenced_security_group_id` debe resolver a un `aws_security_group`), `SG_RULE_PREFIX_LIST_NOT_APPROVED`
+(`prefix_list_id` debe resolver al `prefix_list_id` de un `aws_vpc_endpoint` tipo Gateway de servicio
+aprobado: `s3` o `dynamodb`), `NAT_NOT_ALLOWED` (prohibición de NAT: ningún `aws_nat_gateway`),
+`GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP` (endpoints gateway asociados solo a tablas de ruta Tier app) y
+`RDS_SG_HAS_RULES` (el SG de RDS no tiene reglas inline ni recursos de regla sueltos).
 
 El gate resuelve cada instancia del plan contra su configuración base (incluidos `count`/`for_each`,
 índices `[0]`/`[1]`, claves, `count.index`, `each.key`, referencias indexadas y splats) y resuelve
@@ -399,7 +449,7 @@ referencia al bucket; existe el public access block de cuenta con los 4 flags; e
 el recurso falta o si cualquier instancia lo incumple.
 
 Fixtures propios (`.github/security/fixtures/terraform-gate/manifest.json` +
-`.github/security/terraform_gate_fixtures.py`): 68 variantes (3 positivas: el plan real con
+`.github/security/terraform_gate_fixtures.py`): 74 variantes (3 positivas: el plan real con
 `Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido y
 `Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto; 65 negativas,
 con al menos una por cada regla definida en el gate y conjunto exacto de reglas esperadas, incluidas
@@ -442,6 +492,7 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 | `CKV2_AWS_10` | `aws_cloudtrail.main` | integración CloudTrail → CloudWatch Logs y metric filters son del 4c | 4c |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.jwt_signing_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.auth_account_hmac_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
+| `CKV2_AWS_5` | `aws_security_group.tasks` | excepción temporal por secuenciación 4b-1/4b-2 (no falso positivo): el SG de tareas queda sin adjuntar porque el servicio ECS está fuera de alcance; no se adjunta artificialmente a ENI ni endpoint. Responsable Kevin Avilez, aprobado 2026-12-28 | **4b-2:** adjuntar a `aws_ecs_service` (`network_configuration`), eliminar el skip y `CKV2_AWS_5` pasando sin skip con los mismos controles de entrada y salida |
 
 Nota de comportamiento verificado con Checkov 3.4.17: los comentarios `#checkov:skip` en Terraform
 sólo aplican cuando están **dentro** del bloque del recurso (antes del primer atributo); colocados

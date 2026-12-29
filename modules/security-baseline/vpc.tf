@@ -87,7 +87,9 @@ resource "aws_default_security_group" "default" {
   tags   = merge(local.common_tags, { Name = "${var.name_prefix}-default-sg" })
 }
 
-# Data tier NACL: no ingress and no egress rules (deny all) until block 4b adds RDS.
+# Data tier NACL: no ingress and no egress rules (deny all). RDS has no application consumer
+# and its security group has no rules either; the app and public subnets keep the default NACL
+# and access control is enforced by security groups.
 resource "aws_network_acl" "data" {
   vpc_id     = aws_vpc.main.id
   subnet_ids = aws_subnet.data[*].id

@@ -1,6 +1,6 @@
 # ADR-0004 — Sin NAT: endpoints privados y CloudFront VPC Origins
 
-- **Estado:** aceptado (bloque 1); implementación en bloques 4-5
+- **Estado:** aceptado (bloque 1); implementado para staging en 4a/4b-1 (VPC, endpoints y SGs) y 4b-2 (ALB/CloudFront/WAF/servicio)
 - **Fecha:** 2026-12-24
 - **Decisores:** Kevin Avilez (candidato)
 
@@ -21,7 +21,25 @@ CloudFront + WAF y el ALB no quede expuesto.
    - orden de despliegue: VPC y ALB → VPC Origin → SG del ALB restringido al SG administrado →
      verificación.
 3. **Sin NAT**, ni NAT Gateway ni NAT instance: los endpoints privados cubren la funcionalidad:
-   ECR (`ecr.api` y `ecr.dkr`), S3 gateway, CloudWatch Logs y Secrets Manager.
+   ECR (`ecr.api` y `ecr.dkr`), S3 gateway, **DynamoDB gateway**, CloudWatch Logs y Secrets Manager.
+   - **Endpoints de interfaz (4b-1):** `ecr.api`, `ecr.dkr`, `logs`, `secretsmanager`, con DNS privado
+     (`private_dns_enabled = true`) en las subredes app, puerto 443 aceptado solo desde el SG de las
+     tareas.
+   - **Endpoints gateway (4b-1):** `s3` y `dynamodb`, asociados **solo** a las tablas de ruta app; los
+     prefix lists de esos dos gateway endpoints son las únicas salidas de prefijo del SG de tareas.
+   - **NACL de data cerrada:** la NACL de data no tiene reglas (deny all) en 4a/4b-1; el SG de RDS no
+     tiene reglas de entrada ni de salida y RDS no tiene consumidor de aplicación. Las subredes app y
+     public mantienen la NACL por defecto y el control lo hacen los security groups.
+   - **DNS sin filtrado por SG:** el SG de tareas no lleva regla de DNS. AWS documenta que el tráfico
+     hacia el resolver de la VPC (Route 53 Resolver) no se puede filtrar con security groups ni network
+     ACLs (*Understanding Amazon DNS*, `https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html`:
+     *"You cannot filter traffic to or from the Amazon DNS server using network ACLs or security groups."*).
+     No se presenta como control contra exfiltración.
+   - **Limitación de SQLite en ECS:** la aplicación sigue en SQLite dentro de la tarea Fargate
+     (`/app/data/fleetsec.db`, volumen efímero). Se prevé **una sola tarea**, sin persistencia
+     compartida entre réplicas ni entre reinicios: los datos de la app son efímeros y se pierden al
+     reiniciar la tarea. La migración de la app a PostgreSQL (RDS, ya creado sin consumidor) queda en
+     backlog; el rate limiter compartido usa DynamoDB.
 4. **Respaldo declarado** si VPC Origins no está disponible en la cuenta/plan: **ALB público con WAF
    regional detrás de CloudFront**, restringido al **prefix list de CloudFront** (por eso el borde
    público necesita SG con 80/443 desde ese prefix list, que es la excepción permitida del PDF). Se

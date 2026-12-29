@@ -198,9 +198,10 @@
       "name": "route-nat-app",
       "expect": "fail",
       "expected_rules": [
+        "NAT_NOT_ALLOWED",
         "ROUTE_IN_PRIVATE_TABLE"
       ],
-      "note": "NAT route in an app route table"
+      "note": "route to a NAT gateway in the app route table: NAT is prohibited and private tables have no explicit routes"
     },
     {
       "name": "subnet-data-missing-association",
@@ -545,6 +546,54 @@
         "POLICY_UNPARSEABLE"
       ],
       "note": "Statement is a string instead of object or list of objects"
+    },
+    {
+      "name": "sg-rule-cidr",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_CIDR_NOT_ALLOWED"
+      ],
+      "note": "standalone SG rule with a non-open CIDR instead of a security group or approved prefix list"
+    },
+    {
+      "name": "sg-rule-target-not-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_TARGET_NOT_APPROVED"
+      ],
+      "note": "SG rule referenced_security_group_id points to a VPC endpoint instead of a security group"
+    },
+    {
+      "name": "sg-rule-prefix-list-not-approved",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+      ],
+      "note": "SG rule prefix_list_id points to an interface endpoint instead of an approved gateway endpoint"
+    },
+    {
+      "name": "nat-gateway",
+      "expect": "fail",
+      "expected_rules": [
+        "NAT_NOT_ALLOWED"
+      ],
+      "note": "NAT gateway present in the plan"
+    },
+    {
+      "name": "gateway-endpoint-public-route-table",
+      "expect": "fail",
+      "expected_rules": [
+        "GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP"
+      ],
+      "note": "gateway endpoint associated with the public route table instead of the app route table"
+    },
+    {
+      "name": "rds-sg-with-rules",
+      "expect": "fail",
+      "expected_rules": [
+        "RDS_SG_HAS_RULES"
+      ],
+      "note": "RDS security group with an ingress rule"
     }
   ],
   "hcl_root": {

@@ -1096,3 +1096,129 @@ run "dynamodb_key_policy_conditions" {
     error_message = "DynamoDB CMK key administration must stay with the account root"
   }
 }
+
+# ---- Private VPC endpoints and security group rules -----------------------------------------
+
+run "vpc_interface_endpoints" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for ep in [
+        aws_vpc_endpoint.ecr_api,
+        aws_vpc_endpoint.ecr_dkr,
+        aws_vpc_endpoint.logs,
+        aws_vpc_endpoint.secretsmanager,
+      ] :
+      ep.vpc_endpoint_type == "Interface" &&
+      ep.private_dns_enabled == true &&
+      length(ep.subnet_ids) == length(aws_subnet.app) &&
+      alltrue([for id in ep.subnet_ids : contains(aws_subnet.app[*].id, id)]) &&
+      length(ep.security_group_ids) == 1 &&
+      contains(ep.security_group_ids, aws_security_group.endpoints.id)
+    ])
+    error_message = "interface endpoints must use private DNS, app subnets and the endpoints security group"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.ecr_api.service_name == "com.amazonaws.us-east-1.ecr.api"
+    error_message = "ecr.api endpoint service name mismatch"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.ecr_dkr.service_name == "com.amazonaws.us-east-1.ecr.dkr"
+    error_message = "ecr.dkr endpoint service name mismatch"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.logs.service_name == "com.amazonaws.us-east-1.logs"
+    error_message = "logs endpoint service name mismatch"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.secretsmanager.service_name == "com.amazonaws.us-east-1.secretsmanager"
+    error_message = "secretsmanager endpoint service name mismatch"
+  }
+}
+
+run "vpc_gateway_endpoints_app_tables_only" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for ep in [aws_vpc_endpoint.s3, aws_vpc_endpoint.dynamodb] :
+      ep.vpc_endpoint_type == "Gateway" &&
+      length(ep.route_table_ids) == 1 &&
+      contains(ep.route_table_ids, aws_route_table.app.id) &&
+      !contains(ep.route_table_ids, aws_route_table.public.id) &&
+      !contains(ep.route_table_ids, aws_route_table.data.id)
+    ])
+    error_message = "gateway endpoints must be associated only with the app route table"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.s3.service_name == "com.amazonaws.us-east-1.s3"
+    error_message = "s3 gateway endpoint service name mismatch"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.dynamodb.service_name == "com.amazonaws.us-east-1.dynamodb"
+    error_message = "dynamodb gateway endpoint service name mismatch"
+  }
+}
+
+run "security_group_rules_scoped_to_sg_and_gateway_prefix_lists" {
+  command = apply
+
+  assert {
+    condition     = length(aws_security_group.endpoints.ingress) == 0 && length(aws_security_group.endpoints.egress) == 0
+    error_message = "endpoints security group must not declare inline rules"
+  }
+  assert {
+    condition     = length(aws_security_group.tasks.ingress) == 0 && length(aws_security_group.tasks.egress) == 0
+    error_message = "tasks security group must not declare inline rules (no ingress until 4b-2)"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.security_group_id == aws_security_group.endpoints.id &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.referenced_security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.from_port == 443 &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.to_port == 443 &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.ip_protocol == "tcp"
+    )
+    error_message = "endpoints security group must accept 443 only from the tasks security group"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.referenced_security_group_id == aws_security_group.endpoints.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.to_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.ip_protocol == "tcp"
+    )
+    error_message = "tasks security group must reach the interface endpoints on 443 through the endpoints security group"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.prefix_list_id == aws_vpc_endpoint.s3.prefix_list_id &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.to_port == 443
+    )
+    error_message = "tasks security group must reach the S3 gateway endpoint prefix list on 443"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.prefix_list_id == aws_vpc_endpoint.dynamodb.prefix_list_id &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.to_port == 443
+    )
+    error_message = "tasks security group must reach the DynamoDB gateway endpoint prefix list on 443"
+  }
+  assert {
+    condition = alltrue([
+      for rule in [
+        aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks,
+        aws_vpc_security_group_egress_rule.tasks_to_endpoints_https,
+        aws_vpc_security_group_egress_rule.tasks_to_s3_gateway,
+        aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway,
+      ] : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null
+    ])
+    error_message = "no security group rule may declare a CIDR (no 0.0.0.0/0 and no DNS rule)"
+  }
+}

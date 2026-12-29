@@ -35,8 +35,26 @@ SECURITY_FIELDS: dict[str, list[str]] = {
     "aws_security_group": ["ingress", "egress"],
     "aws_default_security_group": ["ingress", "egress"],
     "aws_security_group_rule": ["cidr_blocks", "ipv6_cidr_blocks", "from_port", "to_port", "protocol"],
-    "aws_vpc_security_group_ingress_rule": ["cidr_ipv4", "cidr_ipv6", "from_port", "to_port", "ip_protocol"],
-    "aws_vpc_security_group_egress_rule": ["cidr_ipv4", "cidr_ipv6", "from_port", "to_port", "ip_protocol"],
+    "aws_vpc_security_group_ingress_rule": [
+        "cidr_ipv4",
+        "cidr_ipv6",
+        "from_port",
+        "to_port",
+        "ip_protocol",
+        "security_group_id",
+        "referenced_security_group_id",
+        "prefix_list_id",
+    ],
+    "aws_vpc_security_group_egress_rule": [
+        "cidr_ipv4",
+        "cidr_ipv6",
+        "from_port",
+        "to_port",
+        "ip_protocol",
+        "security_group_id",
+        "referenced_security_group_id",
+        "prefix_list_id",
+    ],
     "aws_network_acl": ["ingress", "egress"],
     "aws_iam_role": ["assume_role_policy", "managed_policy_arns"],
     "aws_iam_role_policy": ["policy"],
@@ -101,6 +119,8 @@ ARN_RE = re.compile(
 TEMPLATE_RE = re.compile(r"\{([a-z0-9_]+)\}")
 BPA_FLAGS = ("block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets")
 SUBNET_TIERS = ("public", "app", "data")
+OPEN_CIDRS = ("0.0.0.0/0", "::/0")
+APPROVED_GATEWAY_SERVICES = ("s3", "dynamodb")
 
 
 def flatten_unknown(obj: Any, prefix: str = "") -> list[str]:
@@ -1194,6 +1214,14 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
                             f"{res.address}#{direction}",
                             f"security group rule admits world ingress/egress: {cidrs}",
                         )
+                    for cidr in cidrs:
+                        if cidr and cidr not in OPEN_CIDRS:
+                            add(
+                                "SG_RULE_CIDR_NOT_ALLOWED",
+                                f"{res.address}#{direction}",
+                                f"security group rules may only target security groups or approved gateway "
+                                f"endpoint prefix lists, never CIDRs: {cidr}",
+                            )
             if rtype == "aws_default_security_group":
                 configured = (res.config or {}).get("expressions") or {}
                 has_rules = bool(res.after.get("ingress")) or bool(res.after.get("egress"))
@@ -1209,6 +1237,64 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
             cidrs += [str(res.after.get("cidr_ipv4")), str(res.after.get("cidr_ipv6"))]
             if "0.0.0.0/0" in cidrs or "::/0" in cidrs:
                 add("SG_OPEN_WORLD", res.address, f"security group rule admits world traffic: {cidrs}")
+
+    def rule_cidrs(instance: Instance) -> list[str]:
+        cidrs: list[str] = []
+        for attr in ("cidr_blocks", "ipv6_cidr_blocks", "cidr_ipv4", "cidr_ipv6"):
+            for value in as_list(instance.after.get(attr)):
+                if isinstance(value, str) and value:
+                    cidrs.append(value)
+        return cidrs
+
+    def endpoint_is_approved_gateway(instance: Instance | None) -> bool:
+        if instance is None or instance.type != "aws_vpc_endpoint":
+            return False
+        if str(instance.after.get("vpc_endpoint_type") or "").lower() != "gateway":
+            return False
+        service = str(instance.after.get("service_name") or "")
+        return service.rsplit(".", 1)[-1] in APPROVED_GATEWAY_SERVICES
+
+    for res in model.by_type("aws_vpc_security_group_ingress_rule") + model.by_type(
+        "aws_vpc_security_group_egress_rule"
+    ):
+        for cidr in rule_cidrs(res):
+            if cidr in OPEN_CIDRS:
+                continue
+            add(
+                "SG_RULE_CIDR_NOT_ALLOWED",
+                res.address,
+                f"security group rules may only target security groups or approved gateway endpoint "
+                f"prefix lists, never CIDRs: {cidr}",
+            )
+        expressions = (res.config or {}).get("expressions") or {}
+        if "referenced_security_group_id" in expressions:
+            target_addr = resolver.single(res, "referenced_security_group_id", required=False)
+            if target_addr is not None:
+                target = model.instances.get(target_addr)
+                if target is None or target.type != "aws_security_group":
+                    add(
+                        "SG_RULE_TARGET_NOT_APPROVED",
+                        res.address,
+                        f"referenced_security_group_id must reference a security group, got {target_addr}",
+                    )
+        if "prefix_list_id" in expressions:
+            target_addr = resolver.single(res, "prefix_list_id", required=False)
+            target = model.instances.get(target_addr) if target_addr is not None else None
+            if not endpoint_is_approved_gateway(target):
+                add(
+                    "SG_RULE_PREFIX_LIST_NOT_APPROVED",
+                    res.address,
+                    "prefix_list_id must reference the prefix list of an approved gateway endpoint "
+                    f"(s3 or dynamodb), got {target_addr}",
+                )
+
+    nat_gateways = model.by_type("aws_nat_gateway")
+    for nat in nat_gateways:
+        add(
+            "NAT_NOT_ALLOWED",
+            nat.address,
+            "NAT gateways are prohibited: private VPC endpoints replace NAT in this architecture",
+        )
 
     vpcs = model.by_type("aws_vpc")
     default_sgs = model.by_type("aws_default_security_group")
@@ -1364,6 +1450,25 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
                 f"internet gateway route targets non-public route table {table_addr}",
             )
 
+    for endpoint in model.by_type("aws_vpc_endpoint"):
+        if str(endpoint.after.get("vpc_endpoint_type") or "").lower() != "gateway":
+            continue
+        tables = resolver.collection(endpoint, "route_table_ids", required=False) or set()
+        if not tables:
+            add(
+                "GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP",
+                endpoint.address,
+                "gateway endpoint must be associated only with app route tables",
+            )
+        for table_addr in tables:
+            table = model.instances.get(table_addr)
+            if table is None or table.type != "aws_route_table" or tier_of(table) != "app":
+                add(
+                    "GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP",
+                    endpoint.address,
+                    f"gateway endpoint route table must be an app route table, got {table_addr}",
+                )
+
     nacls = model.by_type("aws_network_acl")
     nacl_assoc_subnets: dict[str, set[str]] = {nacl.address: set() for nacl in nacls}
     nacl_vpc: dict[str, str | None] = {}
@@ -1469,6 +1574,28 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
                         f"{subnet_addr}#{nacl_addr}",
                         f"data subnet is associated with non-data NACL {nacl_addr}",
                     )
+
+    # ---- RDS security groups must have no rules -------------------------------------------
+    sg_rule_owners: dict[str, list[str]] = defaultdict(list)
+    for rtype in ("aws_security_group_rule", "aws_vpc_security_group_ingress_rule", "aws_vpc_security_group_egress_rule"):
+        for rule in model.by_type(rtype):
+            sg_addr = resolver.single(rule, "security_group_id", required=False)
+            if sg_addr is not None:
+                sg_rule_owners[sg_addr].append(rule.address)
+    rds_sg_addresses: set[str] = set()
+    for db in model.by_type("aws_db_instance"):
+        for sg_addr in resolver.collection(db, "vpc_security_group_ids", required=False) or set():
+            rds_sg_addresses.add(sg_addr)
+    for sg_addr in sorted(rds_sg_addresses):
+        sg = model.instances.get(sg_addr)
+        if sg is None:
+            continue
+        if sg.after.get("ingress") or sg.after.get("egress") or sg_rule_owners.get(sg_addr):
+            add(
+                "RDS_SG_HAS_RULES",
+                sg_addr,
+                "RDS security group must have no ingress and no egress rules",
+            )
 
     # ---- Baseline control checks ------------------------------------------------------------
     password_policies = model.by_type("aws_iam_account_password_policy")

@@ -606,6 +606,70 @@
         ],
         "allow_reference": "aws_kms_key.dynamodb.arn",
         "reason": "kms_key_arn is computed at apply; the table encryption references aws_kms_key.dynamodb.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks",
+        "fields": [
+          "security_group_id"
+        ],
+        "allow_reference": "aws_security_group.endpoints.id",
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.endpoints.id created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks",
+        "fields": [
+          "referenced_security_group_id"
+        ],
+        "allow_reference": "aws_security_group.tasks.id",
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_endpoints_https",
+        "fields": [
+          "security_group_id"
+        ],
+        "allow_reference": "aws_security_group.tasks.id",
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_endpoints_https",
+        "fields": [
+          "referenced_security_group_id"
+        ],
+        "allow_reference": "aws_security_group.endpoints.id",
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.endpoints.id created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_s3_gateway",
+        "fields": [
+          "security_group_id"
+        ],
+        "allow_reference": "aws_security_group.tasks.id",
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_s3_gateway",
+        "fields": [
+          "prefix_list_id"
+        ],
+        "allow_reference": "aws_vpc_endpoint.s3.prefix_list_id",
+        "reason": "Prefix list ID is computed at apply; the rule references aws_vpc_endpoint.s3.prefix_list_id of the approved S3 gateway endpoint."
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway",
+        "fields": [
+          "security_group_id"
+        ],
+        "allow_reference": "aws_security_group.tasks.id",
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway",
+        "fields": [
+          "prefix_list_id"
+        ],
+        "allow_reference": "aws_vpc_endpoint.dynamodb.prefix_list_id",
+        "reason": "Prefix list ID is computed at apply; the rule references aws_vpc_endpoint.dynamodb.prefix_list_id of the approved DynamoDB gateway endpoint."
       }
     ]
   }
