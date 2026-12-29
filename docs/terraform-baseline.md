@@ -226,6 +226,25 @@ Git. Sin versión los secretos no son utilizables; antes de un primer arranque r
   la key policy debe permitir todos los usos de KMS a la raíz de la cuenta y `kms:ViaService` con
   `ecr.<region>.amazonaws.com` restringe las peticiones a ECR.
 
+## DynamoDB (4b-1)
+
+`aws_dynamodb_table.rate_limits` (`fleetsec-staging-rate-limits`), tabla del rate limiter compartido de
+la API: `billing_mode = "PAY_PER_REQUEST"`, `hash_key = "pk"` con un único atributo `pk` tipo `S`,
+TTL en el atributo `ttl`, `point_in_time_recovery.enabled = true`,
+`deletion_protection_enabled = true` y `server_side_encryption` con `enabled = true` y
+`kms_key_arn = aws_kms_key.dynamodb.arn`. El código (`DynamoDbRateLimitStore`) sólo usa `GetItem`,
+`PutItem` y `DeleteItem`, incluidas las escrituras condicionales (`ConditionExpression`).
+
+- CMK `dynamodb` (creada en el commit de DynamoDB, su primer consumidor): rotación anual y key policy
+  con `KeyAdministration` para la raíz de la cuenta y `AllowDynamoDbViaService` con `Principal` raíz,
+  `StringEquals kms:ViaService = dynamodb.us-east-1.amazonaws.com` y las acciones que DynamoDB requiere
+  al crear y operar la tabla (`kms:CreateGrant`, `kms:DescribeKey`, `kms:GenerateDataKey*`,
+  `kms:Decrypt`, `kms:ReEncrypt*`), sin `Principal AWS "*"`. Fuentes: *DynamoDB encryption at rest*
+  (`https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/EncryptionAtRest.html`), *Managing
+  encrypted tables in DynamoDB* (key policy para customer managed key,
+  `https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.tutorial.html`) y AWS KMS
+  Developer Guide, `kms:ViaService`.
+
 ## Excepciones a wildcards (lista explícita en `.github/security/policy.json` → `terraform_gate.wildcard_exceptions`)
 
 Toda `Action` o `Resource` con `*`/`?` en una policy del plan debe coincidir con una entrada

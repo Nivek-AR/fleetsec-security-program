@@ -17,6 +17,14 @@ override_resource {
 }
 
 override_resource {
+  target = aws_kms_key.dynamodb
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/66666666-6666-6666-6666-666666666666"
+    key_id = "66666666-6666-6666-6666-666666666666"
+  }
+}
+
+override_resource {
   target = aws_kms_key.ecr
   values = {
     arn    = "arn:aws:kms:us-east-1:111122223333:key/55555555-5555-5555-5555-555555555555"
@@ -277,6 +285,10 @@ run "kms_keys_rotate_annually" {
     condition     = aws_kms_key.ecr.enable_key_rotation == true
     error_message = "ECR CMK must enable key rotation"
   }
+  assert {
+    condition     = aws_kms_key.dynamodb.enable_key_rotation == true
+    error_message = "DynamoDB CMK must enable key rotation"
+  }
 }
 
 run "kms_key_policies_never_allow_aws_wildcard_principal" {
@@ -284,7 +296,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
 
   assert {
     condition = alltrue(flatten([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy)] : [
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy)] : [
         for s in key.Statement : (
           !can(s.Principal) ? true :
           try(s.Principal.AWS, null) == null ? true :
@@ -296,7 +308,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
   }
   assert {
     condition = alltrue([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy)] : alltrue([
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy)] : alltrue([
         for s in key.Statement : !(try(s.Principal == "*", false))
       ])
     ])
@@ -1012,5 +1024,75 @@ run "ecr_key_policy_conditions" {
       if s.Sid == "KeyAdministration"
     ]) == "arn:aws:iam::111122223333:root"
     error_message = "ECR CMK key administration must stay with the account root"
+  }
+}
+
+# ---- DynamoDB rate limit table ---------------------------------------------------------------
+
+run "dynamodb_rate_limit_table" {
+  command = apply
+
+  assert {
+    condition     = aws_dynamodb_table.rate_limits.name == "fleetsec-staging-rate-limits"
+    error_message = "DynamoDB table name mismatch"
+  }
+  assert {
+    condition     = aws_dynamodb_table.rate_limits.billing_mode == "PAY_PER_REQUEST"
+    error_message = "DynamoDB table must use PAY_PER_REQUEST"
+  }
+  assert {
+    condition     = aws_dynamodb_table.rate_limits.hash_key == "pk"
+    error_message = "DynamoDB table hash key must be pk"
+  }
+  assert {
+    condition = (
+      length(aws_dynamodb_table.rate_limits.attribute) == 1 &&
+      alltrue([
+        for a in aws_dynamodb_table.rate_limits.attribute : a.name == "pk" && a.type == "S"
+      ])
+    )
+    error_message = "DynamoDB table must declare only the pk String attribute"
+  }
+  assert {
+    condition = alltrue([
+      for t in aws_dynamodb_table.rate_limits.ttl : t.attribute_name == "ttl" && t.enabled == true
+    ])
+    error_message = "DynamoDB table must enable TTL on the ttl attribute"
+  }
+  assert {
+    condition = alltrue([
+      for p in aws_dynamodb_table.rate_limits.point_in_time_recovery : p.enabled == true
+    ])
+    error_message = "DynamoDB table must enable point-in-time recovery"
+  }
+  assert {
+    condition = alltrue([
+      for e in aws_dynamodb_table.rate_limits.server_side_encryption :
+      e.enabled == true && e.kms_key_arn == aws_kms_key.dynamodb.arn
+    ])
+    error_message = "DynamoDB table must be encrypted with the DynamoDB CMK"
+  }
+  assert {
+    condition     = aws_dynamodb_table.rate_limits.deletion_protection_enabled == true
+    error_message = "DynamoDB table must enable deletion protection"
+  }
+}
+
+run "dynamodb_key_policy_conditions" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals["kms:ViaService"]
+      if s.Sid == "AllowDynamoDbViaService"
+    ]) == "dynamodb.us-east-1.amazonaws.com"
+    error_message = "DynamoDB CMK key policy must restrict service use with kms:ViaService dynamodb"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Principal.AWS
+      if s.Sid == "KeyAdministration"
+    ]) == "arn:aws:iam::111122223333:root"
+    error_message = "DynamoDB CMK key administration must stay with the account root"
   }
 }

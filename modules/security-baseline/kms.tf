@@ -265,6 +265,44 @@ locals {
       },
     ]
   })
+  # DynamoDB customer managed key policy. Amazon DynamoDB Developer Guide -
+  # Encryption at rest / Managing encrypted tables and AWS KMS Developer Guide -
+  # kms:ViaService: DynamoDB calls AWS KMS on behalf of the caller; kms:ViaService
+  # with dynamodb.<region>.amazonaws.com restricts key use to requests that originate
+  # in DynamoDB. The account root keeps key administration so IAM policies and
+  # grants can delegate the documented permissions. No Principal AWS "*".
+  dynamodb_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "AllowDynamoDbViaService"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action = [
+          "kms:CreateGrant",
+          "kms:Decrypt",
+          "kms:DescribeKey",
+          "kms:GenerateDataKey",
+          "kms:GenerateDataKeyWithoutPlaintext",
+          "kms:ReEncryptFrom",
+          "kms:ReEncryptTo",
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = local.dynamodb_endpoint
+          }
+        }
+      },
+    ]
+  })
 }
 
 resource "aws_kms_key" "s3" {
@@ -330,4 +368,17 @@ resource "aws_kms_key" "ecr" {
 resource "aws_kms_alias" "ecr" {
   name          = "alias/${var.name_prefix}-ecr"
   target_key_id = aws_kms_key.ecr.key_id
+}
+
+resource "aws_kms_key" "dynamodb" {
+  description             = "${var.name_prefix} DynamoDB rate limit table CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.dynamodb_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-dynamodb" })
+}
+
+resource "aws_kms_alias" "dynamodb" {
+  name          = "alias/${var.name_prefix}-dynamodb"
+  target_key_id = aws_kms_key.dynamodb.key_id
 }

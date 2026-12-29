@@ -36,6 +36,8 @@ RDS_SERVICE_ENDPOINT = f"rds.{REGION}.amazonaws.com"
 SECRETS_ENDPOINT = f"secretsmanager.{REGION}.amazonaws.com"
 ECR_ENDPOINT = f"ecr.{REGION}.amazonaws.com"
 ECR_REPOSITORY = f"{PREFIX}-api"
+DYNAMODB_ENDPOINT = f"dynamodb.{REGION}.amazonaws.com"
+DYNAMODB_TABLE = f"{PREFIX}-rate-limits"
 JWT_SECRET_NAME = f"{PREFIX}-jwt-signing-key"
 HMAC_SECRET_NAME = f"{PREFIX}-auth-account-hmac-key"
 KMS_SERVICE_ACTIONS = [
@@ -134,6 +136,37 @@ def rds_key_policy() -> dict[str, Any]:
                 ],
                 "Resource": "*",
                 "Condition": {"StringEquals": {"kms:ViaService": RDS_SERVICE_ENDPOINT}},
+            },
+        ],
+    }
+
+
+def dynamodb_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowDynamoDbViaService",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": [
+                    "kms:CreateGrant",
+                    "kms:Decrypt",
+                    "kms:DescribeKey",
+                    "kms:GenerateDataKey",
+                    "kms:GenerateDataKeyWithoutPlaintext",
+                    "kms:ReEncryptFrom",
+                    "kms:ReEncryptTo",
+                ],
+                "Resource": "*",
+                "Condition": {"StringEquals": {"kms:ViaService": DYNAMODB_ENDPOINT}},
             },
         ],
     }
@@ -824,6 +857,33 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         },
         {"arn": True, "id": True, "registry_id": True, "repository_url": True, "encryption_configuration": True},
         {"encryption_configuration": {"references": ["aws_kms_key.ecr.arn", "aws_kms_key.ecr"]}},
+    )
+    add(
+        "aws_kms_key.dynamodb",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(dynamodb_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.dynamodb_key_policy"]}},
+    )
+    add(
+        "aws_dynamodb_table.rate_limits",
+        "aws_dynamodb_table",
+        {
+            "name": DYNAMODB_TABLE,
+            "billing_mode": "PAY_PER_REQUEST",
+            "hash_key": "pk",
+            "attribute": [{"name": "pk", "type": "S"}],
+            "deletion_protection_enabled": True,
+            "point_in_time_recovery": [{"enabled": True}],
+            "ttl": [{"attribute_name": "ttl", "enabled": True}],
+            "tags": _tags(DYNAMODB_TABLE),
+        },
+        {"arn": True, "id": True, "server_side_encryption": True, "stream_arn": True, "table_class": True},
+        {"server_side_encryption": {"references": ["aws_kms_key.dynamodb.arn", "aws_kms_key.dynamodb"]}},
     )
     add(
         "aws_cloudwatch_log_group.flow_logs",

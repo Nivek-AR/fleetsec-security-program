@@ -15,6 +15,8 @@ locals {
 
   ecr_repository_name = "${var.name_prefix}-api"
 
+  dynamodb_table_name = "${var.name_prefix}-rate-limits"
+
   # ARNs are built from validated inputs so policy documents are fully known at plan time.
   logs_bucket_arn    = "arn:aws:s3:::${local.logs_bucket_name}"
   flow_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.flow_log_group_name}"
@@ -33,6 +35,7 @@ locals {
   rds_endpoint       = "rds.${var.aws_region}.amazonaws.com"
   secrets_endpoint   = "secretsmanager.${var.aws_region}.amazonaws.com"
   ecr_endpoint       = "ecr.${var.aws_region}.amazonaws.com"
+  dynamodb_endpoint  = "dynamodb.${var.aws_region}.amazonaws.com"
   rds_log_group_arn  = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.rds_log_group_name}"
 
   subnet_count = length(var.az_ids)
