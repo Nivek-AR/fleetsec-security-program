@@ -15,8 +15,6 @@ resource "aws_security_group" "endpoints" {
   name        = local.endpoints_sg_name
   description = "${var.name_prefix} interface VPC endpoints, 443 only from the tasks security group"
   vpc_id      = aws_vpc.main.id
-  ingress     = []
-  egress      = []
   tags        = merge(local.block4b_tags, { Name = local.endpoints_sg_name })
 }
 
@@ -24,8 +22,6 @@ resource "aws_security_group" "tasks" {
   name        = local.tasks_sg_name
   description = "${var.name_prefix} ECS tasks, ingress only from ALB 8080 and egress only to VPC endpoints and gateway prefix lists"
   vpc_id      = aws_vpc.main.id
-  ingress     = []
-  egress      = []
   tags        = merge(local.block4b_tags, { Name = local.tasks_sg_name })
 }
 

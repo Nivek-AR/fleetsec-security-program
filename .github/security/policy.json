@@ -1066,6 +1066,42 @@
           "url": "https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html",
           "section": "Referencing security groups"
         }
+      },
+      {
+        "address": "module.security_baseline.aws_security_group.alb",
+        "fields": [
+          "ingress",
+          "egress"
+        ],
+        "require_unset_arguments": [
+          "ingress",
+          "egress"
+        ],
+        "reason": "The ALB security group omits inline ingress/egress blocks so separate aws_vpc_security_group_*_rule resources own every rule without inline/separate conflicts; the provider computes the empty rule sets (hashicorp/aws 6.75.0 aws_security_group)."
+      },
+      {
+        "address": "module.security_baseline.aws_security_group.endpoints",
+        "fields": [
+          "ingress",
+          "egress"
+        ],
+        "require_unset_arguments": [
+          "ingress",
+          "egress"
+        ],
+        "reason": "The endpoints security group omits inline ingress/egress blocks (defect inherited from 4b-1) so the separate aws_vpc_security_group_ingress_rule owns its only rule; the provider computes the empty rule sets (hashicorp/aws 6.75.0 aws_security_group)."
+      },
+      {
+        "address": "module.security_baseline.aws_security_group.tasks",
+        "fields": [
+          "ingress",
+          "egress"
+        ],
+        "require_unset_arguments": [
+          "ingress",
+          "egress"
+        ],
+        "reason": "The tasks security group omits inline ingress/egress blocks (defect inherited from 4b-1) so separate aws_vpc_security_group_*_rule resources own its ingress and egress rules; the provider computes the empty rule sets (hashicorp/aws 6.75.0 aws_security_group)."
       }
     ]
   }

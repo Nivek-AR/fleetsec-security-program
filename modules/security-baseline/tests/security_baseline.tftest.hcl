@@ -1272,12 +1272,24 @@ run "security_group_rules_scoped_to_sg_and_gateway_prefix_lists" {
   command = apply
 
   assert {
-    condition     = length(aws_security_group.endpoints.ingress) == 0 && length(aws_security_group.endpoints.egress) == 0
-    error_message = "endpoints security group must not declare inline rules"
+    condition = (
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.security_group_id == aws_security_group.endpoints.id &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.from_port == 443 &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.to_port == 443 &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.ip_protocol == "tcp" &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.prefix_list_id == null
+    )
+    error_message = "endpoints security group must receive HTTPS 443 only through the separate rule (no inline ingress or egress)"
   }
   assert {
-    condition     = length(aws_security_group.tasks.ingress) == 0 && length(aws_security_group.tasks.egress) == 0
-    error_message = "tasks security group must not declare inline rules"
+    condition = (
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.referenced_security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.security_group_id == aws_security_group.tasks.id
+    )
+    error_message = "tasks security group rules must be the separate ingress from ALB and the three approved egress rules (no inline rules)"
   }
   assert {
     condition = (
@@ -1395,8 +1407,6 @@ run "alb_and_security_group_contracts" {
   }
   assert {
     condition = (
-      length(aws_security_group.alb.ingress) == 0 &&
-      length(aws_security_group.alb.egress) == 0 &&
       aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.security_group_id == aws_security_group.alb.id &&
       aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.prefix_list_id == "pl-0a1b2c3d4e5f67890" &&
       aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.from_port == 443 &&
@@ -1406,7 +1416,7 @@ run "alb_and_security_group_contracts" {
       aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.cidr_ipv6 == null &&
       aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.referenced_security_group_id == null
     )
-    error_message = "ALB security group ingress must be only TCP/443 from the CloudFront prefix list with no inline rules"
+    error_message = "ALB security group ingress must be only TCP/443 from the CloudFront prefix list through the separate rule"
   }
   assert {
     condition = (
@@ -1423,8 +1433,6 @@ run "alb_and_security_group_contracts" {
   }
   assert {
     condition = (
-      length(aws_security_group.tasks.ingress) == 0 &&
-      length(aws_security_group.tasks.egress) == 0 &&
       aws_vpc_security_group_ingress_rule.tasks_http_from_alb.security_group_id == aws_security_group.tasks.id &&
       aws_vpc_security_group_ingress_rule.tasks_http_from_alb.referenced_security_group_id == aws_security_group.alb.id &&
       aws_vpc_security_group_ingress_rule.tasks_http_from_alb.from_port == 8080 &&
@@ -1438,7 +1446,7 @@ run "alb_and_security_group_contracts" {
       aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.prefix_list_id == aws_vpc_endpoint.s3.prefix_list_id &&
       aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.prefix_list_id == aws_vpc_endpoint.dynamodb.prefix_list_id
     )
-    error_message = "tasks security group must accept 8080 only from ALB and keep only the three approved egress rules"
+    error_message = "tasks security group must accept 8080 only from ALB through its separate rule and keep only the three approved egress rules"
   }
 }
 

@@ -15,8 +15,6 @@ resource "aws_security_group" "alb" {
   name        = "${var.name_prefix}-alb"
   description = "${var.name_prefix} ALB, HTTPS 443 only from the CloudFront origin-facing prefix list"
   vpc_id      = aws_vpc.main.id
-  ingress     = []
-  egress      = []
   tags        = merge(local.block4b_tags, { Name = "${var.name_prefix}-alb" })
 }
 
