@@ -432,7 +432,7 @@ jobs:
           import json, os
           selection = json.load(open(".security-config/gate_policy_selection.json", encoding="utf-8"))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
-              handle.write(f"gate_policy_script={selection['gate_policy_script']}\n")
+              handle.write(f"gate_policy_script={selection['script']}\n")
               handle.write(f"gate_policy_source={selection['gate_policy_source']}\n")
           PY
       - name: Prepare trusted gate policy (base authoritative, validated additions)
