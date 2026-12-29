@@ -1,10 +1,10 @@
 {
   "blocking": [],
-  "commit": "e5ad6f834a251d20043a08fe1f62c6c1f73e8ad8",
+  "commit": "8b2c92e70a6be7887b19b3c7aa82037cf20bd57c",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-29T19:54:45Z",
+  "generated_at": "2026-12-29T21:10:29Z",
   "metadata": {
     "checkov_port_variable": {
       "errors": [],
@@ -1263,6 +1263,98 @@
         "ok": true
       },
       {
+        "actual_rules": [],
+        "case": "sg-separate-rules-only-pass",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "security group with only separate rule resources and no inline ingress or egress",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "sg-no-rules-pass",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "security group without rules and without inline ingress or egress",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "sg-inline-empty-other-sg-pass",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "security group with inline empty ingress/egress whose separate rules belong to other security groups",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-separate-rule-inline-ingress-empty",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by a separate rule with inline ingress = []",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-separate-rule-inline-egress-empty",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by a separate rule with inline egress = []",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-separate-rule-inline-ingress-populated",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by a separate rule with populated inline ingress",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-separate-rule-inline-egress-populated",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by a separate rule with populated inline egress",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-rule-resource-inline-empty",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by aws_security_group_rule with inline empty ingress",
+        "ok": true
+      },
+      {
         "actual_rules": [
           "CLOUDTRAIL_HARDENING",
           "DEFAULT_SG_MISSING",
@@ -1547,6 +1639,42 @@
             "section": "Referencing security groups",
             "url": "https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html"
           }
+        },
+        {
+          "address": "module.security_baseline.aws_security_group.alb",
+          "fields": [
+            "ingress",
+            "egress"
+          ],
+          "reason": "The ALB security group omits inline ingress/egress blocks so separate aws_vpc_security_group_*_rule resources own every rule without inline/separate conflicts; the provider computes the empty rule sets (hashicorp/aws 6.75.0 aws_security_group).",
+          "require_unset_arguments": [
+            "ingress",
+            "egress"
+          ]
+        },
+        {
+          "address": "module.security_baseline.aws_security_group.endpoints",
+          "fields": [
+            "ingress",
+            "egress"
+          ],
+          "reason": "The endpoints security group omits inline ingress/egress blocks (defect inherited from 4b-1) so the separate aws_vpc_security_group_ingress_rule owns its only rule; the provider computes the empty rule sets (hashicorp/aws 6.75.0 aws_security_group).",
+          "require_unset_arguments": [
+            "ingress",
+            "egress"
+          ]
+        },
+        {
+          "address": "module.security_baseline.aws_security_group.tasks",
+          "fields": [
+            "ingress",
+            "egress"
+          ],
+          "reason": "The tasks security group omits inline ingress/egress blocks (defect inherited from 4b-1) so separate aws_vpc_security_group_*_rule resources own its ingress and egress rules; the provider computes the empty rule sets (hashicorp/aws 6.75.0 aws_security_group).",
+          "require_unset_arguments": [
+            "ingress",
+            "egress"
+          ]
         }
       ],
       "wildcard_exceptions": []
@@ -1652,6 +1780,12 @@
       "module.security_baseline.aws_secretsmanager_secret.auth_account_hmac_key#kms_key_id",
       "module.security_baseline.aws_secretsmanager_secret.jwt_signing_key#kms_key_id",
       "module.security_baseline.aws_secretsmanager_secret_rotation.rds_master#secret_id",
+      "module.security_baseline.aws_security_group.alb#egress",
+      "module.security_baseline.aws_security_group.alb#ingress",
+      "module.security_baseline.aws_security_group.endpoints#egress",
+      "module.security_baseline.aws_security_group.endpoints#ingress",
+      "module.security_baseline.aws_security_group.tasks#egress",
+      "module.security_baseline.aws_security_group.tasks#ingress",
       "module.security_baseline.aws_vpc_security_group_egress_rule.alb_to_tasks_http#referenced_security_group_id",
       "module.security_baseline.aws_vpc_security_group_egress_rule.alb_to_tasks_http#security_group_id",
       "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway#prefix_list_id",
