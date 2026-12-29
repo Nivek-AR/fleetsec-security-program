@@ -107,6 +107,7 @@ def evaluate_source_run(
     policy: dict,
     run_id: int,
     target_commit: str,
+    security_dir: Path | None = None,
 ) -> dict:
     run = verify_run(client, policy, run_id)
     api_limits = policy.get("api_limits") if isinstance(policy.get("api_limits"), dict) else {}
@@ -177,7 +178,7 @@ def evaluate_source_run(
             continue
         try:
             report = extract_report_from_artifact_zip_bytes(zip_bytes, "report.json")
-            validate_trusted_report(job_policy, report, target_commit, policy)
+            validate_trusted_report(job_policy, report, target_commit, policy, security_dir=security_dir)
         except Exception as exc:  # noqa: BLE001
             hard_failures.append(f"invalid report for {job_name}: {type(exc).__name__}")
             continue
@@ -1408,6 +1409,7 @@ def evaluate_pr_decision(
     run_id: int,
     evaluation_started_at: str,
     now=None,
+    security_dir: Path | None = None,
 ) -> tuple[str, str, str, dict | None]:
     """Return (state, description, target_url, meta)."""
     now = now or utcnow()
@@ -1416,7 +1418,7 @@ def evaluate_pr_decision(
         run_head = str(run.get("head_sha") or "")
         if run_head != str(pr["head"]["sha"]):
             raise StaleRunError("verified run head SHA does not match current pull request head")
-        result = evaluate_source_run(client, policy, run_id, pr["head"]["sha"])
+        result = evaluate_source_run(client, policy, run_id, pr["head"]["sha"], security_dir=security_dir)
         source_url = str(run.get("html_url") or f"https://github.com/{client.repo}/actions/runs/{run_id}")
         hard_failures = list(result["hard_failures"])
         blockers = list(result["blockers"])
@@ -1474,10 +1476,11 @@ def evaluate_commit_decision(
     policy: dict,
     run_id: int,
     commit_sha: str,
+    security_dir: Path | None = None,
 ) -> tuple[str, str, str]:
     try:
         run = verify_run(client, policy, run_id)
-        result = evaluate_source_run(client, policy, run_id, commit_sha)
+        result = evaluate_source_run(client, policy, run_id, commit_sha, security_dir=security_dir)
         source_url = str(run.get("html_url") or f"https://github.com/{client.repo}/actions/runs/{run_id}")
         if result["hard_failures"]:
             return "failure", f"blocked: {result['hard_failures'][0]}", source_url
@@ -1557,6 +1560,7 @@ def _evaluate_pr_item(
     evaluation_started_at: str,
     *,
     only_if_changed: bool,
+    security_dir: Path | None = None,
 ) -> dict:
     meta = None
     if run_id is None:
@@ -1567,7 +1571,7 @@ def _evaluate_pr_item(
         )
     else:
         state, description, target_url, meta = evaluate_pr_decision(
-            client, policy, pr, run_id, evaluation_started_at
+            client, policy, pr, run_id, evaluation_started_at, security_dir=security_dir
         )
     return _make_pr_item(
         event_name, pr, state, description, target_url, meta, only_if_changed=only_if_changed
@@ -1580,6 +1584,7 @@ def build_plan(
     event_name: str,
     event: dict,
     evaluation_started_at: str,
+    security_dir: Path | None = None,
 ) -> dict:
     plan: dict = {
         "schema": "fleetsec.policy-plan.v1",
@@ -1612,11 +1617,12 @@ def build_plan(
                             run_id,
                             evaluation_started_at,
                             only_if_changed=False,
+                            security_dir=security_dir,
                         )
                     )
             elif run_event in ("push", "schedule"):
                 sha = str(run["head_sha"])
-                state, description, target_url = evaluate_commit_decision(client, policy, run_id, sha)
+                state, description, target_url = evaluate_commit_decision(client, policy, run_id, sha, security_dir=security_dir)
                 items.append(
                     {
                         "kind": "decision",
@@ -1655,6 +1661,7 @@ def build_plan(
                         int(run["id"]) if run else None,
                         evaluation_started_at,
                         only_if_changed=False,
+                        security_dir=security_dir,
                     )
                 )
         except Exception as exc:  # noqa: BLE001
@@ -1692,6 +1699,7 @@ def build_plan(
                         int(run["id"]) if run else None,
                         evaluation_started_at,
                         only_if_changed=True,
+                        security_dir=security_dir,
                     )
                 )
             except Exception as exc:  # noqa: BLE001
@@ -1733,6 +1741,7 @@ def build_plan(
                             int(run["id"]) if run else None,
                             evaluation_started_at,
                             only_if_changed=True,
+                            security_dir=security_dir,
                         )
                     )
             else:
@@ -2019,7 +2028,7 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None, slee
 
     event_name, event = load_event()
     evaluation_started_at = iso_now()
-    plan = build_plan(client, policy, event_name, event, evaluation_started_at)
+    plan = build_plan(client, policy, event_name, event, evaluation_started_at, security_dir=security_dir)
     if args.mode == "plan":
         output_path = Path(args.output_path) if args.output_path else repo_root / "policy-plan.json"
         atomic_write_json(output_path, plan)

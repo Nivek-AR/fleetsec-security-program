@@ -736,6 +736,53 @@ class CheckovRunnerTests(unittest.TestCase):
             evaluate_core.validate_trusted_report(job, head_candidate, "a" * 40, without_gate), head_candidate
         )
 
+    def test_terraform_gate_rejects_non_base_gate_policy_source_when_trusted_tree_has_gate_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            security_dir = Path(tmp)
+            (security_dir / "gate_policy.py").write_text("# trusted gate policy tool\n", encoding="utf-8")
+            job = {"tool": "terraform-gate"}
+            base_report = common.make_report(
+                tool="terraform-gate",
+                tool_version="terraform-gate-1",
+                commit="a" * 40,
+                findings=[],
+                blocking=[],
+                complete=True,
+                errors=[],
+                metadata={
+                    "status": "clean",
+                    "policy_source": "base-trusted",
+                    "gate_policy_source": "base",
+                    "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []},
+                },
+            )
+            self.assertIs(
+                evaluate_core.validate_trusted_report(job, base_report, "a" * 40, self.policy, security_dir=security_dir),
+                base_report,
+            )
+            head_bootstrap = {
+                **base_report,
+                "metadata": {**base_report["metadata"], "gate_policy_source": "head-bootstrap"},
+            }
+            with self.assertRaises(common.PipelineError):
+                evaluate_core.validate_trusted_report(
+                    job, head_bootstrap, "a" * 40, self.policy, security_dir=security_dir
+                )
+            policy_without_gate = dict(self.policy)
+            policy_without_gate.pop("terraform_gate", None)
+            head_candidate = {
+                **base_report,
+                "metadata": {
+                    **base_report["metadata"],
+                    "policy_source": "head-candidate",
+                    "gate_policy_source": "head-bootstrap",
+                },
+            }
+            with self.assertRaises(common.PipelineError):
+                evaluate_core.validate_trusted_report(
+                    job, head_candidate, "a" * 40, policy_without_gate, security_dir=security_dir
+                )
+
     def test_terraform_gate_tool_requires_classified_status_and_blocks_findings(self) -> None:
         report = common.make_report(
             tool="terraform-gate",
