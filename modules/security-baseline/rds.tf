@@ -57,6 +57,10 @@ resource "aws_cloudwatch_log_group" "rds_postgresql" {
 }
 
 # Enhanced Monitoring role required by Checkov CKV_AWS_118 without an inline skip.
+# AWS RDS User Guide - Setting up and enabling Enhanced Monitoring - Protecting against
+# the confused deputy problem (USER_Monitoring.OS.Enabling.html#USER_Monitoring.OS.confused-deputy):
+# the trusted entity is monitoring.rds.amazonaws.com; AWS recommends aws:SourceArn with the
+# full DB instance ARN and aws:SourceAccount with the same account ID, both exact.
 resource "aws_iam_role" "rds_monitoring" {
   name = local.rds_monitoring_role_name
 
@@ -66,8 +70,16 @@ resource "aws_iam_role" "rds_monitoring" {
       {
         Sid       = "RdsEnhancedMonitoringAssumeRole"
         Effect    = "Allow"
-        Principal = { Service = "rds.amazonaws.com" }
+        Principal = { Service = "monitoring.rds.amazonaws.com" }
         Action    = "sts:AssumeRole"
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = var.account_id
+          }
+          ArnEquals = {
+            "aws:SourceArn" = local.rds_instance_arn
+          }
+        }
       }
     ]
   })

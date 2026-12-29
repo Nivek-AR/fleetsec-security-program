@@ -907,11 +907,27 @@ run "rds_log_group_and_monitoring_role" {
     error_message = "RDS log group retention must be 365 days"
   }
   assert {
-    condition = anytrue([
-      for s in jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement :
-      s.Principal.Service == "rds.amazonaws.com" && s.Action == "sts:AssumeRole"
-    ])
-    error_message = "RDS monitoring role must trust rds.amazonaws.com for sts:AssumeRole"
+    condition     = length(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement) == 1
+    error_message = "RDS monitoring role trust policy must contain exactly one statement"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Effect == "Allow" &&
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Action == "sts:AssumeRole" &&
+      toset(keys(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Principal)) == toset(["Service"]) &&
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Principal.Service == "monitoring.rds.amazonaws.com"
+    )
+    error_message = "RDS monitoring role must trust only the monitoring.rds.amazonaws.com service principal for sts:AssumeRole"
+  }
+  assert {
+    condition = (
+      toset(keys(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition)) == toset(["ArnEquals", "StringEquals"]) &&
+      toset(keys(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition.StringEquals)) == toset(["aws:SourceAccount"]) &&
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceAccount"] == "111122223333" &&
+      toset(keys(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition.ArnEquals)) == toset(["aws:SourceArn"]) &&
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition.ArnEquals["aws:SourceArn"] == "arn:aws:rds:us-east-1:111122223333:db:fleetsec-staging-pg"
+    )
+    error_message = "RDS monitoring trust must use StringEquals aws:SourceAccount and ArnEquals aws:SourceArn with the exact account and full DB instance ARN"
   }
   assert {
     condition     = aws_iam_role_policy_attachment.rds_monitoring.policy_arn == "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"
@@ -942,18 +958,18 @@ run "rds_key_policy_conditions" {
   command = apply
 
   assert {
-    condition = one([
-      for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Condition.StringEquals["kms:ViaService"]
-      if s.Sid == "AllowRdsViaService"
-    ]) == "rds.us-east-1.amazonaws.com"
-    error_message = "RDS CMK key policy must restrict service use with kms:ViaService rds"
+    condition     = length(jsondecode(aws_kms_key.rds.policy).Statement) == 1
+    error_message = "RDS CMK key policy must only contain the root administration statement that delegates to IAM"
   }
   assert {
-    condition = one([
-      for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Principal.AWS
-      if s.Sid == "KeyAdministration4b"
-    ]) == "arn:aws:iam::111122223333:root"
-    error_message = "RDS CMK key administration must stay with the account root"
+    condition = (
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Sid if s.Sid == "KeyAdministration4b"]) == "KeyAdministration4b" &&
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Principal.AWS if s.Sid == "KeyAdministration4b"]) == "arn:aws:iam::111122223333:root" &&
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Action if s.Sid == "KeyAdministration4b"]) == "kms:*" &&
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Resource if s.Sid == "KeyAdministration4b"]) == "*" &&
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Effect if s.Sid == "KeyAdministration4b"]) == "Allow"
+    )
+    error_message = "RDS CMK key administration must stay with the account root kms:* default delegation"
   }
 }
 
@@ -988,18 +1004,17 @@ run "secrets_key_policy_conditions" {
   command = apply
 
   assert {
-    condition = one([
-      for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Condition.StringEquals["kms:ViaService"]
-      if s.Sid == "AllowSecretsManagerViaService"
-    ]) == "secretsmanager.us-east-1.amazonaws.com"
-    error_message = "secrets CMK key policy must restrict service use with kms:ViaService secretsmanager"
+    condition     = length(jsondecode(aws_kms_key.secrets.policy).Statement) == 1
+    error_message = "secrets CMK key policy must only contain the root administration statement that delegates to IAM"
   }
   assert {
-    condition = one([
-      for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Principal.AWS
-      if s.Sid == "KeyAdministration4b"
-    ]) == "arn:aws:iam::111122223333:root"
-    error_message = "secrets CMK key administration must stay with the account root"
+    condition = (
+      one([for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Sid if s.Sid == "KeyAdministration4b"]) == "KeyAdministration4b" &&
+      one([for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Principal.AWS if s.Sid == "KeyAdministration4b"]) == "arn:aws:iam::111122223333:root" &&
+      one([for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Action if s.Sid == "KeyAdministration4b"]) == "kms:*" &&
+      one([for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Resource if s.Sid == "KeyAdministration4b"]) == "*"
+    )
+    error_message = "secrets CMK key administration must stay with the account root kms:* default delegation"
   }
 }
 
@@ -1038,18 +1053,17 @@ run "ecr_key_policy_conditions" {
   command = apply
 
   assert {
-    condition = one([
-      for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Condition.StringEquals["kms:ViaService"]
-      if s.Sid == "AllowEcrViaService"
-    ]) == "ecr.us-east-1.amazonaws.com"
-    error_message = "ECR CMK key policy must restrict service use with kms:ViaService ecr"
+    condition     = length(jsondecode(aws_kms_key.ecr.policy).Statement) == 1
+    error_message = "ECR CMK key policy must only contain the root administration statement that delegates to IAM"
   }
   assert {
-    condition = one([
-      for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Principal.AWS
-      if s.Sid == "KeyAdministration4b"
-    ]) == "arn:aws:iam::111122223333:root"
-    error_message = "ECR CMK key administration must stay with the account root"
+    condition = (
+      one([for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Sid if s.Sid == "KeyAdministration4b"]) == "KeyAdministration4b" &&
+      one([for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Principal.AWS if s.Sid == "KeyAdministration4b"]) == "arn:aws:iam::111122223333:root" &&
+      one([for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Action if s.Sid == "KeyAdministration4b"]) == "kms:*" &&
+      one([for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Resource if s.Sid == "KeyAdministration4b"]) == "*"
+    )
+    error_message = "ECR CMK key administration must stay with the account root kms:* default delegation"
   }
 }
 
@@ -1108,18 +1122,36 @@ run "dynamodb_key_policy_conditions" {
   command = apply
 
   assert {
-    condition = one([
-      for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals["kms:ViaService"]
-      if s.Sid == "AllowDynamoDbViaService"
-    ]) == "dynamodb.us-east-1.amazonaws.com"
-    error_message = "DynamoDB CMK key policy must restrict service use with kms:ViaService dynamodb"
+    condition     = toset([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Sid]) == toset(["KeyAdministration4b", "AllowTaskRoleTableUse"])
+    error_message = "DynamoDB CMK key policy must contain only root administration and the task role table-use statement"
   }
   assert {
-    condition = one([
-      for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Principal.AWS
-      if s.Sid == "KeyAdministration4b"
-    ]) == "arn:aws:iam::111122223333:root"
-    error_message = "DynamoDB CMK key administration must stay with the account root"
+    condition = (
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Principal.AWS if s.Sid == "KeyAdministration4b"]) == "arn:aws:iam::111122223333:root" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Action if s.Sid == "KeyAdministration4b"]) == "kms:*" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Resource if s.Sid == "KeyAdministration4b"]) == "*"
+    )
+    error_message = "DynamoDB CMK key administration must stay with the account root kms:* default delegation"
+  }
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Effect if s.Sid == "AllowTaskRoleTableUse"]) == "Allow" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Principal.AWS if s.Sid == "AllowTaskRoleTableUse"]) == "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-task" &&
+      toset(keys(one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Principal if s.Sid == "AllowTaskRoleTableUse"]))) == toset(["AWS"]) &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Action if s.Sid == "AllowTaskRoleTableUse"]) == ["kms:Decrypt"] &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Resource if s.Sid == "AllowTaskRoleTableUse"]) == "*"
+    )
+    error_message = "DynamoDB CMK AllowTaskRoleTableUse must be restricted to the task role with only kms:Decrypt"
+  }
+  assert {
+    condition = (
+      toset(keys(one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition if s.Sid == "AllowTaskRoleTableUse"]))) == toset(["StringEquals"]) &&
+      toset(keys(one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals if s.Sid == "AllowTaskRoleTableUse"]))) == toset(["kms:ViaService", "kms:EncryptionContext:aws:dynamodb:tableName", "kms:EncryptionContext:aws:dynamodb:subscriberId"]) &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals["kms:ViaService"] if s.Sid == "AllowTaskRoleTableUse"]) == "dynamodb.us-east-1.amazonaws.com" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals["kms:EncryptionContext:aws:dynamodb:tableName"] if s.Sid == "AllowTaskRoleTableUse"]) == "fleetsec-staging-rate-limits" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals["kms:EncryptionContext:aws:dynamodb:subscriberId"] if s.Sid == "AllowTaskRoleTableUse"]) == "111122223333"
+    )
+    error_message = "DynamoDB CMK AllowTaskRoleTableUse must use StringEquals with kms:ViaService dynamodb and the exact tableName and subscriberId encryption context"
   }
 }
 
@@ -1429,7 +1461,7 @@ run "ecs_cluster_configuration" {
       aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].log_configuration[0].cloud_watch_encryption_enabled == true &&
       aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].log_configuration[0].cloud_watch_log_group_name == aws_cloudwatch_log_group.ecs_exec.name
     )
-    error_message = "ECS Exec logging must be enabled and encrypted with the ECS CMK"
+    error_message = "The ECS Exec cluster configuration required by CKV_AWS_223/224 must specify OVERRIDE logging encrypted with the ECS CMK"
   }
 }
 

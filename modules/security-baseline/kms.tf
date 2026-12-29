@@ -196,12 +196,15 @@ locals {
     ]
   })
 
-  # RDS customer managed key policy. AWS RDS User Guide - AWS KMS key management:
-  # RDS acts on behalf of the user who creates or changes the DB instance; the user
-  # needs kms:CreateGrant and kms:DescribeKey, and AWS recommends the kms:ViaService
-  # condition with rds.<region>.amazonaws.com to restrict the key to RDS requests.
-  # The account root keeps key administration so IAM policies can delegate the
-  # documented permissions. No Principal AWS "*".
+  # RDS customer managed key policy. AWS KMS Developer Guide - Default key policy:
+  # the account root principal with kms:* is the default policy statement that lets the
+  # account delegate key permissions through IAM policies; it does not itself restrict key
+  # use. No root-principal kms:ViaService statement is kept here because it would duplicate
+  # that kms:* administration. RDS' own guidance (Amazon RDS User Guide - AWS KMS key
+  # management) requires the calling user to hold kms:CreateGrant and kms:DescribeKey and
+  # lets IAM policies restrict them (for example with kms:ViaService rds.<region>.amazonaws.com).
+  # Effective restrictions therefore belong to the IAM policies of the principals that
+  # create or use RDS resources.
   rds_key_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -212,33 +215,17 @@ locals {
         Action    = "kms:*"
         Resource  = "*"
       },
-      {
-        Sid       = "AllowRdsViaService"
-        Effect    = "Allow"
-        Principal = { AWS = local.account_root_arn }
-        Action = [
-          "kms:CreateGrant",
-          "kms:Decrypt",
-          "kms:DescribeKey",
-          "kms:GenerateDataKey",
-          "kms:GenerateDataKeyWithoutPlaintext",
-          "kms:ReEncryptFrom",
-          "kms:ReEncryptTo",
-        ]
-        Resource = "*"
-        Condition = {
-          StringEquals = {
-            "kms:ViaService" = local.rds_endpoint
-          }
-        }
-      },
     ]
   })
-  # Secrets Manager customer managed key policy. AWS Secrets Manager User Guide -
-  # Secret encryption and decryption ("Permissions for the KMS key"): Secrets Manager
-  # acts on behalf of the user; kms:ViaService with secretsmanager.<region>.amazonaws.com
-  # restricts key use to requests that originate in Secrets Manager. The account root
-  # keeps key administration so IAM policies can delegate the documented permissions.
+  # Secrets Manager customer managed key policy. AWS KMS Developer Guide - Default key
+  # policy: the account root with kms:* delegates key permissions to IAM policies and adds
+  # no restriction by itself. Secrets Manager User Guide - Secret encryption and decryption
+  # (Permissions for the KMS key) notes that kms:ViaService and the SecretARN encryption
+  # context can be used in IAM or key policies; the effective restriction for this module
+  # is the ECS execution role IAM policy AllowDecryptAppSecretsCmk, which scopes
+  # kms:Decrypt to kms:ViaService secretsmanager.<region>.amazonaws.com and the two secret
+  # ARNs. No root-principal kms:ViaService statement is kept here because it would only
+  # duplicate the root kms:* administration.
   secrets_key_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -249,33 +236,15 @@ locals {
         Action    = "kms:*"
         Resource  = "*"
       },
-      {
-        Sid       = "AllowSecretsManagerViaService"
-        Effect    = "Allow"
-        Principal = { AWS = local.account_root_arn }
-        Action = [
-          "kms:Decrypt",
-          "kms:DescribeKey",
-          "kms:Encrypt",
-          "kms:GenerateDataKey",
-          "kms:GenerateDataKeyWithoutPlaintext",
-          "kms:ReEncryptFrom",
-          "kms:ReEncryptTo",
-        ]
-        Resource = "*"
-        Condition = {
-          StringEquals = {
-            "kms:ViaService" = local.secrets_endpoint
-          }
-        }
-      },
     ]
   })
   # ECR customer managed key policy. Amazon ECR User Guide - Encryption at rest
-  # ("Required IAM permissions when using a customer managed key"): the key policy must
-  # allow all AWS KMS actions for the account root so the key stays manageable, and
-  # kms:ViaService with ecr.<region>.amazonaws.com restricts use to requests that
-  # originate in Amazon ECR. No Principal AWS "*".
+  # (Required IAM permissions when using a customer managed key) states the key policy must
+  # allow all AWS KMS actions for the account root; it is the default root kms:* policy that
+  # delegates permissions to IAM policies. No root-principal kms:ViaService statement is kept
+  # here because it would duplicate the root kms:* administration; any effective restriction
+  # (for example kms:ViaService ecr.<region>.amazonaws.com) belongs to the IAM policy of the
+  # principal that pushes or pulls images.
   ecr_key_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -286,35 +255,18 @@ locals {
         Action    = "kms:*"
         Resource  = "*"
       },
-      {
-        Sid       = "AllowEcrViaService"
-        Effect    = "Allow"
-        Principal = { AWS = local.account_root_arn }
-        Action = [
-          "kms:CreateGrant",
-          "kms:Decrypt",
-          "kms:DescribeKey",
-          "kms:GenerateDataKey",
-          "kms:GenerateDataKeyWithoutPlaintext",
-          "kms:ReEncryptFrom",
-          "kms:ReEncryptTo",
-          "kms:RetireGrant",
-        ]
-        Resource = "*"
-        Condition = {
-          StringEquals = {
-            "kms:ViaService" = local.ecr_endpoint
-          }
-        }
-      },
     ]
   })
-  # DynamoDB customer managed key policy. Amazon DynamoDB Developer Guide -
-  # Encryption at rest / Managing encrypted tables and AWS KMS Developer Guide -
-  # kms:ViaService: DynamoDB calls AWS KMS on behalf of the caller; kms:ViaService
-  # with dynamodb.<region>.amazonaws.com restricts key use to requests that originate
-  # in DynamoDB. The account root keeps key administration so IAM policies and
-  # grants can delegate the documented permissions. No Principal AWS "*".
+  # DynamoDB customer managed key policy. AWS KMS Developer Guide - Default key policy:
+  # the account root with kms:* delegates key permissions to IAM policies; no root
+  # kms:ViaService statement is kept because it would only duplicate that administration.
+  # The effective restriction for the application is AllowTaskRoleTableUse, bound to the
+  # ECS task role only: DynamoDB accesses an encrypted table with kms:Decrypt on behalf of
+  # the calling principal (Amazon DynamoDB Developer Guide - DynamoDB encryption at rest
+  # usage notes, "Key policy for a customer managed key" and CloudTrail Decrypt event).
+  # DynamoDB sends aws:dynamodb:tableName and aws:dynamodb:subscriberId (account ID) as the
+  # encryption context ("DynamoDB encryption context") and kms:ViaService restricts the
+  # request to dynamodb.<region>.amazonaws.com.
   dynamodb_key_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -326,43 +278,16 @@ locals {
         Resource  = "*"
       },
       {
-        Sid       = "AllowDynamoDbViaService"
-        Effect    = "Allow"
-        Principal = { AWS = local.account_root_arn }
-        Action = [
-          "kms:CreateGrant",
-          "kms:Decrypt",
-          "kms:DescribeKey",
-          "kms:GenerateDataKey",
-          "kms:GenerateDataKeyWithoutPlaintext",
-          "kms:ReEncryptFrom",
-          "kms:ReEncryptTo",
-        ]
-        Resource = "*"
-        Condition = {
-          StringEquals = {
-            "kms:ViaService" = local.dynamodb_endpoint
-          }
-        }
-      },
-      {
-        # The ECS task role has only DynamoDB data actions in its IAM policy; AWS KMS
-        # Developer Guide "Encryption context" documents aws:dynamodb:tableName as the
-        # DynamoDB encryption context, and kms:ViaService restricts key use to requests
-        # that originate in DynamoDB for this exact table.
         Sid       = "AllowTaskRoleTableUse"
         Effect    = "Allow"
         Principal = { AWS = local.ecs_task_role_arn }
-        Action = [
-          "kms:Decrypt",
-          "kms:DescribeKey",
-          "kms:GenerateDataKey",
-        ]
-        Resource = "*"
+        Action    = ["kms:Decrypt"]
+        Resource  = "*"
         Condition = {
           StringEquals = {
-            "kms:ViaService"                               = local.dynamodb_endpoint
-            "kms:EncryptionContext:aws:dynamodb:tableName" = local.dynamodb_table_name
+            "kms:ViaService"                                  = local.dynamodb_endpoint
+            "kms:EncryptionContext:aws:dynamodb:tableName"    = local.dynamodb_table_name
+            "kms:EncryptionContext:aws:dynamodb:subscriberId" = var.account_id
           }
         }
       },

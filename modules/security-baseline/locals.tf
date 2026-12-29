@@ -9,6 +9,9 @@ locals {
   rds_subnet_group_name    = "${var.name_prefix}-data"
   rds_monitoring_role_name = "${var.name_prefix}-rds-monitoring"
   rds_log_group_name       = "/aws/rds/instance/${local.rds_identifier}/postgresql"
+  # Full DB instance ARN used as aws:SourceArn in the Enhanced Monitoring trust policy.
+  # Built from validated inputs to avoid a dependency cycle with the DB instance role reference.
+  rds_instance_arn = "arn:aws:rds:${var.aws_region}:${var.account_id}:db:${local.rds_identifier}"
 
   jwt_secret_name  = "${var.name_prefix}-jwt-signing-key"
   hmac_secret_name = "${var.name_prefix}-auth-account-hmac-key"

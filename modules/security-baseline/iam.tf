@@ -136,7 +136,9 @@ locals {
   # Task role: only the DynamoDB data actions that DynamoDbRateLimitStore really uses
   # (GetItem, PutItem, DeleteItem, including the conditional PutItem/DeleteItem writes)
   # on the table ARN. Nothing else; KMS use for the encrypted table is granted in the
-  # DynamoDB CMK key policy (AllowTaskRoleTableUse).
+  # DynamoDB CMK key policy (AllowTaskRoleTableUse) with only kms:Decrypt for the task
+  # role and the exact kms:ViaService/aws:dynamodb:tableName/aws:dynamodb:subscriberId
+  # conditions.
   ecs_task_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [

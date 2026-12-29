@@ -30,10 +30,15 @@ resource "aws_ecs_cluster" "main" {
     value = "enabled"
   }
 
-  # ECS Exec logging and channel encryption are configured to satisfy Checkov CKV_AWS_223
-  # and CKV_AWS_224 without skips. Managed storage encrypts Fargate ephemeral storage with
-  # the ECS CMK; its key policy allows fargate.amazonaws.com with the cluster encryption
-  # context (kms:EncryptionContext:aws:ecs:clusterAccount / clusterName).
+  # ECS Exec remains disabled: the service that would set enable_execute_command does not
+  # exist in 4b-1 and 4b-2 must keep it false. The execute_command_configuration block exists
+  # only because Checkov CKV_AWS_223/CKV_AWS_224 require cluster logging and KMS encryption
+  # configuration for ECS Exec sessions without skips. ECS Exec is not compatible with the
+  # task definition's readonlyRootFilesystem: AWS ECS Developer Guide - Monitor Amazon ECS
+  # containers with ECS Exec (ecs-exec.html, Considerations) states the SSM agent needs a
+  # writable container file system and "making the root file system read-only using the
+  # readonlyRootFilesystem task definition parameter ... isn't supported". Managed storage
+  # encrypts Fargate ephemeral storage with the ECS CMK.
   configuration {
     execute_command_configuration {
       logging    = "OVERRIDE"
