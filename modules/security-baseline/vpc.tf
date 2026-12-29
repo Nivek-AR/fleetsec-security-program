@@ -1,5 +1,4 @@
 resource "aws_vpc" "main" {
-  #checkov:skip=CKV2_AWS_12:negative test fixture: default SG ingress is intentional
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
   enable_dns_hostnames = true
@@ -86,17 +85,6 @@ resource "aws_route_table_association" "data" {
 resource "aws_default_security_group" "default" {
   vpc_id = aws_vpc.main.id
   tags   = merge(local.common_tags, { Name = "${var.name_prefix}-default-sg" })
-
-  dynamic "ingress" {
-    for_each = var.negative_default_sg_ingress_enabled ? [1] : []
-    content {
-      description = "negative test fixture: default SG ingress rule from private range"
-      from_port   = 443
-      to_port     = 443
-      protocol    = "tcp"
-      cidr_blocks = ["10.20.0.0/16"]
-    }
-  }
 }
 
 # Data tier NACL: no ingress and no egress rules (deny all) until block 4b adds RDS.
