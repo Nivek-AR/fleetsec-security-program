@@ -1,7 +1,9 @@
 # ADR-0017 — Gate de Terraform en CI y transición de la zona de confianza
 
-- **Estado:** propuesto en el PR 4a (pendiente de revisión y merge)
-- **Fecha:** 2026-12-28
+- **Estado:** aceptado y vigente en `main` (4a, 4b-1 y 4b-2a ya en `main`; el interruptor
+  `sg_inline_invariant_enabled` se retiró en el PR 4b-2b y la invariante `SG_INLINE_WITH_SEPARATE_RULES`
+  queda siempre activa)
+- **Fecha:** 2026-12-28 (actualizado 2026-12-29 en 4b-2b)
 - **Decisores:** Kevin Avilez (candidato)
 
 ## Contexto
@@ -53,7 +55,12 @@ autoridad de la rama base al gate nuevo.
    `SG_RULE_TARGET_NOT_APPROVED`, `SG_RULE_PREFIX_LIST_NOT_APPROVED`) cubren todas las formas de
    declarar reglas: `aws_security_group` inline, `aws_security_group_rule`,
    `aws_vpc_security_group_ingress_rule` y `aws_vpc_security_group_egress_rule`, con origen/destino
-   por SG y prefix lists.
+   por SG y prefix lists. La invariante genérica `SG_INLINE_WITH_SEPARATE_RULES` (un
+   `aws_security_group` referenciado como `security_group_id` de una regla separada no puede
+   configurar `ingress` ni `egress` inline, ni siquiera vacíos) es **siempre activa**: en 4b-2a se
+   había introducido el interruptor `sg_inline_invariant_enabled` para no aplicarla sobre fixtures
+   base anteriores a la corrección, y en 4b-2b se retiró porque los fixtures de `main` ya están
+   corregidos; los cinco negativos siguen fallando con esa regla exacta.
 3. **Excepciones y tolerancias explícitas en `policy.json`:** cada excepción de wildcard declara
    servicio/tipo, `Sid`, `Effect`, acciones, recursos, condiciones y `expected_uses`; el gate expande
    los valores desde el propio plan (`account_id`, región, partición, `name_prefix` y ARNs que

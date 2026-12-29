@@ -524,7 +524,11 @@ Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group
   Se agregó la invariante genérica `SG_INLINE_WITH_SEPARATE_RULES`: un `aws_security_group` que es
   el `security_group_id` de alguna regla separada no puede configurar `ingress` ni `egress` en
   línea, ni siquiera vacíos; la relación se resuelve por la referencia de cada regla a su SG, no
-  por la mera presencia de ambos tipos en el plan.
+  por la mera presencia de ambos tipos en el plan. En 4b-2a la invariante estaba detrás del
+  interruptor `sg_inline_invariant_enabled` (sólo se aplicaba con la política corregida, para no
+  romper fixtures base anteriores a la corrección). **El interruptor se retiró en 4b-2b:** los
+  fixtures de `main` ya están corregidos y `SG_INLINE_WITH_SEPARATE_RULES` queda siempre activa; los
+  cinco negativos siguen fallando con esa regla exacta.
 
 ### Servicio ECS y task definition
 
@@ -785,7 +789,7 @@ negativos; ver sección 4b-2a),
 `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` o
 `aws_vpc_security_group_egress_rule` no puede configurar `ingress` ni `egress` en línea, ni
 siquiera vacíos; la relación se resuelve por la referencia de cada regla y no por la mera presencia
-de ambos tipos en el plan),
+de ambos tipos en el plan; siempre activa desde 4b-2b, sin interruptor),
 `RDS_SG_HAS_RULES` (el SG de RDS no tiene reglas inline ni recursos de regla sueltos),
 `ECS_TRUST_POLICY` (la trust policy de un rol ECS solo admite `Allow`, `Principal Service ecs-tasks.amazonaws.com`, `Action sts:AssumeRole`, `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn arn:aws:ecs:<region>:<cuenta>:*`; se valida en `validate_condition_arns` para el patrón documentado y rechaza principal, acción, cuenta o ARN distintos) y `SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT` (invariante genérica: toda declaración `Allow` de una trust policy de `aws_iam_role` con `Principal` de servicio exige `StringEquals aws:SourceAccount` exacto igual a la cuenta del plan; los roles de Flow Logs, ECS y monitoreo de RDS cumplen; fixture negativo exacto). Las tres reglas de SG cubren todas las formas de declarar reglas —`aws_security_group` inline, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y `aws_vpc_security_group_egress_rule`—, con un fixture negativo exacto por forma para cada regla.
 
