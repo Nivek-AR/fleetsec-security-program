@@ -4,6 +4,12 @@ locals {
   trail_name          = "${var.name_prefix}-trail"
   flow_logs_role_name = "${var.name_prefix}-vpc-flow-logs"
 
+  rds_identifier           = "${var.name_prefix}-pg"
+  rds_parameter_group_name = "${var.name_prefix}-postgres18"
+  rds_subnet_group_name    = "${var.name_prefix}-data"
+  rds_monitoring_role_name = "${var.name_prefix}-rds-monitoring"
+  rds_log_group_name       = "/aws/rds/instance/${local.rds_identifier}/postgresql"
+
   # ARNs are built from validated inputs so policy documents are fully known at plan time.
   logs_bucket_arn    = "arn:aws:s3:::${local.logs_bucket_name}"
   flow_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.flow_log_group_name}"
@@ -12,12 +18,15 @@ locals {
   account_root_arn   = "arn:aws:iam::${var.account_id}:root"
   logs_service_arn   = "arn:aws:logs:${var.aws_region}:${var.account_id}:*"
   flow_log_arn_scope = "arn:aws:ec2:${var.aws_region}:${var.account_id}:vpc-flow-log/*"
-  # Exact trail ARN for the CloudTrail encryption context. The two legitimate ARN
-  # wildcard patterns are the Flow Logs trust policy suffix (vpc-flow-log/*) and the
-  # vended log delivery source scope (arn:aws:logs:<region>:<account>:*); the key
-  # policy Resource "*" is KMS key semantics, not an ARN wildcard pattern.
+  # Exact trail ARN for the CloudTrail encryption context. The legitimate ARN
+  # wildcard patterns are the Flow Logs trust policy suffix (vpc-flow-log/*), the
+  # vended log delivery source scope (arn:aws:logs:<region>:<account>:*) and the
+  # ECS task role trust scope (arn:aws:ecs:<region>:<account>:*); the key policy
+  # Resource "*" is KMS key semantics, not an ARN wildcard pattern.
   cloudtrail_context = local.trail_arn
   logs_endpoint      = "logs.${var.aws_region}.amazonaws.com"
+  rds_endpoint       = "rds.${var.aws_region}.amazonaws.com"
+  rds_log_group_arn  = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.rds_log_group_name}"
 
   subnet_count = length(var.az_ids)
 
@@ -27,6 +36,16 @@ locals {
       ManagedBy   = "terraform"
       Environment = var.name_prefix
       Block       = "4a"
+    },
+    var.tags
+  )
+
+  block4b_tags = merge(
+    {
+      Project     = "fleetsec"
+      ManagedBy   = "terraform"
+      Environment = var.name_prefix
+      Block       = "4b"
     },
     var.tags
   )

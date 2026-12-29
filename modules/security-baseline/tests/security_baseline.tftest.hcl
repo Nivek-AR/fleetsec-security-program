@@ -16,6 +16,35 @@ override_resource {
   }
 }
 
+override_resource {
+  target = aws_kms_key.rds
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/33333333-3333-3333-3333-333333333333"
+    key_id = "33333333-3333-3333-3333-333333333333"
+  }
+}
+
+override_resource {
+  target = aws_iam_role.rds_monitoring
+  values = {
+    arn = "arn:aws:iam::111122223333:role/fleetsec-staging-rds-monitoring"
+  }
+}
+
+override_resource {
+  target = aws_db_instance.main
+  values = {
+    arn = "arn:aws:rds:us-east-1:111122223333:db:fleetsec-staging-pg"
+    master_user_secret = [
+      {
+        kms_key_id    = "arn:aws:kms:us-east-1:111122223333:key/33333333-3333-3333-3333-333333333333"
+        secret_arn    = "arn:aws:secretsmanager:us-east-1:111122223333:secret:fleetsec-staging-pg-master-AbCdEf"
+        secret_status = "active"
+      }
+    ]
+  }
+}
+
 variables {
   aws_region                 = "us-east-1"
   account_id                 = "111122223333"
@@ -220,6 +249,10 @@ run "kms_keys_rotate_annually" {
     condition     = aws_kms_key.logs.enable_key_rotation == true
     error_message = "Logs CMK must enable key rotation"
   }
+  assert {
+    condition     = aws_kms_key.rds.enable_key_rotation == true
+    error_message = "RDS CMK must enable key rotation"
+  }
 }
 
 run "kms_key_policies_never_allow_aws_wildcard_principal" {
@@ -227,7 +260,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
 
   assert {
     condition = alltrue(flatten([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy)] : [
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy)] : [
         for s in key.Statement : (
           !can(s.Principal) ? true :
           try(s.Principal.AWS, null) == null ? true :
@@ -239,7 +272,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
   }
   assert {
     condition = alltrue([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy)] : alltrue([
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy)] : alltrue([
         for s in key.Statement : !(try(s.Principal == "*", false))
       ])
     ])
@@ -644,4 +677,220 @@ run "rejects_invalid_flow_log_retention" {
   }
 
   expect_failures = [var.flow_log_retention_days]
+}
+
+# ---- RDS PostgreSQL, master secret rotation and Database Insights -----------------------------
+
+run "rds_parameter_group_postgres18" {
+  command = apply
+
+  assert {
+    condition     = aws_db_parameter_group.postgres18.family == "postgres18"
+    error_message = "RDS parameter group must use the postgres18 family"
+  }
+  assert {
+    condition = alltrue([
+      for p in [
+        { name = "rds.force_ssl", value = "1" },
+        { name = "log_connections", value = "1" },
+        { name = "log_statement", value = "ddl" },
+        ] : anytrue([
+          for actual in aws_db_parameter_group.postgres18.parameter : actual.name == p.name && actual.value == p.value
+      ])
+    ])
+    error_message = "parameter group must set rds.force_ssl=1, log_connections=1 and log_statement=ddl"
+  }
+  assert {
+    condition     = length(aws_db_parameter_group.postgres18.parameter) == 3
+    error_message = "parameter group must declare exactly the three required parameters"
+  }
+}
+
+run "rds_subnet_group_uses_only_data_subnets" {
+  command = apply
+
+  assert {
+    condition = (
+      length(aws_db_subnet_group.data.subnet_ids) == length(aws_subnet.data) &&
+      alltrue([for id in aws_db_subnet_group.data.subnet_ids : contains(aws_subnet.data[*].id, id)])
+    )
+    error_message = "RDS subnet group must contain only the data tier subnets"
+  }
+}
+
+run "rds_security_group_has_no_rules" {
+  command = apply
+
+  assert {
+    condition     = length(aws_security_group.rds.ingress) == 0
+    error_message = "RDS security group must have no ingress rules"
+  }
+  assert {
+    condition     = length(aws_security_group.rds.egress) == 0
+    error_message = "RDS security group must have no egress rules"
+  }
+}
+
+run "rds_instance_controls" {
+  command = apply
+
+  assert {
+    condition     = aws_db_instance.main.engine == "postgres" && aws_db_instance.main.engine_version == "18.7"
+    error_message = "RDS engine must be PostgreSQL 18.7"
+  }
+  assert {
+    condition     = aws_db_instance.main.instance_class == "db.m9g.large"
+    error_message = "RDS instance class must be db.m9g.large (documented for PostgreSQL 18 and Multi-AZ)"
+  }
+  assert {
+    condition     = aws_db_instance.main.multi_az == true
+    error_message = "RDS must be Multi-AZ"
+  }
+  assert {
+    condition     = aws_db_instance.main.publicly_accessible == false
+    error_message = "RDS must not be publicly accessible"
+  }
+  assert {
+    condition     = aws_db_instance.main.storage_encrypted == true && aws_db_instance.main.kms_key_id == aws_kms_key.rds.arn
+    error_message = "RDS storage must be encrypted with the RDS CMK"
+  }
+  assert {
+    condition     = aws_db_instance.main.backup_retention_period == 7
+    error_message = "RDS backups must be retained for 7 days"
+  }
+  assert {
+    condition     = aws_db_instance.main.deletion_protection == true && aws_db_instance.main.skip_final_snapshot == false
+    error_message = "RDS must enable deletion protection and take a final snapshot"
+  }
+  assert {
+    condition     = aws_db_instance.main.final_snapshot_identifier == "fleetsec-staging-pg-final"
+    error_message = "RDS final snapshot identifier mismatch"
+  }
+  assert {
+    condition     = aws_db_instance.main.manage_master_user_password == true && aws_db_instance.main.master_user_secret_kms_key_id == aws_kms_key.rds.arn
+    error_message = "RDS must manage the master user password with the RDS CMK"
+  }
+  assert {
+    condition     = aws_db_instance.main.db_subnet_group_name == aws_db_subnet_group.data.name
+    error_message = "RDS must use the data subnet group"
+  }
+  assert {
+    condition     = aws_db_instance.main.parameter_group_name == aws_db_parameter_group.postgres18.name
+    error_message = "RDS must use the postgres18 parameter group"
+  }
+  assert {
+    condition = (
+      length(aws_db_instance.main.vpc_security_group_ids) == 1 &&
+      contains(aws_db_instance.main.vpc_security_group_ids, aws_security_group.rds.id)
+    )
+    error_message = "RDS must use only the RDS security group"
+  }
+  assert {
+    condition = (
+      aws_db_instance.main.database_insights_mode == "standard" &&
+      aws_db_instance.main.performance_insights_enabled == true &&
+      aws_db_instance.main.performance_insights_kms_key_id == aws_kms_key.rds.arn &&
+      aws_db_instance.main.performance_insights_retention_period == 7
+    )
+    error_message = "RDS Database Insights Standard requires Performance Insights enabled, encrypted with the RDS CMK, 7-day retention"
+  }
+  assert {
+    condition     = aws_db_instance.main.iam_database_authentication_enabled == true
+    error_message = "RDS IAM database authentication must be enabled (Checkov CKV_AWS_161)"
+  }
+  assert {
+    condition     = contains(aws_db_instance.main.enabled_cloudwatch_logs_exports, "postgresql")
+    error_message = "RDS must export the postgresql logs"
+  }
+  assert {
+    condition     = aws_db_instance.main.monitoring_interval == 60 && aws_db_instance.main.monitoring_role_arn == aws_iam_role.rds_monitoring.arn
+    error_message = "RDS enhanced monitoring must be enabled with the monitoring role"
+  }
+  assert {
+    condition     = aws_db_instance.main.auto_minor_version_upgrade == true
+    error_message = "RDS must enable automatic minor version upgrades"
+  }
+  assert {
+    condition     = aws_db_instance.main.ca_cert_identifier == "rds-ca-rsa2048-g1"
+    error_message = "RDS must use a modern CA certificate"
+  }
+}
+
+run "rds_master_secret_rotation" {
+  command = apply
+
+  assert {
+    condition     = aws_secretsmanager_secret_rotation.rds_master.rotation_rules[0].automatically_after_days == 30
+    error_message = "RDS master secret rotation must be 30 days"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret_rotation.rds_master.rotation_lambda_arn == null
+    error_message = "RDS master secret rotation must not use a rotation Lambda"
+  }
+}
+
+run "rds_log_group_and_monitoring_role" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_group.rds_postgresql.name == "/aws/rds/instance/fleetsec-staging-pg/postgresql"
+    error_message = "RDS log group name mismatch"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.rds_postgresql.kms_key_id == aws_kms_key.logs.arn
+    error_message = "RDS log group must be encrypted with the logs CMK"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.rds_postgresql.retention_in_days == 365
+    error_message = "RDS log group retention must be 365 days"
+  }
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement :
+      s.Principal.Service == "rds.amazonaws.com" && s.Action == "sts:AssumeRole"
+    ])
+    error_message = "RDS monitoring role must trust rds.amazonaws.com for sts:AssumeRole"
+  }
+  assert {
+    condition     = aws_iam_role_policy_attachment.rds_monitoring.policy_arn == "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"
+    error_message = "RDS monitoring role must attach AmazonRDSEnhancedMonitoringRole"
+  }
+}
+
+run "logs_key_policy_rds_log_group_context" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Condition.ArnEquals["kms:EncryptionContext:aws:logs:arn"]
+      if s.Sid == "AllowCloudWatchLogsRds"
+    ]) == "arn:aws:logs:us-east-1:111122223333:log-group:/aws/rds/instance/fleetsec-staging-pg/postgresql"
+    error_message = "logs CMK must allow the RDS log group encryption context only"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Principal.Service
+      if s.Sid == "AllowCloudWatchLogsRds"
+    ]) == "logs.us-east-1.amazonaws.com"
+    error_message = "RDS log group statement must use the CloudWatch Logs service principal"
+  }
+}
+
+run "rds_key_policy_conditions" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Condition.StringEquals["kms:ViaService"]
+      if s.Sid == "AllowRdsViaService"
+    ]) == "rds.us-east-1.amazonaws.com"
+    error_message = "RDS CMK key policy must restrict service use with kms:ViaService rds"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Principal.AWS
+      if s.Sid == "KeyAdministration"
+    ]) == "arn:aws:iam::111122223333:root"
+    error_message = "RDS CMK key administration must stay with the account root"
+  }
 }

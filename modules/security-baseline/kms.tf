@@ -135,6 +135,59 @@ locals {
           }
         }
       },
+      {
+        # Amazon CloudWatch Logs User Guide - Encrypt log data in CloudWatch Logs using AWS KMS
+        # (Condition: kms:EncryptionContext:aws:logs:arn restricted to the RDS PostgreSQL log group).
+        Sid       = "AllowCloudWatchLogsRds"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.rds_log_group_arn
+          }
+        }
+      },
+    ]
+  })
+
+  # RDS customer managed key policy. AWS RDS User Guide - AWS KMS key management:
+  # RDS acts on behalf of the user who creates or changes the DB instance; the user
+  # needs kms:CreateGrant and kms:DescribeKey, and AWS recommends the kms:ViaService
+  # condition with rds.<region>.amazonaws.com to restrict the key to RDS requests.
+  # The account root keeps key administration so IAM policies can delegate the
+  # documented permissions. No Principal AWS "*".
+  rds_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "AllowRdsViaService"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action = [
+          "kms:CreateGrant",
+          "kms:Decrypt",
+          "kms:DescribeKey",
+          "kms:GenerateDataKey",
+          "kms:GenerateDataKeyWithoutPlaintext",
+          "kms:ReEncryptFrom",
+          "kms:ReEncryptTo",
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = local.rds_endpoint
+          }
+        }
+      },
     ]
   })
 }
@@ -163,4 +216,17 @@ resource "aws_kms_key" "logs" {
 resource "aws_kms_alias" "logs" {
   name          = "alias/${var.name_prefix}-logs"
   target_key_id = aws_kms_key.logs.key_id
+}
+
+resource "aws_kms_key" "rds" {
+  description             = "${var.name_prefix} RDS PostgreSQL, master secret and Performance Insights CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.rds_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-rds" })
+}
+
+resource "aws_kms_alias" "rds" {
+  name          = "alias/${var.name_prefix}-rds"
+  target_key_id = aws_kms_key.rds.key_id
 }

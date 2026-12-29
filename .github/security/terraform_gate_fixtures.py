@@ -25,6 +25,14 @@ ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{ROLE}"
 ROOT_ARN = f"arn:aws:iam::{ACCOUNT}:root"
 LOGS_SERVICE_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:*"
 FLOW_LOG_ARN = f"arn:aws:ec2:{REGION}:{ACCOUNT}:vpc-flow-log/*"
+RDS_IDENTIFIER = f"{PREFIX}-pg"
+RDS_PARAM_GROUP = f"{PREFIX}-postgres18"
+RDS_SUBNET_GROUP = f"{PREFIX}-data"
+RDS_MONITORING_ROLE = f"{PREFIX}-rds-monitoring"
+RDS_LOG_GROUP = f"/aws/rds/instance/{RDS_IDENTIFIER}/postgresql"
+RDS_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{RDS_LOG_GROUP}"
+RDS_MONITORING_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{RDS_MONITORING_ROLE}"
+RDS_SERVICE_ENDPOINT = f"rds.{REGION}.amazonaws.com"
 KMS_SERVICE_ACTIONS = [
     "kms:Encrypt",
     "kms:Decrypt",
@@ -95,6 +103,37 @@ def s3_key_policy(include_describe: bool = True) -> dict[str, Any]:
     return {"Version": "2012-10-17", "Statement": statements}
 
 
+def rds_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowRdsViaService",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": [
+                    "kms:CreateGrant",
+                    "kms:Decrypt",
+                    "kms:DescribeKey",
+                    "kms:GenerateDataKey",
+                    "kms:GenerateDataKeyWithoutPlaintext",
+                    "kms:ReEncryptFrom",
+                    "kms:ReEncryptTo",
+                ],
+                "Resource": "*",
+                "Condition": {"StringEquals": {"kms:ViaService": RDS_SERVICE_ENDPOINT}},
+            },
+        ],
+    }
+
+
 def logs_key_policy() -> dict[str, Any]:
     return {
         "Version": "2012-10-17",
@@ -124,6 +163,14 @@ def logs_key_policy() -> dict[str, Any]:
                     "StringEquals": {"kms:ViaService": f"logs.{REGION}.amazonaws.com"},
                     "ArnEquals": {"kms:EncryptionContext:aws:logs:arn": LOG_GROUP_ARN},
                 },
+            },
+            {
+                "Sid": "AllowCloudWatchLogsRds",
+                "Effect": "Allow",
+                "Principal": {"Service": f"logs.{REGION}.amazonaws.com"},
+                "Action": KMS_SERVICE_ACTIONS,
+                "Resource": "*",
+                "Condition": {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": RDS_LOG_GROUP_ARN}},
             },
         ],
     }
@@ -493,6 +540,165 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
             "name": {"references": ["local.trail_name"]},
             "s3_bucket_name": {"references": ["local.logs_bucket_name"]},
         },
+    )
+    add(
+        "aws_kms_key.rds",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(rds_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.rds_key_policy"]}},
+    )
+    add(
+        "aws_db_parameter_group.postgres18",
+        "aws_db_parameter_group",
+        {
+            "name": RDS_PARAM_GROUP,
+            "family": "postgres18",
+            "description": f"{PREFIX} PostgreSQL 18 parameters",
+            "parameter": [
+                {"name": "rds.force_ssl", "value": "1"},
+                {"name": "log_connections", "value": "1"},
+                {"name": "log_statement", "value": "ddl"},
+            ],
+            "tags": _tags(RDS_PARAM_GROUP),
+        },
+        {"arn": True, "id": True},
+    )
+    add(
+        "aws_db_subnet_group.data",
+        "aws_db_subnet_group",
+        {"name": RDS_SUBNET_GROUP, "tags": _tags(RDS_SUBNET_GROUP, "data")},
+        {"arn": True, "id": True, "vpc_id": True, "subnet_ids": True, "description": True},
+        {"subnet_ids": {"references": ["aws_subnet.data"]}},
+    )
+    add(
+        "aws_security_group.rds",
+        "aws_security_group",
+        {
+            "name": f"{PREFIX}-rds",
+            "description": f"{PREFIX} RDS security group with no ingress or egress rules",
+            "ingress": [],
+            "egress": [],
+            "tags": _tags(f"{PREFIX}-rds", "data"),
+        },
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True},
+        {
+            "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+            "ingress": {"constant_value": []},
+            "egress": {"constant_value": []},
+        },
+    )
+    add(
+        "aws_cloudwatch_log_group.rds_postgresql",
+        "aws_cloudwatch_log_group",
+        {"name": RDS_LOG_GROUP, "retention_in_days": 365, "tags": _tags(RDS_LOG_GROUP)},
+        {"arn": True, "id": True, "kms_key_id": True, "deletion_protection_enabled": True, "log_group_class": True},
+        {"kms_key_id": {"references": ["aws_kms_key.logs.arn", "aws_kms_key.logs"]}},
+    )
+    add(
+        "aws_iam_role.rds_monitoring",
+        "aws_iam_role",
+        {
+            "name": RDS_MONITORING_ROLE,
+            "assume_role_policy": json.dumps(
+                {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Sid": "RdsEnhancedMonitoringAssumeRole",
+                            "Effect": "Allow",
+                            "Principal": {"Service": "rds.amazonaws.com"},
+                            "Action": "sts:AssumeRole",
+                        }
+                    ],
+                },
+                sort_keys=True,
+            ),
+            "tags": _tags(RDS_MONITORING_ROLE),
+        },
+        {"arn": True, "id": True, "managed_policy_arns": True, "inline_policy": True, "create_date": True},
+        {},
+    )
+    add(
+        "aws_iam_role_policy_attachment.rds_monitoring",
+        "aws_iam_role_policy_attachment",
+        {"policy_arn": "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"},
+        {"id": True, "role": True},
+        {"role": {"references": ["aws_iam_role.rds_monitoring.name", "aws_iam_role.rds_monitoring"]}},
+    )
+    add(
+        "aws_db_instance.main",
+        "aws_db_instance",
+        {
+            "identifier": RDS_IDENTIFIER,
+            "engine": "postgres",
+            "engine_version": "18.7",
+            "instance_class": "db.m9g.large",
+            "allocated_storage": 20,
+            "max_allocated_storage": 0,
+            "storage_type": "gp3",
+            "storage_encrypted": True,
+            "multi_az": True,
+            "publicly_accessible": False,
+            "port": 5432,
+            "ca_cert_identifier": "rds-ca-rsa2048-g1",
+            "auto_minor_version_upgrade": True,
+            "username": "fleetsec",
+            "db_name": "fleetsec",
+            "manage_master_user_password": True,
+            "backup_retention_period": 7,
+            "deletion_protection": True,
+            "skip_final_snapshot": False,
+            "final_snapshot_identifier": f"{RDS_IDENTIFIER}-final",
+            "copy_tags_to_snapshot": True,
+            "iam_database_authentication_enabled": True,
+            "parameter_group_name": RDS_PARAM_GROUP,
+            "db_subnet_group_name": RDS_SUBNET_GROUP,
+            "monitoring_interval": 60,
+            "database_insights_mode": "standard",
+            "performance_insights_enabled": True,
+            "performance_insights_retention_period": 7,
+            "tags": _tags(RDS_IDENTIFIER, "data"),
+        },
+        {
+            "address": True,
+            "arn": True,
+            "id": True,
+            "kms_key_id": True,
+            "performance_insights_kms_key_id": True,
+            "master_user_secret_kms_key_id": True,
+            "master_user_secret": True,
+            "vpc_security_group_ids": True,
+            "monitoring_role_arn": True,
+            "enabled_cloudwatch_logs_exports": True,
+            "endpoint": True,
+            "status": True,
+        },
+        {
+            "kms_key_id": {"references": ["aws_kms_key.rds.arn", "aws_kms_key.rds"]},
+            "performance_insights_kms_key_id": {"references": ["aws_kms_key.rds.arn", "aws_kms_key.rds"]},
+            "master_user_secret_kms_key_id": {"references": ["aws_kms_key.rds.arn", "aws_kms_key.rds"]},
+            "vpc_security_group_ids": {"references": ["aws_security_group.rds.id", "aws_security_group.rds"]},
+            "monitoring_role_arn": {"references": ["aws_iam_role.rds_monitoring.arn", "aws_iam_role.rds_monitoring"]},
+            "parameter_group_name": {
+                "references": ["aws_db_parameter_group.postgres18.name", "aws_db_parameter_group.postgres18"]
+            },
+            "db_subnet_group_name": {
+                "references": ["aws_db_subnet_group.data.name", "aws_db_subnet_group.data"]
+            },
+            "tags": {"references": ["local.block4b_tags", "local.rds_identifier"]},
+        },
+    )
+    add(
+        "aws_secretsmanager_secret_rotation.rds_master",
+        "aws_secretsmanager_secret_rotation",
+        {"rotation_rules": [{"automatically_after_days": 30}]},
+        {"id": True, "rotation_enabled": True, "secret_id": True, "external_secret_rotation_metadata": True},
+        {"secret_id": {"references": ["aws_db_instance.main.master_user_secret[0].secret_arn", "aws_db_instance.main.master_user_secret[0]", "aws_db_instance.main.master_user_secret", "aws_db_instance.main"]}},
     )
     add(
         "aws_cloudwatch_log_group.flow_logs",

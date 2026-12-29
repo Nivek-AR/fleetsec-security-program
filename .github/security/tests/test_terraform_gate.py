@@ -36,7 +36,7 @@ class TerraformGateTests(unittest.TestCase):
             {
                 "iam-flow-logs-describe-groups": 1,
                 "iam-flow-logs-log-streams": 1,
-                "kms-key-administration": 2,
+                "kms-key-administration": 3,
                 "s3-cloudtrail-write": 1,
                 "s3-deny-insecure-transport": 1,
                 "s3-vended-logs-delivery-write": 1,

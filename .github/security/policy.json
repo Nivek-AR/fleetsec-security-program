@@ -327,7 +327,7 @@
           "*"
         ],
         "conditions": null,
-        "expected_uses": 2,
+        "expected_uses": 3,
         "reason": "Action kms:* requires this exact exception. Resource \"*\" in the key policy is not a wildcard: AWS KMS Developer Guide, Key policies, states that in a key policy Resource \"*\" means this KMS key.",
         "source": {
           "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg",
@@ -514,6 +514,66 @@
           "managed_policy_arns"
         ],
         "reason": "No AWS managed policy is attached to the Flow Logs role; the provider computes the empty managed_policy_arns list."
+      },
+      {
+        "address": "module.security_baseline.aws_cloudwatch_log_group.rds_postgresql",
+        "fields": [
+          "kms_key_id"
+        ],
+        "allow_reference": "aws_kms_key.logs.arn",
+        "reason": "CMK ARN is computed at apply; the RDS log group references aws_kms_key.logs.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_iam_role.rds_monitoring",
+        "fields": [
+          "managed_policy_arns"
+        ],
+        "require_unset_arguments": [
+          "managed_policy_arns"
+        ],
+        "reason": "No managed policies attached inline; the enhanced monitoring policy is attached by aws_iam_role_policy_attachment.rds_monitoring."
+      },
+      {
+        "address": "module.security_baseline.aws_db_instance.main",
+        "fields": [
+          "kms_key_id",
+          "performance_insights_kms_key_id",
+          "master_user_secret_kms_key_id"
+        ],
+        "allow_reference": "aws_kms_key.rds.arn",
+        "reason": "CMK ARN is computed at apply; the DB instance references aws_kms_key.rds.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_db_instance.main",
+        "fields": [
+          "vpc_security_group_ids"
+        ],
+        "allow_reference": "aws_security_group.rds.id",
+        "reason": "Security group ID is computed at apply; the DB instance references aws_security_group.rds.id created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_db_instance.main",
+        "fields": [
+          "monitoring_role_arn"
+        ],
+        "allow_reference": "aws_iam_role.rds_monitoring.arn",
+        "reason": "Role ARN is computed at apply; the DB instance references aws_iam_role.rds_monitoring.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_db_subnet_group.data",
+        "fields": [
+          "subnet_ids"
+        ],
+        "allow_reference": "aws_subnet.data",
+        "reason": "Subnet IDs are computed at apply; the subnet group references aws_subnet.data created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_secretsmanager_secret_rotation.rds_master",
+        "fields": [
+          "secret_id"
+        ],
+        "allow_reference": "aws_db_instance.main.master_user_secret[0].secret_arn",
+        "reason": "The RDS-managed master user secret ARN is computed at apply; rotation references aws_db_instance.main.master_user_secret[0].secret_arn."
       }
     ]
   }

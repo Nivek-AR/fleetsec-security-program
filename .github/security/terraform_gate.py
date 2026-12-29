@@ -67,6 +67,20 @@ SECURITY_FIELDS: dict[str, list[str]] = {
     "aws_cloudtrail": ["is_multi_region_trail", "enable_log_file_validation", "kms_key_id", "s3_bucket_name"],
     "aws_cloudwatch_log_group": ["kms_key_id", "retention_in_days"],
     "aws_flow_log": ["traffic_type", "log_destination_type", "log_destination", "iam_role_arn"],
+    "aws_db_instance": [
+        "kms_key_id",
+        "performance_insights_kms_key_id",
+        "master_user_secret_kms_key_id",
+        "vpc_security_group_ids",
+        "monitoring_role_arn",
+        "storage_encrypted",
+        "publicly_accessible",
+        "multi_az",
+        "deletion_protection",
+        "backup_retention_period",
+    ],
+    "aws_db_subnet_group": ["subnet_ids"],
+    "aws_secretsmanager_secret_rotation": ["secret_id", "rotation_lambda_arn"],
 }
 
 POLICY_FIELDS: dict[str, list[tuple[str, str]]] = {

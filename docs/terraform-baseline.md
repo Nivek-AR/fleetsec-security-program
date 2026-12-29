@@ -1,14 +1,18 @@
 # Base Terraform del bloque 4a — `modules/security-baseline`
 
-Estado: implementado en la rama del PR 4a (entregable 03, primera parte). **Sin cuenta ni credenciales
-AWS**: nada de este bloque se aplicó en AWS; todo lo que se verifica sin cuenta está listado al final.
+Estado: 4a implementado en el PR 4a y 4b-1 en la rama del PR 4b-1 (entregable 03, primera parte del 4b).
+**Sin cuenta ni credenciales AWS**: nada de este bloque se aplicó en AWS; todo lo que se verifica sin cuenta
+está listado al final.
 
 ## Alcance
 
 4a: KMS para los consumidores del 4a, política de contraseñas IAM, S3, VPC de 3 capas, NACL de data,
-Flow Logs, CloudTrail y el gate de CI. RDS, Secrets Manager, ECS, endpoints, ALB, CloudFront, WAF y
-DynamoDB son del 4b; metric filters/alarmas, Config, GuardDuty, Security Hub y tabla de cumplimiento
-son del 4c.
+Flow Logs, CloudTrail y el gate de CI. 4b-1 (PR 4b-1): RDS PostgreSQL con secreto maestro administrado
+y Database Insights Standard, secretos de la app, ECR, DynamoDB, endpoints privados, SG de endpoints y
+de tareas, IAM de ejecución y de tarea, clúster y task definition ECS sin servicio. 4b-2: ALB, target
+group, servicio ECS (incluido platform_version), CloudFront, WAF, logs de borde,
+TRUSTED_PROXY_NETWORKS/FORWARDED_HEADERS_LIMIT en la task definition, ADR-0002 y evidencia del PR #42.
+metric filters/alarmas, Config, GuardDuty, Security Hub y tabla de cumplimiento son del 4c.
 
 ## Versiones y fijado
 
@@ -129,6 +133,57 @@ Decisiones asociadas:
   `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`)
   y `StringEquals aws:SourceArn` del trail; `terraform test` aserta la declaración describir y las
   secciones requeridas.
+
+## RDS PostgreSQL (4b-1)
+
+RDS se crea porque la ficha lo exige; la aplicación sigue en SQLite y **no hay consumidor de aplicación**:
+ninguna tarea ECS lee el secreto maestro de RDS. La NACL de data sigue sin reglas (deny all) y el SG de
+RDS (`aws_security_group.rds`) no tiene reglas de entrada ni de salida.
+
+- Motor `postgres`, versión `18.7`, grupo de parámetros `postgres18` con `rds.force_ssl=1`,
+  `log_connections=1` y `log_statement=ddl`. `log_statement=ddl` es registro mínimo de sentencias, **no**
+  auditoría de operaciones: la auditoría completa (`pgAudit`) y el hecho de que las sentencias DDL pueden
+  contener datos sensibles quedan como limitación en backlog.
+- Clase de instancia `db.m9g.large`: la tabla oficial *Supported DB engines for DB instance classes*
+  (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.DBInstanceClass.Support.html`)
+  lista `db.m9g.large` con *PostgreSQL 13.18 and higher, 14.17 and higher, 15.10 and higher, 16.6 and
+  higher, 17.2 and higher, 18.1 and higher* (18.7 incluida), y *Amazon RDS for PostgreSQL updates*
+  (`https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-versions.html`)
+  confirma *PostgreSQL version 18.7 on Amazon RDS*. Multi-AZ: *Multi-AZ DB instance deployments for
+  Amazon RDS* (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZSingleStandby.html`)
+  documenta PostgreSQL con la tecnología de failover de Amazon y no restringe la clase de instancia para
+  despliegues Multi-AZ DB instance (la restricción por clase documentada es para Multi-AZ DB clusters).
+- `multi_az = true`, `publicly_accessible = false`, `storage_encrypted = true` con la CMK `rds`,
+  `backup_retention_period = 7`, `deletion_protection = true`, `skip_final_snapshot = false` con snapshot
+  final `fleetsec-staging-pg-final`, grupo de subredes solo con las subredes data, `db_subnet_group_name`
+  y `parameter_group_name` referenciados por recurso.
+- Secreto maestro administrado: `manage_master_user_password = true` y
+  `master_user_secret_kms_key_id = aws_kms_key.rds.arn`; `aws_secretsmanager_secret_rotation.rds_master`
+  sobre `aws_db_instance.main.master_user_secret[0].secret_arn` con `automatically_after_days = 30` y sin
+  `rotation_lambda_arn`.
+- Database Insights en modo Standard: `database_insights_mode = "standard"`,
+  `performance_insights_enabled = true`, `performance_insights_kms_key_id = aws_kms_key.rds.arn` y
+  retención por defecto de 7 días (`performance_insights_retention_period = 7`). Fuente: *Turning on the
+  Standard mode of Database Insights for Amazon RDS*
+  (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_DatabaseInsights.TurningOnStandard.html`):
+  `--database-insights-mode standard` + Performance Insights con retención de al menos 7 días y KMS key
+  para cifrar los datos de Performance Insights. Verificado contra `hashicorp/aws = 6.75.0` (esquema del
+  provider) y con CKV_AWS_353 y CKV_AWS_354 pasando sin skip.
+- Resto de atributos que Checkov exige, corregidos sin skip: IAM database authentication
+  (`CKV_AWS_161`), exportación de logs `postgresql` (`CKV_AWS_129`), monitoreo mejorado con intervalo de
+  60 s y rol `fleetsec-staging-rds-monitoring` con `AmazonRDSEnhancedMonitoringRole` (`CKV_AWS_118`),
+  upgrades menores automáticos (`CKV_AWS_226`), CA `rds-ca-rsa2048-g1` (`CKV_AWS_211`), snapshot con tags
+  (`copy_tags_to_snapshot`). Log group `/aws/rds/instance/fleetsec-staging-pg/postgresql` con retención de
+  365 días y cifrado con la CMK `logs`.
+- CMK `rds` (creada en el commit de RDS, su primer consumidor): rotación anual, key policy con
+  `KeyAdministration` para la raíz de la cuenta y `AllowRdsViaService` con `Principal` raíz de la cuenta y
+  `StringEquals kms:ViaService = rds.us-east-1.amazonaws.com`; sin `Principal AWS "*"`. Fuente: *AWS KMS
+  key management* de RDS (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html`):
+  RDS actúa en nombre del usuario, que necesita `kms:CreateGrant` y `kms:DescribeKey`, y AWS recomienda
+  `kms:ViaService` con `rds.<region>.amazonaws.com`.
+- Key policy de la CMK `logs`: declaración `AllowCloudWatchLogsRds` propia para el log group de RDS con
+  `ArnEquals kms:EncryptionContext:aws:logs:arn` exacto de ese log group (una declaración por log group).
+  Fuente: `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg`.
 
 ## Excepciones a wildcards (lista explícita en `.github/security/policy.json` → `terraform_gate.wildcard_exceptions`)
 
