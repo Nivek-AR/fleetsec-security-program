@@ -1,7 +1,7 @@
 # ADR-0008 — Rate limiting por capas y resolución de IP del cliente detrás de proxies
 
-- **Estado:** aceptado (ronda de revisión de bloques 1-2); implementación local y guía para bloques 4-5
-- **Fecha:** 2026-12-24
+- **Estado:** aceptado (ronda de revisión de bloques 1-2); topología AWS del ALB implementada en 4b-2a
+- **Fecha:** 2026-12-24 (actualizado 2026-12-29 en 4b-2a)
 - **Decisores:** Kevin Avilez (candidato)
 
 ## Contexto
@@ -22,35 +22,39 @@ muchas IPs contra una misma cuenta no era frenado por la regla por IP del WAF.
    los proxies por defecto del framework (loopback); si no hay ninguno configurado, el middleware no
    se registra y todo encabezado reenviado se ignora. Configuración inválida falla cerrado al
    arrancar.
-3. **`ForwardLimit` acotado:** por defecto 1, máximo duro 4 (se recorta a `[1, 4]`; nunca `null`).
-   Se procesa solo `X-Forwarded-For` (no `Proto`/`Host`).
+3. **`ForwardLimit` acotado con rechazo:** por defecto 1 y rango válido `[1, 4]`. Un
+   `FORWARDED_HEADERS_LIMIT` fuera de rango (0, 5, -1) o no entero se rechaza con error en la
+   lectura del entorno y en `ApplyTo`; no se recorta con `Math.Clamp` ni se admite `null`. Se procesa
+   solo `X-Forwarded-For` (no `Proto`/`Host`).
 4. **Sin confianza ilimitada:** `TRUST_PROXY=true` deja de existir como interruptor; un despliegue
    sin proxies explícitos usa la IP de la conexión.
 
-### Configuración AWS (CloudFront → ALB → ECS)
+### Configuración AWS (CloudFront → ALB → ECS), implementada en 4b-2a
 
-Orden: **CloudFront → ALB → ECS Fargate**. El ALB es el proxy inmediato de la aplicación.
+Orden: **CloudFront → ALB interno → ECS Fargate**. El ALB es el proxy inmediato de la aplicación.
 
 - **CloudFront** envía el encabezado `X-Forwarded-For` con la IP del visor; si el cliente envía un
-  `X-Forwarded-For` falsificado, CloudFront agrega la IP real del visor al final.
-- **ALB** debe **preservar** el `X-Forwarded-For` que recibe de CloudFront:
+  `X-Forwarded-For` falsificado, CloudFront agrega la IP real del visor al final. En 4b-2a el borde
+  (CloudFront y WAF) todavía no se crea; el ALB es interno y su SG acepta solo la prefix list
+  gestionada de CloudFront por TCP/443, con VPC Origins previsto para 4b-2b.
+- **ALB** preserva el `X-Forwarded-For` que recibe de CloudFront:
   `xff_header_processing_mode = "preserve"` (no `append`, que agregaría la IP del borde de
-  CloudFront y desplazaría la IP real). La app confía **solo en la red/subredes privadas del ALB**
-  como proxy inmediato (`TRUSTED_PROXY_NETWORKS`, por ejemplo los CIDR de las subredes `app` de las
-  dos AZ, o `TRUSTED_PROXIES` con las IPs del ALB si están fijadas), con `FORWARDED_HEADERS_LIMIT=1`.
+  CloudFront y desplazaría la IP real). La app confía **solo en los CIDR de las subredes `app` del
+  ALB** como proxy inmediato: `TRUSTED_PROXY_NETWORKS = CIDR de las subredes app` (calculado desde
+  `vpc_cidr` y `az_ids`, sin data sources) y `FORWARDED_HEADERS_LIMIT = 1` en la task definition.
   Así el middleware toma el valor derecho agregado por el proxy de confianza e ignora cualquier
   prefijo falsificado por el cliente.
-- **Security Group de ECS:** acepta tráfico de la aplicación **solo desde el Security Group del
-  ALB** (no desde internet ni desde otros rangos). El SG del ALB acepta solo el SG administrado de
-  CloudFront VPC Origins (o el prefix list de CloudFront en el respaldo).
-- **Respaldo declarado (ALB público detrás de CloudFront):** si VPC Origins no está disponible en la
-  cuenta/plan, se usa un ALB público con WAF regional y SG restringido al **prefix list de
-  CloudFront** como origen de CloudFront (ADR-0004). El ALB sigue siendo el único proxy inmediato de
-  ECS y conserva `xff_header_processing_mode = "preserve"`; la app mantiene la misma confianza
-  explícita en la red del ALB y `ForwardLimit=1`. El SG de ECS sigue aceptando solo al ALB.
+- **Security Group de ECS (frontera):** acepta tráfico de la aplicación **solo desde el Security
+  Group del ALB** por TCP/8080 (no desde internet ni desde otros rangos); es la frontera que
+  garantiza que ningún otro origen llega a la tarea. El SG del ALB acepta solo la prefix list de
+  CloudFront por TCP/443 (ID por variable obligatoria `cloudfront_prefix_list_id` con formato
+  validado) y tiene una única salida al SG de tareas por TCP/8080. No hay reglas CIDR en ninguno
+  de los dos SGs.
+- **Respaldo declarado (ALB público detrás de CloudFront):** no se implementa en 4b-2a; queda como
+  alternativa documentada si VPC Origins no está disponible en la cuenta/plan (ADR-0004).
 - **WAF:** la regla de rate limit por IP (1000 req/5 min en login) es complementaria en el borde;
   **no detiene un ataque distribuido** con muchas IPs contra una misma cuenta. Por eso existe la
-  capa por cuenta en la aplicación.
+  capa por cuenta en la aplicación. El WAF y su logging van en 4b-2b.
 
 ## Decisión — capas de rate limiting
 
@@ -89,16 +93,20 @@ Orden: **CloudFront → ALB → ECS Fargate**. El ALB es el proxy inmediato de l
 ## Consecuencias
 
 - `compose.yaml` local no configura proxies confiables: usa la IP de la conexión. Los entornos con
-  proxy deben declarar `TRUSTED_PROXIES`/`TRUSTED_PROXY_NETWORKS` y `FORWARDED_HEADERS_LIMIT<=4`.
-- La configuración de Terraform del bloque 4-5 debe crear el ALB con
-  `xff_header_processing_mode=preserve`, el SG de ECS aceptando solo el SG del ALB y la alarma de
-  CloudWatch sobre el log `auth.global_volume threshold_exceeded`; el laboratorio local usa
+  proxy deben declarar `TRUSTED_PROXIES`/`TRUSTED_PROXY_NETWORKS` y un `FORWARDED_HEADERS_LIMIT`
+  entero en `[1, 4]`; un valor fuera de rango o no entero falla cerrado al arrancar (sin recorte).
+- La configuración Terraform de 4b-2a crea el ALB interno con
+  `xff_header_processing_mode=preserve`, `drop_invalid_header_fields=true`,
+  `enable_deletion_protection=true`, listener HTTPS 443, el SG de tareas aceptando solo el SG del
+  ALB por 8080, `TRUSTED_PROXY_NETWORKS` con los CIDR de las subredes app y
+  `FORWARDED_HEADERS_LIMIT=1`; la alarma de CloudWatch sobre el log
+  `auth.global_volume threshold_exceeded` sigue pendiente para 4c. El laboratorio local usa
   `203.0.113.0/24` como red sintética **TEST-NET-3 / RFC 5737 de documentación, no internet
   público** (dividida en redes internas y de borde por zona), no como representación de un host
   público productivo.
-- Pruebas: `ForwardedHeadersTests`, `AccountKeyHasherTests`, `RateLimitTests`,
-  `DynamoDbRateLimitStoreTests`, `poc/tests/regression_client_ip.py` y
-  `poc/tests/regression_rate_limit.py`.
+- Pruebas: `ForwardedHeadersTests` (incluye rechazo de 0, 5, -1 y no entero en lectura del entorno
+  y en `ApplyTo`), `AccountKeyHasherTests`, `RateLimitTests`, `DynamoDbRateLimitStoreTests`,
+  `poc/tests/regression_client_ip.py` y `poc/tests/regression_rate_limit.py`.
 
 ## Decisión — degradación controlada ante falla del almacén compartido (corrección V-07)
 
@@ -189,9 +197,11 @@ réplica con un almacén local acotado y las mismas capas, volviendo a DynamoDB 
   reason=<none|unavailable|timeout|throttled|access_denied|configuration|unexpected>`, sin claves de
   prueba, nombres de tabla, datos personales ni excepciones completas. Las sondas no abren el
   circuito; la degradación y sus eventos siguen disparándose por las operaciones reales de login.
-- **Conexión al balanceador AWS (bloque 5, no desarrollar ahora):** el target group del ALB usará
-  health check HTTP `/api/v1/health/ready` (matcher `200`) y ECS usará `/api/v1/health/live` como
-  sonda de vida; está anotado como pendiente del bloque 5 en el plan local.
+- **Conexión al balanceador AWS (implementada en 4b-2a):** el target group del ALB usa health check
+  HTTP `GET /api/v1/health/ready` (matcher `200`). Ese endpoint responde `503` cuando el proceso
+  está vivo pero no listo (comprobación inicial incompleta o fallo permanente de una operación de
+  DynamoDB); el ALB mantiene la tarea fuera de rotación mientras no devuelva `200`. `/api/v1/health/live`
+  sigue siendo la sonda de vida del proceso.
 
 ### Comparación con práctica de empresas grandes
 
@@ -200,7 +210,7 @@ réplica con un almacén local acotado y las mismas capas, volviendo a DynamoDB 
 | Propiedad del esquema/tabla | La aplicación solo hace DML; un job de migración/inicialización o IaC crea y versiona los recursos | Inicializador one-shot local `FleetSec.DynamoInit`; Terraform en bloque 4; Secure solo GetItem/PutItem/DeleteItem |
 | Mínimo privilegio IAM | Políticas por acción y ARN de tabla, sin `dynamodb:*` ni administración de tabla/TTL en el rol de la app | Lista exacta de tres acciones sobre el ARN de la tabla, documentada y pendiente de Terraform bloque 4 |
 | Arranque ordenado | `initContainers`/migraciones antes de réplicas, `depends_on` con healthchecks o orquestador con condiciones | Compose `service_healthy` (API real) -> `service_completed_successfully` del inicializador -> Secure |
-| Liveness vs readiness | `/live` independiente de dependencias y `/ready` que falla solo por causas permanentes por operación, no por un estado global; el ALB retira tareas no listas | `/api/v1/health/live` y `/api/v1/health/ready` con estado atómico por operación, sondas directas y recuperación selectiva en segundo plano; ALB pendiente bloque 5 |
+| Liveness vs readiness | `/live` independiente de dependencias y `/ready` que falla solo por causas permanentes por operación, no por un estado global; el ALB retira tareas no listas | `/api/v1/health/live` y `/api/v1/health/ready` con estado atómico por operación, sondas directas y recuperación selectiva en segundo plano; target group del ALB con health check `GET /api/v1/health/ready` matcher 200 (4b-2a) |
 | TTL como recolección de basura | La lógica de negocio expira por marcas de tiempo; el TTL solo limpia almacenamiento asíncrono | `RateLimitMath` Decide por ventana/bloque/strikes; prueba con ítem vencido aún presente |
 
 ### Clasificación de fallas (transitoria vs permanente)

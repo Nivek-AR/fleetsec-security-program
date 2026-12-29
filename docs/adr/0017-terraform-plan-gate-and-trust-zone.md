@@ -82,15 +82,17 @@ autoridad de la rama base al gate nuevo.
    con elementos no objeto producen `POLICY_UNPARSEABLE` sin omitir el elemento inválido. Cada valor desconocido tolerado
    declara dirección, campos, predicado (referencia a la CMK del mismo plan o argumento ausente de
    la configuración) y razón. Las fuentes oficiales están en `docs/terraform-baseline.md`.
-4. **Fixtures del gate en cada PR:** 88 variantes sintéticas (3 positivas —el plan real con
-`Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido y
-`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto— y 85 negativas,
-con al menos una por regla definida en el gate y conjunto exacto de reglas esperadas, incluidas las
-de contexto exacto de los dos patrones de ARN, `Not*`, forma de `Statement`,
-`SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT` y las tres reglas de SG en las cuatro formas de declaración
-—inline, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y
-`aws_vpc_security_group_egress_rule`—, construidas sobre las direcciones expandidas reales del
-módulo con dos AZ e instancias `[0]` y `[1]`) más la raíz HCL
+4. **Fixtures del gate en cada PR:** 96 variantes sintéticas actuales (7 positivas —el plan real con
+`Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido,
+`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto y las cuatro
+formas positivas de la prefix list de CloudFront— y 89 negativas, con al menos una por regla
+definida en el gate y conjunto exacto de reglas esperadas, incluidas las de contexto exacto de los
+dos patrones de ARN, `Not*`, forma de `Statement`, `SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT`, las
+tres reglas de SG en las cuatro formas de declaración —inline, `aws_security_group_rule`,
+`aws_vpc_security_group_ingress_rule` y `aws_vpc_security_group_egress_rule`— y los cuatro
+negativos de `CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED` (la prefix list de CloudFront solo se admite como
+entrada TCP/443 en el SG del ALB), construidas sobre las direcciones expandidas reales del módulo
+con dos AZ e instancias `[0]` y `[1]`) más la raíz HCL
 `port-variable` que el CI planea offline: Checkov 3.4.17 no la detecta (falso
 negativo documentado por puerto no literal) y el gate la marca `SG_OPEN_WORLD`. Un test falla si
 alguna regla definida en `terraform_gate.py` no tiene un fixture negativo que la dispare. El paso de
@@ -101,8 +103,9 @@ código real y la salida completa.
    raíces declaradas; clasificación por ejecución en hallazgos / sin hallazgos / error (código de
    salida inesperado, JSON ausente o incompleto, errores de parseo o timeout nunca dan verde);
    fixtures con conjunto exacto de checks esperados; se elimina `allow_deferred_real_terraform` y
-   `evaluate_core` rechaza `DEFERRED`. Los cinco skips inline están justificados en el código y
-   listados en `docs/terraform-baseline.md`.
+   `evaluate_core` rechaza `DEFERRED`. Los ocho skips inline vigentes (cinco de 4a, `CKV2_AWS_57` en
+   los dos secretos y `CKV_AWS_91` en el ALB; `CKV2_AWS_5` se retiró en 4b-2a) están justificados en
+   el código y listados en `docs/terraform-baseline.md`.
 6. **Artefactos con retención limitada (14 días), nunca en Git:** `terraform-report` (reporte del
    gate, requerido), `terraform-plan-artifacts` (`plan.tfplan`, `plan.json`, resumen del plan sin
    valores, salida de `validate` y de `terraform test`) y `terraform-gate-fixtures`; el job `checkov`
@@ -115,12 +118,13 @@ código real y la salida completa.
 - La autoridad de `security-policy` sigue siendo la **política de la rama base** copiada por
   `trusted_config.py` a `.security-config` (la usan `checkov`, `policy-evaluator` y la preparación
   del gate). El job `terraform` ejecuta `gate_policy.py` desde la copia de la base
-  (`.security-config/.github/security/gate_policy.py`) siempre que exista en la base; como en este
-  PR la base aún no lo tiene, se ejecuta el del head y se registra
-  `gate_policy_source=head-bootstrap`. El workflow (evento `pull_request`), `trusted_config.py`,
-  `gate_policy.py` en bootstrap y `terraform_gate.py` se ejecutan desde el PR: es el riesgo R-07,
-  aceptado temporalmente y documentado desde el bloque 3; su corrección técnica es B4-05 (workflow,
-  selección de configuración, plan y gate incluidos).
+  (`.security-config/.github/security/gate_policy.py`) siempre que exista en la base. En el PR 4a la
+  base aún no lo tenía y se ejecutaba el del head (`gate_policy_source=head-bootstrap`); desde que
+  la base lo contiene (main), el job usa la copia base y registra `gate_policy_source=base`;
+  `head-bootstrap` queda solo si la base careciera de él. El workflow (evento `pull_request`),
+  `trusted_config.py`, `gate_policy.py` en bootstrap y `terraform_gate.py` se ejecutan desde el PR:
+  es el riesgo R-07, aceptado temporalmente y documentado desde el bloque 3; su corrección técnica
+  es B4-05 (workflow, selección de configuración, plan y gate incluidos). R-07/B4-05 sigue abierto.
 - La política de la base es autoritativa para el **contenido** de la política: `gate_policy.py`
   admite solo adiciones estrictas del candidato (nuevas excepciones/tolerancias con identidad nueva,
   variantes nuevas de fixture o superconjunto de reglas esperadas en variantes de la base) y toda
