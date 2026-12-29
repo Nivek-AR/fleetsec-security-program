@@ -1118,15 +1118,11 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {
             "name": ENDPOINTS_SG,
             "description": f"{PREFIX} interface VPC endpoints, 443 only from the tasks security group",
-            "ingress": [],
-            "egress": [],
             "tags": _tags(ENDPOINTS_SG),
         },
-        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": True, "egress": True},
         {
             "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
-            "ingress": {"constant_value": []},
-            "egress": {"constant_value": []},
         },
     )
     add(
@@ -1135,15 +1131,11 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {
             "name": TASKS_SG,
             "description": f"{PREFIX} ECS tasks, egress only to VPC endpoints and gateway prefix lists",
-            "ingress": [],
-            "egress": [],
             "tags": _tags(TASKS_SG),
         },
-        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": True, "egress": True},
         {
             "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
-            "ingress": {"constant_value": []},
-            "egress": {"constant_value": []},
         },
     )
     add(
@@ -1501,8 +1493,6 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {
             "name": ALB_SG,
             "description": f"{PREFIX} ALB, HTTPS 443 only from the CloudFront origin-facing prefix list",
-            "ingress": [],
-            "egress": [],
             "tags": _tags(ALB_SG),
         },
         {
@@ -1511,13 +1501,11 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
             "owner_id": True,
             "name_prefix": True,
             "vpc_id": True,
-            "ingress": [],
-            "egress": [],
+            "ingress": True,
+            "egress": True,
         },
         {
             "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
-            "ingress": {"constant_value": []},
-            "egress": {"constant_value": []},
         },
     )
     add(
@@ -1739,6 +1727,62 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
         changes[:] = [change for change in changes if change["address"] != target]
         configs.pop(rel, None)
 
+    def add_sg(
+        rel: str,
+        name: str,
+        after: dict[str, Any] | None = None,
+        expressions: dict[str, Any] | None = None,
+    ) -> None:
+        body = {"name": name, "description": f"{name} fixture security group"}
+        if after:
+            body.update(after)
+        changes.append(
+            _change(
+                rel,
+                "aws_security_group",
+                body,
+                {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+            )
+        )
+        config: dict[str, Any] = {"vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]}}
+        if expressions:
+            config.update(expressions)
+        configs[rel] = _config(rel, "aws_security_group", config)
+
+    def add_vpc_rule(
+        rel: str,
+        rtype: str,
+        sg_rel: str,
+        referenced_rel: str,
+        *,
+        from_port: int = 443,
+        to_port: int = 443,
+    ) -> None:
+        changes.append(
+            _change(
+                rel,
+                rtype,
+                {"from_port": from_port, "to_port": to_port, "ip_protocol": "tcp"},
+                {
+                    "arn": True,
+                    "id": True,
+                    "security_group_rule_id": True,
+                },
+            )
+        )
+        configs[rel] = _config(
+            rel,
+            rtype,
+            {
+                "security_group_id": {
+                    "references": [f"{sg_rel}.id", sg_rel]
+                },
+                "referenced_security_group_id": {
+                    "references": [f"{referenced_rel}.id", referenced_rel]
+                },
+            },
+        )
+
     if variant == "positive":
         pass
     elif variant == "positive-exception-order":
@@ -1830,6 +1874,7 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
         pass
     elif variant == "cloudfront-prefix-inline-allowed":
         remove("aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront")
+        remove("aws_vpc_security_group_egress_rule.alb_to_tasks_http")
         sg = find("aws_security_group.alb")
         sg["change"]["after"]["ingress"] = [
             {
@@ -1881,28 +1926,35 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
             },
         )
     elif variant == "cloudfront-prefix-inline-misuse":
-        sg = find("aws_security_group.tasks")
-        sg["change"]["after"]["ingress"] = [
+        add_sg(
+            "aws_security_group.unsafe_inline_cloudfront",
+            "unsafe-inline-cloudfront",
             {
-                "from_port": 443,
-                "to_port": 443,
-                "protocol": "tcp",
-                "cidr_blocks": [],
-                "ipv6_cidr_blocks": [],
-                "security_groups": [],
-                "prefix_list_ids": [CLOUDFRONT_PREFIX_LIST_ID],
-                "self": False,
-            }
-        ]
-        sg["change"]["after_unknown"].pop("ingress", None)
-        find_config("aws_security_group.tasks")["expressions"]["ingress"] = [
+                "ingress": [
+                    {
+                        "from_port": 443,
+                        "to_port": 443,
+                        "protocol": "tcp",
+                        "cidr_blocks": [],
+                        "ipv6_cidr_blocks": [],
+                        "security_groups": [],
+                        "prefix_list_ids": [CLOUDFRONT_PREFIX_LIST_ID],
+                        "self": False,
+                    }
+                ],
+                "egress": [],
+            },
             {
-                "from_port": {"constant_value": 443},
-                "to_port": {"constant_value": 443},
-                "protocol": {"constant_value": "tcp"},
-                "prefix_list_ids": {"references": ["var.cloudfront_prefix_list_id"]},
-            }
-        ]
+                "ingress": [
+                    {
+                        "from_port": {"constant_value": 443},
+                        "to_port": {"constant_value": 443},
+                        "protocol": {"constant_value": "tcp"},
+                        "prefix_list_ids": {"references": ["var.cloudfront_prefix_list_id"]},
+                    }
+                ]
+            },
+        )
     elif variant == "cloudfront-prefix-sg-rule-misuse":
         changes.append(
             _change(
@@ -3149,6 +3201,169 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
             "aws_vpc_security_group_ingress_rule.unsafe",
             "aws_vpc_security_group_ingress_rule",
             expressions,
+        )
+    elif variant == "sg-separate-rules-only-pass":
+        add_sg("aws_security_group.separate_only", "separate-only-fixture")
+        add_vpc_rule(
+            "aws_vpc_security_group_egress_rule.separate_only_to_tasks",
+            "aws_vpc_security_group_egress_rule",
+            "aws_security_group.separate_only",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-no-rules-pass":
+        add_sg("aws_security_group.no_rules", "no-rules-fixture")
+    elif variant == "sg-inline-empty-other-sg-pass":
+        add_sg(
+            "aws_security_group.inline_other",
+            "inline-other-fixture",
+            {"ingress": [], "egress": []},
+            {
+                "ingress": {"constant_value": []},
+                "egress": {"constant_value": []},
+            },
+        )
+    elif variant == "sg-separate-rule-inline-ingress-empty":
+        add_sg(
+            "aws_security_group.inline_ingress_empty",
+            "inline-ingress-empty-fixture",
+            {"ingress": [], "egress": []},
+            {"ingress": {"constant_value": []}},
+        )
+        add_vpc_rule(
+            "aws_vpc_security_group_egress_rule.inline_ingress_empty_to_tasks",
+            "aws_vpc_security_group_egress_rule",
+            "aws_security_group.inline_ingress_empty",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-separate-rule-inline-egress-empty":
+        add_sg(
+            "aws_security_group.inline_egress_empty",
+            "inline-egress-empty-fixture",
+            {"ingress": [], "egress": []},
+            {"egress": {"constant_value": []}},
+        )
+        add_vpc_rule(
+            "aws_vpc_security_group_ingress_rule.inline_egress_empty_from_tasks",
+            "aws_vpc_security_group_ingress_rule",
+            "aws_security_group.inline_egress_empty",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-separate-rule-inline-ingress-populated":
+        add_sg(
+            "aws_security_group.inline_ingress_populated",
+            "inline-ingress-populated-fixture",
+            {
+                "ingress": [
+                    {
+                        "from_port": 8080,
+                        "to_port": 8080,
+                        "protocol": "tcp",
+                        "cidr_blocks": [],
+                        "ipv6_cidr_blocks": [],
+                        "security_groups": ["sg-0123456789abcdef0"],
+                        "prefix_list_ids": [],
+                        "self": False,
+                    }
+                ],
+                "egress": [],
+            },
+            {
+                "ingress": [
+                    {
+                        "from_port": {"constant_value": 8080},
+                        "to_port": {"constant_value": 8080},
+                        "protocol": {"constant_value": "tcp"},
+                        "security_groups": {
+                            "references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]
+                        },
+                    }
+                ]
+            },
+        )
+        add_vpc_rule(
+            "aws_vpc_security_group_egress_rule.inline_ingress_populated_to_tasks",
+            "aws_vpc_security_group_egress_rule",
+            "aws_security_group.inline_ingress_populated",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-separate-rule-inline-egress-populated":
+        add_sg(
+            "aws_security_group.inline_egress_populated",
+            "inline-egress-populated-fixture",
+            {
+                "ingress": [],
+                "egress": [
+                    {
+                        "from_port": 443,
+                        "to_port": 443,
+                        "protocol": "tcp",
+                        "cidr_blocks": [],
+                        "ipv6_cidr_blocks": [],
+                        "security_groups": ["sg-0123456789abcdef0"],
+                        "prefix_list_ids": [],
+                        "self": False,
+                    }
+                ],
+            },
+            {
+                "egress": [
+                    {
+                        "from_port": {"constant_value": 443},
+                        "to_port": {"constant_value": 443},
+                        "protocol": {"constant_value": "tcp"},
+                        "security_groups": {
+                            "references": ["aws_security_group.alb.id", "aws_security_group.alb"]
+                        },
+                    }
+                ]
+            },
+        )
+        add_vpc_rule(
+            "aws_vpc_security_group_ingress_rule.inline_egress_populated_from_tasks",
+            "aws_vpc_security_group_ingress_rule",
+            "aws_security_group.inline_egress_populated",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-rule-resource-inline-empty":
+        add_sg(
+            "aws_security_group.rule_resource_inline_empty",
+            "rule-resource-inline-empty-fixture",
+            {"ingress": [], "egress": []},
+            {"ingress": {"constant_value": []}},
+        )
+        changes.append(
+            _change(
+                "aws_security_group_rule.rule_resource_inline_empty_self",
+                "aws_security_group_rule",
+                {
+                    "type": "ingress",
+                    "from_port": 443,
+                    "to_port": 443,
+                    "protocol": "tcp",
+                    "cidr_blocks": [],
+                    "ipv6_cidr_blocks": [],
+                    "prefix_list_ids": [],
+                    "self": True,
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_security_group_rule.rule_resource_inline_empty_self"] = _config(
+            "aws_security_group_rule.rule_resource_inline_empty_self",
+            "aws_security_group_rule",
+            {
+                "security_group_id": {
+                    "references": [
+                        "aws_security_group.rule_resource_inline_empty.id",
+                        "aws_security_group.rule_resource_inline_empty",
+                    ]
+                },
+                "type": {"constant_value": "ingress"},
+                "from_port": {"constant_value": 443},
+                "to_port": {"constant_value": 443},
+                "protocol": {"constant_value": "tcp"},
+                "self": {"constant_value": True},
+            },
         )
     else:
         raise KeyError(f"unknown gate fixture variant: {variant}")

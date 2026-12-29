@@ -768,6 +768,64 @@
         "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
       ],
       "note": "aws_vpc_security_group_egress_rule uses the CloudFront prefix list as egress"
+    },
+    {
+      "name": "sg-separate-rules-only-pass",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "security group with only separate rule resources and no inline ingress or egress"
+    },
+    {
+      "name": "sg-no-rules-pass",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "security group without rules and without inline ingress or egress"
+    },
+    {
+      "name": "sg-inline-empty-other-sg-pass",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "security group with inline empty ingress/egress whose separate rules belong to other security groups"
+    },
+    {
+      "name": "sg-separate-rule-inline-ingress-empty",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by a separate rule with inline ingress = []"
+    },
+    {
+      "name": "sg-separate-rule-inline-egress-empty",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by a separate rule with inline egress = []"
+    },
+    {
+      "name": "sg-separate-rule-inline-ingress-populated",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by a separate rule with populated inline ingress"
+    },
+    {
+      "name": "sg-separate-rule-inline-egress-populated",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by a separate rule with populated inline egress"
+    },
+    {
+      "name": "sg-rule-resource-inline-empty",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by aws_security_group_rule with inline empty ingress"
     }
   ],
   "hcl_root": {
