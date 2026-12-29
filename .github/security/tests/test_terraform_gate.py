@@ -34,6 +34,8 @@ class TerraformGateTests(unittest.TestCase):
         self.assertEqual(
             result["wildcard_exceptions_used"],
             {
+                "iam-ecs-ecr-authorization-token": 1,
+                "iam-ecs-log-streams": 1,
                 "iam-flow-logs-describe-groups": 1,
                 "iam-flow-logs-log-streams": 1,
                 "kms-key-administration": 6,

@@ -301,6 +301,27 @@ locals {
           }
         }
       },
+      {
+        # The ECS task role has only DynamoDB data actions in its IAM policy; AWS KMS
+        # Developer Guide "Encryption context" documents aws:dynamodb:tableName as the
+        # DynamoDB encryption context, and kms:ViaService restricts key use to requests
+        # that originate in DynamoDB for this exact table.
+        Sid       = "AllowTaskRoleTableUse"
+        Effect    = "Allow"
+        Principal = { AWS = local.ecs_task_role_arn }
+        Action = [
+          "kms:Decrypt",
+          "kms:DescribeKey",
+          "kms:GenerateDataKey",
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "kms:ViaService"                               = local.dynamodb_endpoint
+            "kms:EncryptionContext:aws:dynamodb:tableName" = local.dynamodb_table_name
+          }
+        }
+      },
     ]
   })
 }

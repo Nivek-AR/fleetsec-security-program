@@ -594,6 +594,38 @@
         "RDS_SG_HAS_RULES"
       ],
       "note": "RDS security group with an ingress rule"
+    },
+    {
+      "name": "ecs-trust-other-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "ECS_TRUST_POLICY"
+      ],
+      "note": "ECS task trust policy with a different service principal"
+    },
+    {
+      "name": "ecs-trust-other-account",
+      "expect": "fail",
+      "expected_rules": [
+        "ECS_TRUST_POLICY"
+      ],
+      "note": "ECS task trust policy with a different aws:SourceAccount"
+    },
+    {
+      "name": "ecs-trust-other-action",
+      "expect": "fail",
+      "expected_rules": [
+        "ECS_TRUST_POLICY"
+      ],
+      "note": "ECS task trust policy with a different action"
+    },
+    {
+      "name": "ecs-trust-other-arn",
+      "expect": "fail",
+      "expected_rules": [
+        "ECS_TRUST_POLICY"
+      ],
+      "note": "ECS task trust policy with a non-wildcard cluster ARN instead of the documented arn:aws:ecs:<region>:<account>:*"
     }
   ],
   "hcl_root": {

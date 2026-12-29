@@ -237,6 +237,11 @@ class PlanContext:
         logs_bucket_arn = f"arn:{partition}:s3:::{logs_bucket_name}"
         trail_arn = f"arn:{partition}:cloudtrail:{region}:{account}:trail/{trail_name}"
         flow_log_group_arn = f"arn:{partition}:logs:{region}:{account}:log-group:{flow_log_group_name}"
+        rds_log_group_name = f"/aws/rds/instance/{prefix}-pg/postgresql"
+        ecs_task_log_group_name = f"/{prefix}/ecs/app"
+        ecs_exec_log_group_name = f"/{prefix}/ecs/exec"
+        ecr_repository_name = f"{prefix}-api"
+        dynamodb_table_name = f"{prefix}-rate-limits"
         return {
             "partition": partition,
             "region": region,
@@ -256,6 +261,18 @@ class PlanContext:
             "flow_log_arn_scope": f"arn:{partition}:ec2:{region}:{account}:vpc-flow-log/*",
             "cloudtrail_context": trail_arn,
             "logs_endpoint": f"logs.{region}.amazonaws.com",
+            "rds_log_group_name": rds_log_group_name,
+            "rds_log_group_arn": f"arn:{partition}:logs:{region}:{account}:log-group:{rds_log_group_name}",
+            "ecs_task_log_group_name": ecs_task_log_group_name,
+            "ecs_task_log_group_arn": f"arn:{partition}:logs:{region}:{account}:log-group:{ecs_task_log_group_name}",
+            "ecs_exec_log_group_arn": f"arn:{partition}:logs:{region}:{account}:log-group:{ecs_exec_log_group_name}",
+            "ecr_repository_name": ecr_repository_name,
+            "ecr_repository_arn": f"arn:{partition}:ecr:{region}:{account}:repository/{ecr_repository_name}",
+            "dynamodb_table_name": dynamodb_table_name,
+            "dynamodb_table_arn": f"arn:{partition}:dynamodb:{region}:{account}:table/{dynamodb_table_name}",
+            "ecs_task_role_name": f"{prefix}-ecs-task",
+            "ecs_task_role_arn": f"arn:{partition}:iam::{account}:role/{prefix}-ecs-task",
+            "ecs_source_arn_scope": f"arn:{partition}:ecs:{region}:{account}:*",
         }
 
     def expand(self, value: Any) -> Any:
@@ -791,6 +808,35 @@ def _flow_logs_trust_context(
     )
 
 
+def _ecs_trust_context(
+    statement: dict[str, Any],
+    resource_type: str,
+    policy_kind: str,
+    ctx: PlanContext,
+) -> bool:
+    if resource_type != "aws_iam_role" or policy_kind != "trust_policy":
+        return False
+    if not _statement_fields_exact(
+        statement,
+        {"Sid", "Effect", "Principal", "Action", "Condition"},
+        {"Effect", "Principal", "Action", "Condition"},
+    ):
+        return False
+    if statement.get("Effect") != "Allow":
+        return False
+    if not _principal_is_service(statement, "ecs-tasks.amazonaws.com"):
+        return False
+    if "Action" not in statement or "NotAction" in statement:
+        return False
+    if _string_list(statement.get("Action")) != ["sts:AssumeRole"]:
+        return False
+    return _conditions_exact(
+        statement.get("Condition"),
+        {"aws:SourceAccount": ctx.account_id},
+        ctx.templates["ecs_source_arn_scope"],
+    )
+
+
 LOGS_DELIVERY_SERVICE = "delivery.logs.amazonaws.com"
 LOGS_DELIVERY_KMS_ACTIONS = frozenset(
     {
@@ -938,6 +984,15 @@ def validate_condition_arns(
                             path,
                             "vpc-flow-log/* is only admitted in the official aws_iam_role trust statement "
                             "(Allow, vpc-flow-logs.amazonaws.com, sts:AssumeRole, exact SourceAccount and ArnLike SourceArn)",
+                        )
+                elif value == ctx.templates["ecs_source_arn_scope"]:
+                    if not _ecs_trust_context(statement, resource_type, policy_kind, ctx):
+                        add(
+                            "ECS_TRUST_POLICY",
+                            path,
+                            "arn:aws:ecs:<region>:<account>:* is only admitted in the official ECS task "
+                            "trust statement (Allow, ecs-tasks.amazonaws.com, sts:AssumeRole, exact "
+                            "SourceAccount and ArnLike SourceArn)",
                         )
                 elif value == ctx.templates["logs_service_arn"]:
                     valid = (
@@ -1126,6 +1181,22 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
                 resources_list = [str(r) for r in as_list(statement.get("Resource"))]
                 conditions = statement.get("Condition") or None
                 validate_condition_arns(res.address, res.type, kind, sid, statement, ctx, add)
+                if (
+                    res.type == "aws_iam_role"
+                    and kind == "trust_policy"
+                    and isinstance(principal, dict)
+                    and "Service" in principal
+                    and "ecs-tasks.amazonaws.com" in [str(x) for x in as_list(principal.get("Service"))]
+                    and ctx.templates["ecs_source_arn_scope"] not in json.dumps(statement)
+                    and not _ecs_trust_context(statement, res.type, kind, ctx)
+                ):
+                    add(
+                        "ECS_TRUST_POLICY",
+                        f"{res.address}#{sid}",
+                        "ECS task trust statement must be Allow, ecs-tasks.amazonaws.com, "
+                        "sts:AssumeRole, StringEquals aws:SourceAccount and ArnLike aws:SourceArn "
+                        "arn:aws:ecs:<region>:<account>:*",
+                    )
                 # In a KMS key policy, Resource "*" identifies the key the policy is
                 # attached to (AWS KMS Developer Guide, Key policies). It is not a
                 # wildcard there; IAM, S3 and trust policies still require an exact

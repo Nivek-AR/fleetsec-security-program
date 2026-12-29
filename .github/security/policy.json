@@ -454,6 +454,48 @@
           "url": "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html",
           "section": "IAM role for publishing flow logs to CloudWatch Logs"
         }
+      },
+      {
+        "id": "iam-ecs-ecr-authorization-token",
+        "resource_type": "aws_iam_role_policy",
+        "policy_kind": "iam_policy",
+        "sid": "AllowEcrAuthorizationToken",
+        "effect": "Allow",
+        "actions": [
+          "ecr:GetAuthorizationToken"
+        ],
+        "resources": [
+          "*"
+        ],
+        "conditions": null,
+        "expected_uses": 1,
+        "reason": "ecr:GetAuthorizationToken does not support resource-level permissions; AWS documents Resource \"*\" for the task execution role ECR pull permissions.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+          "section": "Amazon ECR permissions"
+        }
+      },
+      {
+        "id": "iam-ecs-log-streams",
+        "resource_type": "aws_iam_role_policy",
+        "policy_kind": "iam_policy",
+        "sid": "AllowEcsTaskLogWrites",
+        "effect": "Allow",
+        "actions": [
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+        ],
+        "resources": [
+          "{ecs_task_log_group_arn}",
+          "{ecs_task_log_group_arn}:*"
+        ],
+        "conditions": null,
+        "expected_uses": 1,
+        "reason": "awslogs writes log streams inside the task log group; the log-stream suffix wildcard is scoped to that exact log group.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+          "section": "Amazon ECS task execution IAM role"
+        }
       }
     ],
     "tolerated_unknowns": [
@@ -670,6 +712,50 @@
         ],
         "allow_reference": "aws_vpc_endpoint.dynamodb.prefix_list_id",
         "reason": "Prefix list ID is computed at apply; the rule references aws_vpc_endpoint.dynamodb.prefix_list_id of the approved DynamoDB gateway endpoint."
+      },
+      {
+        "address": "module.security_baseline.aws_iam_role.ecs_execution",
+        "fields": [
+          "managed_policy_arns"
+        ],
+        "require_unset_arguments": [
+          "managed_policy_arns"
+        ],
+        "reason": "No managed policies attached; inline policies are managed as aws_iam_role_policy resources."
+      },
+      {
+        "address": "module.security_baseline.aws_iam_role.ecs_task",
+        "fields": [
+          "managed_policy_arns"
+        ],
+        "require_unset_arguments": [
+          "managed_policy_arns"
+        ],
+        "reason": "No managed policies attached; inline policies are managed as aws_iam_role_policy resources."
+      },
+      {
+        "address": "module.security_baseline.aws_iam_role_policy.ecs_execution_secrets",
+        "fields": [
+          "policy"
+        ],
+        "allow_reference": "aws_secretsmanager_secret.jwt_signing_key.arn",
+        "reason": "Secret ARNs are computed at apply; the policy references aws_secretsmanager_secret.jwt_signing_key.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_iam_role_policy.ecs_execution_secrets",
+        "fields": [
+          "policy"
+        ],
+        "allow_reference": "aws_secretsmanager_secret.auth_account_hmac_key.arn",
+        "reason": "Secret ARNs are computed at apply; the policy references aws_secretsmanager_secret.auth_account_hmac_key.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_iam_role_policy.ecs_execution_secrets",
+        "fields": [
+          "policy"
+        ],
+        "allow_reference": "aws_kms_key.secrets.arn",
+        "reason": "CMK ARN is computed at apply; the policy references aws_kms_key.secrets.arn created in the same plan."
       }
     ]
   }

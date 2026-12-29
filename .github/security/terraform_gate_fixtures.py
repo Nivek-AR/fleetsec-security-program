@@ -40,6 +40,14 @@ DYNAMODB_ENDPOINT = f"dynamodb.{REGION}.amazonaws.com"
 DYNAMODB_TABLE = f"{PREFIX}-rate-limits"
 ENDPOINTS_SG = f"{PREFIX}-endpoints"
 TASKS_SG = f"{PREFIX}-tasks"
+ECS_EXECUTION_ROLE = f"{PREFIX}-ecs-execution"
+ECS_TASK_ROLE = f"{PREFIX}-ecs-task"
+ECS_TASK_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{ECS_TASK_ROLE}"
+ECR_REPOSITORY_ARN = f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/{ECR_REPOSITORY}"
+DYNAMODB_TABLE_ARN = f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{DYNAMODB_TABLE}"
+ECS_TASK_LOG_GROUP = f"/{PREFIX}/ecs/app"
+ECS_TASK_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{ECS_TASK_LOG_GROUP}"
+ECS_SOURCE_ARN_SCOPE = f"arn:aws:ecs:{REGION}:{ACCOUNT}:*"
 JWT_SECRET_NAME = f"{PREFIX}-jwt-signing-key"
 HMAC_SECRET_NAME = f"{PREFIX}-auth-account-hmac-key"
 KMS_SERVICE_ACTIONS = [
@@ -170,6 +178,81 @@ def dynamodb_key_policy() -> dict[str, Any]:
                 "Resource": "*",
                 "Condition": {"StringEquals": {"kms:ViaService": DYNAMODB_ENDPOINT}},
             },
+            {
+                "Sid": "AllowTaskRoleTableUse",
+                "Effect": "Allow",
+                "Principal": {"AWS": ECS_TASK_ROLE_ARN},
+                "Action": ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey"],
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {
+                        "kms:ViaService": DYNAMODB_ENDPOINT,
+                        "kms:EncryptionContext:aws:dynamodb:tableName": DYNAMODB_TABLE,
+                    }
+                },
+            },
+        ],
+    }
+
+
+def ecs_tasks_trust_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "EcsTasksAssumeRole",
+                "Effect": "Allow",
+                "Principal": {"Service": "ecs-tasks.amazonaws.com"},
+                "Action": "sts:AssumeRole",
+                "Condition": {
+                    "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                    "ArnLike": {"aws:SourceArn": ECS_SOURCE_ARN_SCOPE},
+                },
+            }
+        ],
+    }
+
+
+def ecs_execution_base_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "AllowEcrAuthorizationToken",
+                "Effect": "Allow",
+                "Action": ["ecr:GetAuthorizationToken"],
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowEcrRepositoryPull",
+                "Effect": "Allow",
+                "Action": [
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer",
+                ],
+                "Resource": [ECR_REPOSITORY_ARN],
+            },
+            {
+                "Sid": "AllowEcsTaskLogWrites",
+                "Effect": "Allow",
+                "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                "Resource": [ECS_TASK_LOG_GROUP_ARN, f"{ECS_TASK_LOG_GROUP_ARN}:*"],
+            },
+        ],
+    }
+
+
+def ecs_task_role_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "AllowRateLimitTableDataOperations",
+                "Effect": "Allow",
+                "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
+                "Resource": [DYNAMODB_TABLE_ARN],
+            }
         ],
     }
 
@@ -1142,6 +1225,57 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
                 "vpc_endpoint_type": {"constant_value": "Gateway"},
             },
         )
+    add(
+        "aws_iam_role.ecs_execution",
+        "aws_iam_role",
+        {"name": ECS_EXECUTION_ROLE, "assume_role_policy": json.dumps(ecs_tasks_trust_policy(), sort_keys=True), "tags": _tags(ECS_EXECUTION_ROLE)},
+        {"arn": True, "id": True, "managed_policy_arns": True, "inline_policy": True, "create_date": True},
+        {"assume_role_policy": {"references": ["local.ecs_tasks_trust_policy"]}},
+    )
+    add(
+        "aws_iam_role.ecs_task",
+        "aws_iam_role",
+        {"name": ECS_TASK_ROLE, "assume_role_policy": json.dumps(ecs_tasks_trust_policy(), sort_keys=True), "tags": _tags(ECS_TASK_ROLE)},
+        {"arn": True, "id": True, "managed_policy_arns": True, "inline_policy": True, "create_date": True},
+        {"assume_role_policy": {"references": ["local.ecs_tasks_trust_policy"]}},
+    )
+    add(
+        "aws_iam_role_policy.ecs_execution_base",
+        "aws_iam_role_policy",
+        {"name": f"{ECS_EXECUTION_ROLE}-base", "policy": json.dumps(ecs_execution_base_policy(), sort_keys=True)},
+        {"role": True, "id": True, "name_prefix": True},
+        {
+            "role": {"references": ["aws_iam_role.ecs_execution.id", "aws_iam_role.ecs_execution"]},
+            "policy": {"references": ["local.ecs_execution_base_policy"]},
+        },
+    )
+    add(
+        "aws_iam_role_policy.ecs_execution_secrets",
+        "aws_iam_role_policy",
+        {"name": f"{ECS_EXECUTION_ROLE}-secrets"},
+        {"role": True, "id": True, "name_prefix": True, "policy": True},
+        {
+            "role": {"references": ["aws_iam_role.ecs_execution.id", "aws_iam_role.ecs_execution"]},
+            "policy": {
+                "references": [
+                    "aws_secretsmanager_secret.jwt_signing_key.arn",
+                    "aws_secretsmanager_secret.auth_account_hmac_key.arn",
+                    "aws_kms_key.secrets.arn",
+                    "local.secrets_endpoint",
+                ]
+            },
+        },
+    )
+    add(
+        "aws_iam_role_policy.ecs_task",
+        "aws_iam_role_policy",
+        {"name": f"{ECS_TASK_ROLE}-policy", "policy": json.dumps(ecs_task_role_policy(), sort_keys=True)},
+        {"role": True, "id": True, "name_prefix": True},
+        {
+            "role": {"references": ["aws_iam_role.ecs_task.id", "aws_iam_role.ecs_task"]},
+            "policy": {"references": ["local.ecs_task_role_policy"]},
+        },
+    )
     add(
         "aws_flow_log.cloudwatch",
         "aws_flow_log",
@@ -2231,6 +2365,26 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
                 "ipv6_cidr_blocks": None,
             }
         ]
+    elif variant in (
+        "ecs-trust-other-principal",
+        "ecs-trust-other-account",
+        "ecs-trust-other-action",
+        "ecs-trust-other-arn",
+    ):
+        role = find("aws_iam_role.ecs_execution")
+        document = json.loads(role["change"]["after"]["assume_role_policy"])
+        statement = document["Statement"][0]
+        if variant == "ecs-trust-other-principal":
+            statement["Principal"] = {"Service": "ec2.amazonaws.com"}
+        elif variant == "ecs-trust-other-account":
+            statement["Condition"]["StringEquals"]["aws:SourceAccount"] = "999988887777"
+        elif variant == "ecs-trust-other-action":
+            statement["Action"] = "sts:AssumeRoleWithWebIdentity"
+        else:
+            statement["Condition"]["ArnLike"]["aws:SourceArn"] = (
+                f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{PREFIX}-cluster"
+            )
+        role["change"]["after"]["assume_role_policy"] = json.dumps(document, sort_keys=True)
     else:
         raise KeyError(f"unknown gate fixture variant: {variant}")
 

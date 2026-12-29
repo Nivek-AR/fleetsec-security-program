@@ -1222,3 +1222,139 @@ run "security_group_rules_scoped_to_sg_and_gateway_prefix_lists" {
     error_message = "no security group rule may declare a CIDR (no 0.0.0.0/0 and no DNS rule)"
   }
 }
+
+# ---- ECS IAM roles and policies --------------------------------------------------------------
+
+run "ecs_iam_roles_and_trust" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for role in [aws_iam_role.ecs_execution, aws_iam_role.ecs_task] : alltrue([
+        for st in jsondecode(role.assume_role_policy).Statement :
+        st.Effect == "Allow" &&
+        st.Principal.Service == "ecs-tasks.amazonaws.com" &&
+        st.Action == "sts:AssumeRole" &&
+        st.Condition.StringEquals["aws:SourceAccount"] == "111122223333" &&
+        st.Condition.ArnLike["aws:SourceArn"] == "arn:aws:ecs:us-east-1:111122223333:*"
+      ])
+    ])
+    error_message = "both ECS roles must trust ecs-tasks.amazonaws.com with exact SourceAccount and the documented SourceArn wildcard"
+  }
+  assert {
+    condition     = aws_iam_role.ecs_execution.name == "fleetsec-staging-ecs-execution" && aws_iam_role.ecs_task.name == "fleetsec-staging-ecs-task"
+    error_message = "execution and task roles must be separate roles"
+  }
+}
+
+run "ecs_execution_role_policies" {
+  command = apply
+
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_base.policy).Statement :
+      st.Resource if st.Sid == "AllowEcrAuthorizationToken"
+    ]) == "*"
+    error_message = "ecr:GetAuthorizationToken must keep the declared Resource \"*\" exception"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_base.policy).Statement :
+      st.Action if st.Sid == "AllowEcrAuthorizationToken"
+    ])[0] == "ecr:GetAuthorizationToken"
+    error_message = "AllowEcrAuthorizationToken must only allow ecr:GetAuthorizationToken"
+  }
+  assert {
+    condition = toset(one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_base.policy).Statement :
+      st.Resource if st.Sid == "AllowEcrRepositoryPull"
+    ])) == toset(["arn:aws:ecr:us-east-1:111122223333:repository/fleetsec-staging-api"])
+    error_message = "ECR pull permissions must be scoped to the repository ARN"
+  }
+  assert {
+    condition = toset(one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_base.policy).Statement :
+      st.Resource if st.Sid == "AllowEcsTaskLogWrites"
+      ])) == toset([
+      "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/app",
+      "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/app:*",
+    ])
+    error_message = "logs permissions must be scoped to the ECS task log group"
+  }
+  assert {
+    condition = toset(one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Resource if st.Sid == "AllowReadAppSecrets"
+      ])) == toset([
+      aws_secretsmanager_secret.jwt_signing_key.arn,
+      aws_secretsmanager_secret.auth_account_hmac_key.arn,
+    ])
+    error_message = "GetSecretValue must be scoped only to the two application secrets"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Resource if st.Sid == "AllowDecryptAppSecretsCmk"
+    ])[0] == aws_kms_key.secrets.arn
+    error_message = "kms:Decrypt must be scoped to the secrets CMK"
+  }
+  assert {
+    condition = alltrue([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Sid != "AllowDecryptAppSecretsCmk" ? true : (
+        toset(st.Condition.StringEquals["kms:EncryptionContext:SecretARN"]) == toset([
+          aws_secretsmanager_secret.jwt_signing_key.arn,
+          aws_secretsmanager_secret.auth_account_hmac_key.arn,
+        ]) &&
+        st.Condition.StringEquals["kms:ViaService"] == "secretsmanager.us-east-1.amazonaws.com"
+      )
+    ])
+    error_message = "kms:Decrypt must be restricted to Secrets Manager and the two app secrets"
+  }
+  assert {
+    condition = (
+      !strcontains(aws_iam_role_policy.ecs_execution_secrets.policy, "master") &&
+      !strcontains(aws_iam_role_policy.ecs_execution_secrets.policy, aws_db_instance.main.master_user_secret[0].secret_arn) &&
+      !strcontains(aws_iam_role_policy.ecs_execution_base.policy, "master") &&
+      !strcontains(aws_iam_role_policy.ecs_execution_base.policy, aws_db_instance.main.master_user_secret[0].secret_arn)
+    )
+    error_message = "ECS execution role must not have access to the RDS master user secret"
+  }
+}
+
+run "ecs_task_role_policy_dynamodb_only" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_iam_role_policy.ecs_task.policy).Statement) == 1
+    error_message = "task role policy must contain a single statement"
+  }
+  assert {
+    condition = toset(one([
+      for st in jsondecode(aws_iam_role_policy.ecs_task.policy).Statement :
+      st.Action if st.Sid == "AllowRateLimitTableDataOperations"
+    ])) == toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"])
+    error_message = "task role must allow only the DynamoDB actions the code uses"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_task.policy).Statement :
+      st.Resource if st.Sid == "AllowRateLimitTableDataOperations"
+    ])[0] == "arn:aws:dynamodb:us-east-1:111122223333:table/fleetsec-staging-rate-limits"
+    error_message = "task role DynamoDB actions must be scoped to the rate limit table ARN"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_kms_key.dynamodb.policy).Statement :
+      st.Principal.AWS if st.Sid == "AllowTaskRoleTableUse"
+    ]) == "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-task"
+    error_message = "DynamoDB CMK key policy must grant table use to the task role only"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_kms_key.dynamodb.policy).Statement :
+      st.Condition.StringEquals["kms:EncryptionContext:aws:dynamodb:tableName"] if st.Sid == "AllowTaskRoleTableUse"
+    ]) == "fleetsec-staging-rate-limits"
+    error_message = "DynamoDB CMK key policy must restrict decryption to the rate limit table"
+  }
+}

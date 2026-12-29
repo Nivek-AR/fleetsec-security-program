@@ -279,6 +279,42 @@ los security groups (documentado, no se presenta la NACL por defecto como contro
   sin skip y los mismos controles de entrada y salida; la evidencia de Checkov 3.4.17 debe mostrar el
   recurso `SKIPPED` solo por esta excepción, sin ocultar ningún otro hallazgo.
 
+## IAM de ECS (4b-1)
+
+Roles separados `fleetsec-staging-ecs-execution` y `fleetsec-staging-ecs-task`. Ambos confían en
+`ecs-tasks.amazonaws.com` con `sts:AssumeRole` y prevención de confused deputy documentada por AWS
+(*Amazon ECS task IAM role* → trust policy:
+`https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html`):
+`StringEquals aws:SourceAccount = <cuenta>` y `ArnLike aws:SourceArn = arn:aws:ecs:us-east-1:<cuenta>:*`
+(AWS documenta que no se puede especificar un clúster concreto y se usa el comodín de todos los
+clústeres de la cuenta).
+
+- **Rol de ejecución** (`fleetsec-staging-ecs-execution`):
+  - `AllowEcrAuthorizationToken`: `ecr:GetAuthorizationToken` con `Resource "*"` como **única
+    excepción declarada** de wildcard de recurso en una política IAM de este rol (el permiso no admite
+    nivel de recurso; fuente:
+    `https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html`,
+    *Amazon ECR permissions*). Declarada en `wildcard_exceptions` con `expected_uses = 1`.
+  - `AllowEcrRepositoryPull`: `ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`,
+    `ecr:GetDownloadUrlForLayer` sobre el ARN del repositorio `fleetsec-staging-api`.
+  - `AllowEcsTaskLogWrites`: `logs:CreateLogStream`, `logs:PutLogEvents` sobre el log group de la tarea
+    y su sufijo de streams (`{ecs_task_log_group_arn}` y `{ecs_task_log_group_arn}:*`, excepción
+    `iam-ecs-log-streams` con `expected_uses = 1`).
+  - `AllowReadAppSecrets`: `secretsmanager:GetSecretValue` solo sobre los ARN de los dos secretos de la
+    app (por referencia a `aws_secretsmanager_secret.*.arn`).
+  - `AllowDecryptAppSecretsCmk`: `kms:Decrypt` sobre la CMK `secrets` con `StringEquals
+    kms:ViaService = secretsmanager.us-east-1.amazonaws.com` y
+    `kms:EncryptionContext:SecretARN` exactamente los ARN de los dos secretos de la app (fuente:
+    *Secret encryption and decryption in AWS Secrets Manager → Secrets Manager encryption context*,
+    `https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-encryption-context`).
+    Sin permisos sobre otras CMK ni otros secretos y **sin acceso al secreto maestro de RDS**.
+- **Rol de tarea** (`fleetsec-staging-ecs-task`): una sola declaración con `dynamodb:GetItem`,
+  `dynamodb:PutItem` y `dynamodb:DeleteItem` sobre el ARN de la tabla (las escrituras condicionales de
+  `DynamoDbRateLimitStore` usan `PutItem`/`DeleteItem` con `ConditionExpression`). Nada más: el uso de
+  la CMK `dynamodb` desde la tarea se concede en la key policy (`AllowTaskRoleTableUse`, con
+  `kms:ViaService = dynamodb.us-east-1.amazonaws.com` y `kms:EncryptionContext:aws:dynamodb:tableName`
+  exacto de la tabla; fuente: AWS KMS Developer Guide, *Encryption context*).
+
 ## Excepciones a wildcards (lista explícita en `.github/security/policy.json` → `terraform_gate.wildcard_exceptions`)
 
 Toda `Action` o `Resource` con `*`/`?` en una policy del plan debe coincidir con una entrada
@@ -307,6 +343,8 @@ IAM:
 | `s3-vended-logs-delivery-write` | bucket policy, `AWSLogDeliveryWrite` | `Resource: arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*` | `s3:x-amz-acl`, `aws:SourceAccount`, `ArnLike aws:SourceArn` | `flow-logs-s3-permissions.html` |
 | `iam-flow-logs-log-streams` | rol de Flow Logs, `AllowLogStreamWrites` | `Resource: <log-group>:*` | ninguna | `flow-logs-iam-role.html` |
 | `iam-flow-logs-describe-groups` | rol de Flow Logs, `AllowDescribeLogGroups` | `Resource: "*"` en política IAM | ninguna (`logs:DescribeLogGroups` no admite recurso) | `flow-logs-iam-role.html` |
+| `iam-ecs-ecr-authorization-token` | rol de ejecución ECS, `AllowEcrAuthorizationToken` | `Resource: "*"` en política IAM para `ecr:GetAuthorizationToken` | ninguna (`ecr:GetAuthorizationToken` no admite recurso) | `task_execution_IAM_role.html` |
+| `iam-ecs-log-streams` | rol de ejecución ECS, `AllowEcsTaskLogWrites` | `Resource: <log-group-ecs-app>:*` en política IAM | ninguna (streams del log group de la tarea) | `task_execution_IAM_role.html` |
 
 Además de `Resource: "*"` en key policies (semántica de KMS, documentada aparte y no un patrón de
 ARN), los únicos patrones de ARN con wildcard admitidos en condiciones son dos, y solo se aceptan si
@@ -397,8 +435,12 @@ sus secretos, log groups, repositorio ECR y tabla DynamoDB; `vpc_security_group_
 `monitoring_role_arn` y `subnet_ids` de RDS/db subnet group hacia sus recursos del mismo plan;
 `secret_id` de la rotación hacia `aws_db_instance.main.master_user_secret[0].secret_arn`; y, en las
 reglas de SG sueltas, `security_group_id`, `referenced_security_group_id` y `prefix_list_id` hacia el SG
-o el `prefix_list_id` exactos del gateway endpoint. `managed_policy_arns` ausente en el rol de
-monitoreo de RDS (política adjunta por `aws_iam_role_policy_attachment`).
+o el `prefix_list_id` exactos del gateway endpoint. `managed_policy_arns` ausente en los roles de
+monitoreo de RDS y de ECS (políticas adjuntas o inline por recursos propios). La política
+`ecs_execution_secrets` es desconocida en el plan porque contiene los ARN calculados de los dos
+secretos y de la CMK `secrets`, y solo se tolera con la referencia exacta a
+`aws_secretsmanager_secret.jwt_signing_key.arn`, `aws_secretsmanager_secret.auth_account_hmac_key.arn`
+y `aws_kms_key.secrets.arn`.
 
 Cualquier otro valor de seguridad desconocido (`after_unknown`) falla con `UNKNOWN_SECURITY_VALUE`.
 
@@ -424,7 +466,7 @@ que no sea el 0.0.0.0/0 o ::/0 ya cubierto por `SG_OPEN_WORLD` falla), `SG_RULE_
 (`prefix_list_id` debe resolver al `prefix_list_id` de un `aws_vpc_endpoint` tipo Gateway de servicio
 aprobado: `s3` o `dynamodb`), `NAT_NOT_ALLOWED` (prohibición de NAT: ningún `aws_nat_gateway`),
 `GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP` (endpoints gateway asociados solo a tablas de ruta Tier app) y
-`RDS_SG_HAS_RULES` (el SG de RDS no tiene reglas inline ni recursos de regla sueltos).
+`RDS_SG_HAS_RULES` (el SG de RDS no tiene reglas inline ni recursos de regla sueltos) y `ECS_TRUST_POLICY` (la trust policy de un rol ECS solo admite `Allow`, `Principal Service ecs-tasks.amazonaws.com`, `Action sts:AssumeRole`, `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn arn:aws:ecs:<region>:<cuenta>:*`; se valida en `validate_condition_arns` para el patrón documentado y rechaza principal, acción, cuenta o ARN distintos).
 
 El gate resuelve cada instancia del plan contra su configuración base (incluidos `count`/`for_each`,
 índices `[0]`/`[1]`, claves, `count.index`, `each.key`, referencias indexadas y splats) y resuelve
@@ -449,7 +491,7 @@ referencia al bucket; existe el public access block de cuenta con los 4 flags; e
 el recurso falta o si cualquier instancia lo incumple.
 
 Fixtures propios (`.github/security/fixtures/terraform-gate/manifest.json` +
-`.github/security/terraform_gate_fixtures.py`): 74 variantes (3 positivas: el plan real con
+`.github/security/terraform_gate_fixtures.py`): 78 variantes (3 positivas: el plan real con
 `Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido y
 `Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto; 65 negativas,
 con al menos una por cada regla definida en el gate y conjunto exacto de reglas esperadas, incluidas

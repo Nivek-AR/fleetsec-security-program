@@ -20,6 +20,12 @@ locals {
   endpoints_sg_name = "${var.name_prefix}-endpoints"
   tasks_sg_name     = "${var.name_prefix}-tasks"
 
+  ecs_cluster_name        = "${var.name_prefix}-cluster"
+  ecs_execution_role_name = "${var.name_prefix}-ecs-execution"
+  ecs_task_role_name      = "${var.name_prefix}-ecs-task"
+  ecs_task_log_group_name = "/${var.name_prefix}/ecs/app"
+  ecs_exec_log_group_name = "/${var.name_prefix}/ecs/exec"
+
   # ARNs are built from validated inputs so policy documents are fully known at plan time.
   logs_bucket_arn    = "arn:aws:s3:::${local.logs_bucket_name}"
   flow_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.flow_log_group_name}"
@@ -39,7 +45,15 @@ locals {
   secrets_endpoint   = "secretsmanager.${var.aws_region}.amazonaws.com"
   ecr_endpoint       = "ecr.${var.aws_region}.amazonaws.com"
   dynamodb_endpoint  = "dynamodb.${var.aws_region}.amazonaws.com"
-  rds_log_group_arn  = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.rds_log_group_name}"
+
+  ecs_source_arn_scope   = "arn:aws:ecs:${var.aws_region}:${var.account_id}:*"
+  ecs_execution_role_arn = "arn:aws:iam::${var.account_id}:role/${local.ecs_execution_role_name}"
+  ecs_task_role_arn      = "arn:aws:iam::${var.account_id}:role/${local.ecs_task_role_name}"
+  ecr_repository_arn     = "arn:aws:ecr:${var.aws_region}:${var.account_id}:repository/${local.ecr_repository_name}"
+  dynamodb_table_arn     = "arn:aws:dynamodb:${var.aws_region}:${var.account_id}:table/${local.dynamodb_table_name}"
+  ecs_task_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.ecs_task_log_group_name}"
+  ecs_exec_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.ecs_exec_log_group_name}"
+  rds_log_group_arn      = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.rds_log_group_name}"
 
   subnet_count = length(var.az_ids)
 
