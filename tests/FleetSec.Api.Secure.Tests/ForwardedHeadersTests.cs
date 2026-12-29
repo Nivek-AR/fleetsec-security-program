@@ -69,16 +69,63 @@ public class ForwardedHeadersTests
     }
 
     [Fact]
-    public async Task Trusted_network_accepts_proxy_and_bounds_forward_limit()
+    public async Task Trusted_network_accepts_proxy_with_in_range_limit()
     {
-        var config = Config(proxies: "", networks: "10.0.20.0/24", limit: "99");
+        var config = Config(proxies: "", networks: "10.0.20.0/24", limit: "4");
 
         var inside = await RunAsync(config, "10.0.20.7", "9.9.9.9, 203.0.113.9");
         var outside = await RunAsync(config, "10.0.21.7", "9.9.9.9, 203.0.113.9");
 
-        Assert.Equal(ForwardedHeadersConfig.MaxForwardLimit, config.ForwardLimit);
+        Assert.Equal(4, config.ForwardLimit);
         Assert.Equal("203.0.113.9", inside.Connection.RemoteIpAddress!.ToString());
         Assert.Equal("10.0.21.7", outside.Connection.RemoteIpAddress!.ToString());
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("5")]
+    [InlineData("-1")]
+    [InlineData("many")]
+    public void FromEnvironment_rejects_out_of_range_or_non_integer_limit(string limit)
+    {
+        var env = new Dictionary<string, string?>
+        {
+            ["TRUSTED_PROXIES"] = "10.0.0.5",
+            ["FORWARDED_HEADERS_LIMIT"] = limit,
+        };
+
+        Assert.Throws<InvalidOperationException>(() =>
+            ForwardedHeadersConfig.FromEnvironment(name => env.GetValueOrDefault(name)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    [InlineData(-1)]
+    public void ApplyTo_rejects_out_of_range_limit(int limit)
+    {
+        var config = new ForwardedHeadersConfig(
+            new[] { IPAddress.Parse("10.0.0.5") },
+            Array.Empty<System.Net.IPNetwork>(),
+            limit);
+
+        Assert.Throws<InvalidOperationException>(() => config.ApplyTo(new ForwardedHeadersOptions()));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void ApplyTo_accepts_in_range_limit(int limit)
+    {
+        var config = new ForwardedHeadersConfig(
+            new[] { IPAddress.Parse("10.0.0.5") },
+            Array.Empty<System.Net.IPNetwork>(),
+            limit);
+        var options = new ForwardedHeadersOptions();
+
+        config.ApplyTo(options);
+
+        Assert.Equal(limit, options.ForwardLimit);
     }
 
     [Fact]
@@ -99,16 +146,16 @@ public class ForwardedHeadersTests
     }
 
     [Fact]
-    public void Configuration_clears_loopback_defaults_and_never_allows_unbounded_limit()
+    public void Configuration_clears_loopback_defaults_and_uses_configured_limit()
     {
         var options = new ForwardedHeadersOptions();
         Assert.NotEmpty(options.KnownProxies); // framework defaults include loopback
-        Config(proxies: "10.0.0.5", limit: "0").ApplyTo(options);
+        Config(proxies: "10.0.0.5", limit: "2").ApplyTo(options);
 
         Assert.DoesNotContain(IPAddress.Loopback, options.KnownProxies);
         Assert.DoesNotContain(IPAddress.IPv6Loopback, options.KnownProxies);
         Assert.Contains(IPAddress.Parse("10.0.0.5"), options.KnownProxies);
-        Assert.Equal(1, options.ForwardLimit);
+        Assert.Equal(2, options.ForwardLimit);
         Assert.Equal(ForwardedHeaders.XForwardedFor, options.ForwardedHeaders);
     }
 
@@ -119,12 +166,5 @@ public class ForwardedHeadersTests
             ForwardedHeadersConfig.FromEnvironment(name => name == "TRUSTED_PROXIES" ? "not-an-ip" : null));
         Assert.Throws<InvalidOperationException>(() =>
             ForwardedHeadersConfig.FromEnvironment(name => name == "TRUSTED_PROXY_NETWORKS" ? "10.0.0.0/99" : null));
-        Assert.Throws<InvalidOperationException>(() =>
-            ForwardedHeadersConfig.FromEnvironment(name => name switch
-            {
-                "TRUSTED_PROXIES" => "10.0.0.5",
-                "FORWARDED_HEADERS_LIMIT" => "many",
-                _ => null,
-            }));
     }
 }
