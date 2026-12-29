@@ -108,6 +108,21 @@ override_resource {
 }
 
 override_resource {
+  target = aws_lb.main
+  values = {
+    arn      = "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/fleetsec-staging-alb/1234567890abcdef"
+    dns_name = "internal-fleetsec-staging-alb-1234567890.us-east-1.elb.amazonaws.com"
+  }
+}
+
+override_resource {
+  target = aws_lb_target_group.app
+  values = {
+    arn = "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/fleetsec-staging-api/1234567890abcdef"
+  }
+}
+
+override_resource {
   target = aws_db_instance.main
   values = {
     arn = "arn:aws:rds:us-east-1:111122223333:db:fleetsec-staging-pg"
@@ -1262,7 +1277,20 @@ run "security_group_rules_scoped_to_sg_and_gateway_prefix_lists" {
   }
   assert {
     condition     = length(aws_security_group.tasks.ingress) == 0 && length(aws_security_group.tasks.egress) == 0
-    error_message = "tasks security group must not declare inline rules (no ingress until 4b-2)"
+    error_message = "tasks security group must not declare inline rules"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.referenced_security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.from_port == 8080 &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.to_port == 8080 &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.ip_protocol == "tcp" &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.cidr_ipv4 == null &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.cidr_ipv6 == null &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.prefix_list_id == null
+    )
+    error_message = "tasks security group must accept 8080 only from the ALB security group"
   }
   assert {
     condition = (
@@ -1312,6 +1340,105 @@ run "security_group_rules_scoped_to_sg_and_gateway_prefix_lists" {
       ] : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null
     ])
     error_message = "no security group rule may declare a CIDR (no 0.0.0.0/0 and no DNS rule)"
+  }
+}
+
+# ---- ALB, listener, target group and exact security group rules ------------------------------
+
+run "alb_and_security_group_contracts" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_lb.main.internal == true &&
+      aws_lb.main.load_balancer_type == "application" &&
+      aws_lb.main.enable_deletion_protection == true &&
+      aws_lb.main.drop_invalid_header_fields == true &&
+      aws_lb.main.xff_header_processing_mode == "preserve"
+    )
+    error_message = "ALB must be internal with deletion protection, dropped invalid headers and xff preserve"
+  }
+  assert {
+    condition = (
+      length(aws_lb.main.subnets) == length(aws_subnet.app) &&
+      alltrue([for id in aws_lb.main.subnets : contains(aws_subnet.app[*].id, id)]) &&
+      length(aws_lb.main.security_groups) == 1 &&
+      contains(aws_lb.main.security_groups, aws_security_group.alb.id)
+    )
+    error_message = "ALB must be placed in the app subnets and use only the ALB security group"
+  }
+  assert {
+    condition = (
+      aws_lb_listener.https.port == 443 &&
+      aws_lb_listener.https.protocol == "HTTPS" &&
+      aws_lb_listener.https.ssl_policy == "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" &&
+      aws_lb_listener.https.certificate_arn == aws_acm_certificate_validation.origin.certificate_arn &&
+      length(aws_lb_listener.https.default_action) == 1 &&
+      aws_lb_listener.https.default_action[0].type == "forward" &&
+      aws_lb_listener.https.default_action[0].target_group_arn == aws_lb_target_group.app.arn
+    )
+    error_message = "HTTPS 443 listener must use the TLS 1.2+ policy, origin certificate and app target group"
+  }
+  assert {
+    condition = (
+      aws_lb_target_group.app.port == 8080 &&
+      aws_lb_target_group.app.protocol == "HTTP" &&
+      aws_lb_target_group.app.target_type == "ip" &&
+      aws_lb_target_group.app.vpc_id == aws_vpc.main.id &&
+      length(aws_lb_target_group.app.health_check) == 1 &&
+      aws_lb_target_group.app.health_check[0].enabled == true &&
+      aws_lb_target_group.app.health_check[0].path == "/api/v1/health/ready" &&
+      aws_lb_target_group.app.health_check[0].protocol == "HTTP" &&
+      aws_lb_target_group.app.health_check[0].matcher == "200"
+    )
+    error_message = "app target group must be IP HTTP 8080 with ready endpoint health check matcher 200"
+  }
+  assert {
+    condition = (
+      length(aws_security_group.alb.ingress) == 0 &&
+      length(aws_security_group.alb.egress) == 0 &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.prefix_list_id == "pl-0a1b2c3d4e5f67890" &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.from_port == 443 &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.to_port == 443 &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.ip_protocol == "tcp" &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.cidr_ipv4 == null &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.cidr_ipv6 == null &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.referenced_security_group_id == null
+    )
+    error_message = "ALB security group ingress must be only TCP/443 from the CloudFront prefix list with no inline rules"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.referenced_security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.from_port == 8080 &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.to_port == 8080 &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.ip_protocol == "tcp" &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.cidr_ipv4 == null &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.cidr_ipv6 == null &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.prefix_list_id == null
+    )
+    error_message = "ALB security group egress must be only TCP/8080 to the tasks security group"
+  }
+  assert {
+    condition = (
+      length(aws_security_group.tasks.ingress) == 0 &&
+      length(aws_security_group.tasks.egress) == 0 &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.referenced_security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.from_port == 8080 &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.to_port == 8080 &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.ip_protocol == "tcp" &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.cidr_ipv4 == null &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.cidr_ipv6 == null &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.prefix_list_id == null &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.referenced_security_group_id == aws_security_group.endpoints.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.prefix_list_id == aws_vpc_endpoint.s3.prefix_list_id &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.prefix_list_id == aws_vpc_endpoint.dynamodb.prefix_list_id
+    )
+    error_message = "tasks security group must accept 8080 only from ALB and keep only the three approved egress rules"
   }
 }
 
