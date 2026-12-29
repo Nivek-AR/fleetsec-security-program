@@ -82,17 +82,18 @@ autoridad de la rama base al gate nuevo.
    con elementos no objeto producen `POLICY_UNPARSEABLE` sin omitir el elemento inválido. Cada valor desconocido tolerado
    declara dirección, campos, predicado (referencia a la CMK del mismo plan o argumento ausente de
    la configuración) y razón. Las fuentes oficiales están en `docs/terraform-baseline.md`.
-4. **Fixtures del gate en cada PR:** 96 variantes sintéticas actuales (7 positivas —el plan real con
-`Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido,
-`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto y las cuatro
-formas positivas de la prefix list de CloudFront— y 89 negativas, con al menos una por regla
-definida en el gate y conjunto exacto de reglas esperadas, incluidas las de contexto exacto de los
-dos patrones de ARN, `Not*`, forma de `Statement`, `SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT`, las
-tres reglas de SG en las cuatro formas de declaración —inline, `aws_security_group_rule`,
-`aws_vpc_security_group_ingress_rule` y `aws_vpc_security_group_egress_rule`— y los cuatro
-negativos de `CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED` (la prefix list de CloudFront solo se admite como
-entrada TCP/443 en el SG del ALB), construidas sobre las direcciones expandidas reales del módulo
-con dos AZ e instancias `[0]` y `[1]`) más la raíz HCL
+4. **Fixtures del gate en cada PR:** 104 variantes sintéticas actuales (10 positivas —el plan real
+con `Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido,
+`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto, las cuatro
+formas positivas de la prefix list de CloudFront y los tres casos positivos de la corrección de
+security groups— y 94 negativas, con al menos una por regla definida en el gate y conjunto exacto
+de reglas esperadas, incluidas las de contexto exacto de los dos patrones de ARN, `Not*`, forma de
+`Statement`, `SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT`, las tres reglas de SG en las cuatro formas
+de declaración —inline, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y
+`aws_vpc_security_group_egress_rule`—, los cinco negativos de `SG_INLINE_WITH_SEPARATE_RULES` y los
+cuatro negativos de `CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED` (la prefix list de CloudFront solo se
+admite como entrada TCP/443 en el SG del ALB), construidas sobre las direcciones expandidas reales
+del módulo con dos AZ e instancias `[0]` y `[1]`) más la raíz HCL
 `port-variable` que el CI planea offline: Checkov 3.4.17 no la detecta (falso
 negativo documentado por puerto no literal) y el gate la marca `SG_OPEN_WORLD`. Un test falla si
 alguna regla definida en `terraform_gate.py` no tiene un fixture negativo que la dispare. El paso de
@@ -199,8 +200,9 @@ del job `terraform` y de `security-policy`, y cerrar el PR sin merge.
   una garantía de procedencia. El validador `port-variable` y `run_checkov.py` se ejecutan desde
   `.security-config/.github/security`; el gate `terraform_gate.py`, el workflow y `trusted_config.py`
   se ejecutan desde el PR (R-07).
-- `evaluate_core.validate_trusted_report` rechaza `policy_source=head-candidate` cuando la política
-  base contiene `terraform_gate` (definición única cerrada como B4-02), acepta
+- `evaluate_core.validate_trusted_report` exige `security_dir` obligatorio y directorio existente
+  (si no, rechaza el reporte con falla cerrada) y rechaza `policy_source=head-candidate` cuando la
+  política base contiene `terraform_gate` (definición única cerrada como B4-02), acepta
   `base-trusted-with-candidate-additions` y rechaza listar adiciones bajo `base-trusted`; el
   publicador evalúa con código y política de `main` (checkout `ref: main` en todos los jobs de
   `security-policy.yml`, verificado por test). `policy_source=head-candidate` queda solo para el

@@ -10,14 +10,15 @@ está listado al final.
 Flow Logs, CloudTrail y el gate de CI. 4b-1 (PR 4b-1): RDS PostgreSQL con secreto maestro administrado
 y Database Insights Standard, secretos de la app, ECR, DynamoDB, endpoints privados, SG de endpoints y
 de tareas, IAM de ejecución y de tarea, clúster y task definition ECS sin servicio. 4b-2a (este PR):
-rechazo de FORWARDED_HEADERS_LIMIT fuera de rango, límite de cuerpo 8192 bytes en Kestrel, certificados
-ACM con validación DNS, ALB interno con HTTPS y SGs acotados, servicio ECS Fargate con
-TRUSTED_PROXY_NETWORKS/FORWARDED_HEADERS_LIMIT, invariante del prefix list de CloudFront en el gate,
+rechazo de FORWARDED_HEADERS_LIMIT fuera de rango, límite de cuerpo 8192 bytes en Kestrel para
+FleetSec.Api.Secure, certificados ACM con validación DNS, ALB interno con HTTPS y SGs acotados,
+servicio ECS Fargate con TRUSTED_PROXY_NETWORKS/FORWARDED_HEADERS_LIMIT, invariantes del plan gate
+(prefix list de CloudFront y conflicto de reglas inline con reglas separadas en security groups),
 rechazo de gate_policy_source distinto de base en el evaluador y skip CKV_AWS_91 del ALB. 4b-2b
-(PR 4b-2): CloudFront, los dos web ACL de WAF con su logging, ADR-0002, access logs de ALB/CloudFront,
-prueba de paridad OpenAPI-código, prueba con dos usuarios a través de CloudFront real y subredes
-dedicadas para el ALB. metric filters/alarmas, Config, GuardDuty, Security Hub y tabla de cumplimiento
-son del 4c.
+(PR 4b-2): CloudFront, los dos web ACL de WAF con su logging y ADR-0002. Los access logs de ALB y
+CloudFront, la prueba de paridad OpenAPI-código, la prueba con dos usuarios a través de CloudFront
+real y las subredes dedicadas para el ALB son Próximos Pasos, no 4b-2b. metric filters/alarmas,
+Config, GuardDuty, Security Hub y tabla de cumplimiento son del 4c.
 
 ## Versiones y fijado
 
@@ -47,7 +48,7 @@ Fijado: `required_version = "= 1.17.3"`, `version = "= 6.75.0"`, lockfiles commi
 | `modules/security-baseline/ecs.tf` | Además de 4b-1: `aws_ecs_service` FARGATE, `desired_count = 1`, `platform_version = "LATEST"`, `enable_execute_command = false`, deployment 100/0, subredes app con `assign_public_ip = false`, SG de tareas, load balancer al target group 8080 y `health_check_grace_period_seconds = 60`; la task definition agrega solo `TRUSTED_PROXY_NETWORKS` (CIDR de subredes app) y `FORWARDED_HEADERS_LIMIT = 1` |
 | `modules/security-baseline/flow_logs.tf` | `aws_cloudwatch_log_group.flow_logs` (CMK, retención), `aws_flow_log.cloudwatch` (rol), `aws_flow_log.s3` (sin rol) |
 | `modules/security-baseline/locals.tf` | ARNs determinísticos desde `account_id`, `aws_region` y `name_prefix` para que las policies queden conocidas en el plan |
-| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 52 pruebas con `mock_provider "aws"` (sin credenciales): cada control, la declaración DescribeKey de CloudTrail con `Resource: "*"` (semántica de key policy de KMS), asociaciones de capa, tablas app/data sin rutas, NACL de data exacta, SG por defecto sin reglas y cada validación variable |
+| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 59 pruebas con `mock_provider "aws"` (sin credenciales): cada control, la declaración DescribeKey de CloudTrail con `Resource: "*"` (semántica de key policy de KMS), asociaciones de capa, tablas app/data sin rutas, NACL de data exacta, SG por defecto sin reglas y cada validación variable |
 | `infra/staging/` | raíz de staging que llama al módulo; sin backend ni data sources |
 
 ## Matriz CMK → consumidores → condiciones
@@ -452,13 +453,17 @@ Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group
 ### Límite de cuerpo de 8192 bytes
 
 - `ApiTransportLimits.Configure` fija `KestrelServerOptions.Limits.MaxRequestBodySize = 8192` para
-  toda la API (y mantiene `AddServerHeader = false`). Es una **restricción nueva de transporte**,
-  coherente con el límite de inspección de 8 KB del WAF del ALB (4b-2b), y un **cambio de
-  compatibilidad: antes no había límite de tamaño de cuerpo**. Ningún endpoint lo amplía.
+  `FleetSec.Api.Secure` (y mantiene `AddServerHeader = false`). Es una **política propia de Secure**
+  (no de `FleetSec.Api.Vulnerable`), alineada con el **valor por defecto de 8 KB de inspección del
+  WAF del ALB** (configurable por AWS hasta 64 KB, **no un máximo fijo**), y un **cambio de
+  compatibilidad: antes no había límite de tamaño de cuerpo**. No se afirma que el WAF bloquee por
+  sí solo cuerpos mayores; el límite de transporte es la política propia de la aplicación. Ningún
+  endpoint lo amplía.
 - `UseExceptionHandler` conserva el `StatusCode` de `BadHttpRequestException`, de modo que una
-  petición mayor al límite recibe `413` sin prometer un cuerpo JSON. La OpenAPI declara `413` en los
-  endpoints POST (`/api/v1/auth/login`, `/api/v1/telemetry/import`, `/api/v1/users`) y documenta el
-  cambio de compatibilidad en la descripción, sin tocar los esquemas de seguridad del contrato.
+  petición mayor al límite recibe `413` sin prometer un cuerpo JSON. La OpenAPI declara el límite
+  de 8192 bytes y las respuestas `413` **solo para `FleetSec.Api.Secure`** (igual que el `429`), en
+  los endpoints POST (`/api/v1/auth/login`, `/api/v1/telemetry/import`, `/api/v1/users`) y en la
+  descripción, sin cambiar la app vulnerable ni los esquemas de seguridad del contrato.
 - Prueba en docker compose (`poc/tests/regression_body_limit.py`, imagen `fleetsec-lab-secure`):
   login normal → `200`; cuerpo de 8193 bytes → `413` (el script solo verifica el código de estado).
   Prueba unitaria C# `TransportLimitsTests` verifica el valor 8192 y la ausencia de cabecera `Server`.
@@ -501,6 +506,25 @@ Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group
   prefix lists de los gateway endpoints S3 y DynamoDB) se conservan. `terraform test` aserta la
   entrada y salida exactas de ambos SGs; la prueba existente que esperaba el SG de tareas sin
   entrada se modificó para asertar la regla nueva (no se borró).
+- **Corrección de reglas inline vacías en los SGs (defecto heredado del 4b-1):** la documentación
+  del provider `hashicorp/aws` 6.75.0 para `aws_security_group`
+  (`https://registry.terraform.io/providers/hashicorp/aws/6.75.0/docs/resources/security_group`)
+  prohíbe combinar reglas inline (`ingress`/`egress`) con los recursos separados
+  `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y
+  `aws_vpc_security_group_egress_rule`: *"rule conflicts, perpetual differences, and result in
+  rules being overwritten"*. Los SGs `alb`, `tasks` y `endpoints` declaraban `ingress = []` y
+  `egress = []` además de reglas separadas; en un apply real Terraform eliminaría esas reglas. El
+  SG de tareas y el de endpoints arrastraban el defecto desde el 4b-1, y el 4b-2a replicó el mismo
+  patrón en el SG del ALB. Se quitaron `ingress = []` y `egress = []` de los tres SGs; la misma
+  documentación indica que Terraform elimina la regla de salida por defecto de AWS al crear el SG.
+  `aws_security_group.rds` y `aws_default_security_group` no cambian. Los asserts de
+  `terraform test` que dependían de esas listas vacías se modificaron (no se borraron) para asertar
+  las reglas separadas exactas. El plan real expone `ingress`/`egress` como desconocidos en los
+  tres SGs corregidos y el gate los tolera con `require_unset_arguments` (3 tolerancias nuevas).
+  Se agregó la invariante genérica `SG_INLINE_WITH_SEPARATE_RULES`: un `aws_security_group` que es
+  el `security_group_id` de alguna regla separada no puede configurar `ingress` ni `egress` en
+  línea, ni siquiera vacíos; la relación se resuelve por la referencia de cada regla a su SG, no
+  por la mera presencia de ambos tipos en el plan.
 
 ### Servicio ECS y task definition
 
@@ -534,13 +558,18 @@ Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group
   `CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED`). Los demás contratos de ALB, certificados y servicio ECS se
   asertan en `terraform test`, no en el gate.
 - El plan offline real tiene 97 recursos y el gate queda limpio con las tolerancias nuevas de abajo.
-- Fixtures propios: **96 variantes** (7 positivas + 89 negativas) más la raíz HCL `port-variable`
-  (total 97 casos). Un test falla si alguna regla definida en `terraform_gate.py` no tiene fixture
-  negativo que la dispare.
+- Fixtures propios: **104 variantes** (10 positivas + 94 negativas) más la raíz HCL `port-variable`
+  (total 105 casos). Un test falla si alguna regla definida en `terraform_gate.py` no tiene fixture
+  negativo que la dispare. Las variantes nuevas de la corrección de SGs cubren PASS para un SG solo
+  con reglas separadas, un SG sin reglas y un SG con inline vacío cuyas reglas separadas pertenecen
+  a otro SG; y FAIL con `SG_INLINE_WITH_SEPARATE_RULES` para regla separada con `ingress = []`, con
+  `egress = []`, con `ingress` en línea poblado, con `egress` en línea poblado y con
+  `aws_security_group_rule` e inline vacío.
 - Se amplió `SECURITY_FIELDS` con los campos de seguridad de `aws_acm_certificate`,
   `aws_route53_record`, `aws_acm_certificate_validation`, `aws_lb`, `aws_lb_listener`,
   `aws_lb_target_group` y `aws_ecs_service`; cada valor desconocido en el plan se tolera con
-  referencia exacta, razón y fuente (21 tolerancias nuevas en `policy.json`):
+  referencia exacta, razón y fuente (24 tolerancias nuevas en `policy.json`, incluidas las tres de
+  `ingress`/`egress` desconocidos de los SGs corregidos):
 
 | Dirección (módulo `security_baseline`) | Campos | Referencia exacta | Razón | Fuente |
 |---|---|---|---|---|
@@ -560,9 +589,10 @@ Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group
 | `aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront` | `security_group_id` | `aws_security_group.alb.id` | ID del SG calculado al aplicar | `vpc/.../security-group-rules.html` (Referencing security groups) |
 | `aws_vpc_security_group_egress_rule.alb_to_tasks_http` | `security_group_id`, `referenced_security_group_id` | `aws_security_group.alb.id`, `aws_security_group.tasks.id` | IDs de SG calculados al aplicar | idem |
 | `aws_vpc_security_group_ingress_rule.tasks_http_from_alb` | `security_group_id`, `referenced_security_group_id` | `aws_security_group.tasks.id`, `aws_security_group.alb.id` | IDs de SG calculados al aplicar | idem |
+| `aws_security_group.alb`, `aws_security_group.endpoints`, `aws_security_group.tasks` | `ingress`, `egress` | argumentos ausentes (`require_unset_arguments`) | el SG omite reglas inline para no chocar con las reglas separadas; el provider calcula las listas vacías | `hashicorp/aws` 6.75.0 `aws_security_group` (`docs/resources/security_group`) |
 
 Las URLs completas de cada fuente están en `policy.json` (`tolerated_unknowns[].source`).
-`policy_source` del reporte pasa a `base-trusted-with-candidate-additions` porque estas 21
+`policy_source` del reporte pasa a `base-trusted-with-candidate-additions` porque estas 24
 tolerancias son adiciones estrictas del candidato; no se modifica ni elimina ninguna entrada base.
 
 ### Evaluador y procedencia del gate
@@ -572,11 +602,14 @@ tolerancias son adiciones estrictas del candidato; no se modifica ni elimina nin
   `gate_policy_source=base`; `head-bootstrap` queda solo para un bootstrap sin `gate_policy.py` en la
   base.
 - El evaluador confiable (`evaluate_core.validate_trusted_report`, usado por
-  `policy_evaluator.py` y el publicador) recibe el árbol de seguridad confiable: si ese árbol
-  contiene `gate_policy.py`, rechaza cualquier reporte `terraform-gate` cuyo
-  `gate_policy_source` no sea `base`. La condición se evalúa contra el árbol, no contra la metadata
-  del reporte. Pruebas: negativas `base-trusted` con `gate_policy_source=head-bootstrap` y
-  `head-candidate`, y positiva con `gate_policy_source=base`.
+  `policy_evaluator.py`, `publish_policy.py`, `publish_critical_issues.py` y
+  `publish_medium_issues.py`) recibe el árbol de seguridad confiable como `security_dir`
+  obligatorio sin valor por defecto; si no es un directorio existente, rechaza el reporte (falla
+  cerrada). Todos los llamadores pasan el directorio de seguridad confiable. Además, si ese árbol
+  contiene `gate_policy.py`, rechaza cualquier reporte `terraform-gate` cuyo `gate_policy_source` no
+  sea `base`. La condición se evalúa contra el árbol, no contra la metadata del reporte. Pruebas:
+  negativas `base-trusted` con `gate_policy_source=head-bootstrap` y `head-candidate`, positiva con
+  `gate_policy_source=base`, y negativa de directorio inexistente.
 - **R-07/B4-05 sigue abierto:** `gate_policy_source` y `policy_source` son metadata del reporte;
   `terraform_gate.py`, `trusted_config.py`, el workflow (`pull_request`) y la selección de código
   siguen ejecutándose desde el PR. La verificación técnica de procedencia de todo el pipeline no se
@@ -748,6 +781,11 @@ aprobado: `s3` o `dynamodb`), `NAT_NOT_ALLOWED` (prohibición de NAT: ningún `a
 `CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED` (la prefix list de CloudFront solo se admite como entrada
 TCP/443 en el SG del ALB, en las cuatro formas de declarar reglas con fixtures positivos y
 negativos; ver sección 4b-2a),
+`SG_INLINE_WITH_SEPARATE_RULES` (un `aws_security_group` referenciado como `security_group_id` por
+`aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` o
+`aws_vpc_security_group_egress_rule` no puede configurar `ingress` ni `egress` en línea, ni
+siquiera vacíos; la relación se resuelve por la referencia de cada regla y no por la mera presencia
+de ambos tipos en el plan),
 `RDS_SG_HAS_RULES` (el SG de RDS no tiene reglas inline ni recursos de regla sueltos),
 `ECS_TRUST_POLICY` (la trust policy de un rol ECS solo admite `Allow`, `Principal Service ecs-tasks.amazonaws.com`, `Action sts:AssumeRole`, `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn arn:aws:ecs:<region>:<cuenta>:*`; se valida en `validate_condition_arns` para el patrón documentado y rechaza principal, acción, cuenta o ARN distintos) y `SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT` (invariante genérica: toda declaración `Allow` de una trust policy de `aws_iam_role` con `Principal` de servicio exige `StringEquals aws:SourceAccount` exacto igual a la cuenta del plan; los roles de Flow Logs, ECS y monitoreo de RDS cumplen; fixture negativo exacto). Las tres reglas de SG cubren todas las formas de declarar reglas —`aws_security_group` inline, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y `aws_vpc_security_group_egress_rule`—, con un fixture negativo exacto por forma para cada regla.
 
@@ -800,17 +838,19 @@ referencia al bucket; existe el public access block de cuenta con los 4 flags; e
 el recurso falta o si cualquier instancia lo incumple.
 
 Fixtures propios (`.github/security/fixtures/terraform-gate/manifest.json` +
-`.github/security/terraform_gate_fixtures.py`): **96 variantes** (7 positivas: el plan real con
+`.github/security/terraform_gate_fixtures.py`): **104 variantes** (10 positivas: el plan real con
 `Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido,
-`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto y las cuatro
-formas positivas de la prefix list de CloudFront; 89 negativas, con al menos una por cada regla
-definida en el gate y conjunto exacto de reglas esperadas, incluidas las de contexto exacto de los
-dos patrones de ARN, `NotAction`/`NotResource`/`NotPrincipal`, forma de `Statement`,
+`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto, las cuatro
+formas positivas de la prefix list de CloudFront y los tres casos positivos de la corrección de SGs;
+94 negativas, con al menos una por cada regla definida en el gate y conjunto exacto de reglas
+esperadas, incluidas las de contexto exacto de los dos patrones de ARN,
+`NotAction`/`NotResource`/`NotPrincipal`, forma de `Statement`,
 `SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT`, las tres reglas de SG en las cuatro formas de declaración
 —inline, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y
-`aws_vpc_security_group_egress_rule`— y los cuatro negativos de
-`CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED`, construidas sobre las direcciones expandidas reales del módulo
-con dos AZ e instancias `[0]` y `[1]`), más la raíz HCL `port-variable` que el CI planea offline:
+`aws_vpc_security_group_egress_rule`—, los cinco negativos nuevos de
+`SG_INLINE_WITH_SEPARATE_RULES` y los cuatro negativos de `CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED`,
+construidas sobre las direcciones expandidas reales del módulo con dos AZ e instancias `[0]` y
+`[1]`), más la raíz HCL `port-variable` que el CI planea offline:
 Checkov 3.4.17 **no** la detecta (0 hallazgos) y el gate la marca `SG_OPEN_WORLD` (el puerto se
 resuelve a 22 en el plan).
 Un test unitario recorre todas las reglas definidas en `terraform_gate.py` y falla si alguna no
@@ -851,7 +891,7 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 | `CKV2_AWS_10` | `aws_cloudtrail.main` | integración CloudTrail → CloudWatch Logs y metric filters son del 4c | 4c |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.jwt_signing_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.auth_account_hmac_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
-| `CKV_AWS_91` | `aws_lb.main` | aceptación de riesgo (no falso positivo): no se habilitan access logs del ALB para no almacenar URIs con datos personales (Ley 1581) y porque la ficha no los exige; el logging del WAF (4b-2b) dará telemetría de seguridad pero no reemplaza los datos operativos del ALB, que quedan como riesgo residual. Responsable Kevin Avilez, aprobado 2026-12-29. Referencia: `docs/security-pipeline.md` B4-13; Ley 1581 de 2012 | retro con access logs filtrados/redactados o cuando la ficha lo exija (B4-13 abierto hasta 4b-2b) |
+| `CKV_AWS_91` | `aws_lb.main` | aceptación de riesgo (no falso positivo): no se habilitan access logs del ALB para no almacenar URIs con datos personales (Ley 1581) y porque la ficha no los exige; el logging del WAF (4b-2b) dará telemetría de seguridad pero no reemplaza los datos operativos del ALB, que quedan como riesgo residual. Responsable Kevin Avilez, aprobado 2026-12-29. Referencia: `docs/security-pipeline.md` B4-13; Ley 1581 de 2012 | retro con access logs filtrados/redactados o cuando la ficha lo exija (B4-13 abierto como riesgo residual; access logs en Próximos Pasos, no 4b-2b) |
 
 El skip temporal `CKV2_AWS_5` de `aws_security_group.tasks` (4b-1) **se retiró en 4b-2a**: el SG se
 adjunta al `aws_ecs_service` por `network_configuration` y Checkov pasa sin el skip; no hay otros
@@ -885,6 +925,9 @@ antes o al final de la línea `resource` no se aplican.
   Route 53; creación real del ALB, listener, target group y servicio ECS Fargate; digest definitivo
   de la imagen (el tag inmutable `var.image_tag` sí está fijado y validado, pero no se publica ni
   despliega en AWS en este PR).
+- **Precondición de despliegue (N/A operativo):** `viewer_domain_name` y `origin_domain_name` son
+  nombres propios dentro de la zona pública de `hosted_zone_id`; `origin_domain_name` no es el
+  nombre DNS que AWS genera para el ALB.
 
 
 ## Backlog del Bloque 4 — condiciones del 4b-2b (fuera de este PR)
@@ -905,9 +948,9 @@ condiciones registradas en el backlog de `docs/security-pipeline.md` (B4-20) son
 - **Excepciones de Checkov previstas** `CKV_AWS_86`, `CKV_AWS_374`, `CKV_AWS_305`, `CKV_AWS_310`,
   `CKV2_AWS_47` y `CKV2_AWS_32`, cada una con su razón.
 - **Origin request policy** con `Authorization` y `Origin`, `OPTIONS` permitido.
-- **B4-13 sigue abierto hasta el 4b-2b:** el ALB no tiene access logs (skip `CKV_AWS_91` aceptado
-  como riesgo residual); el logging del WAF dará telemetría de seguridad pero no reemplaza los datos
-  operativos del ALB.
+- **B4-13 sigue abierto como riesgo residual (Próximos Pasos, no 4b-2b):** el ALB no tiene access
+  logs (skip `CKV_AWS_91` aceptado como riesgo residual); el logging del WAF dará telemetría de
+  seguridad pero no reemplaza los datos operativos del ALB.
 
 ### Próximos pasos fuera de la ficha
 
