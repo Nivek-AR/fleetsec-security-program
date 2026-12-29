@@ -528,7 +528,10 @@ aprobado: `s3` o `dynamodb`), `NAT_NOT_ALLOWED` (prohibición de NAT: ningún `a
 `GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP` (endpoints gateway asociados solo a tablas de ruta Tier app) y
 `RDS_SG_HAS_RULES` (el SG de RDS no tiene reglas inline ni recursos de regla sueltos) y `ECS_TRUST_POLICY` (la trust policy de un rol ECS solo admite `Allow`, `Principal Service ecs-tasks.amazonaws.com`, `Action sts:AssumeRole`, `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn arn:aws:ecs:<region>:<cuenta>:*`; se valida en `validate_condition_arns` para el patrón documentado y rechaza principal, acción, cuenta o ARN distintos).
 
-El gate resuelve cada instancia del plan contra su configuración base (incluidos `count`/`for_each`,
+En CI el job `terraform` ejecuta el gate desde `.security-config/.github/security` (política, fixtures
+y código de la base) cuando la base tiene `terraform_gate`; el evaluador rechaza un reporte
+`terraform-gate` con `policy_source=head-candidate` en ese caso (B4-02). El gate resuelve cada
+instancia del plan contra su configuración base (incluidos `count`/`for_each`,
 índices `[0]`/`[1]`, claves, `count.index`, `each.key`, referencias indexadas y splats) y resuelve
 las referencias de configuración a instancias concretas; nunca empareja por nombre ni por `Tier`, y
 cualquier relación que no pueda resolverse de forma inequívoca falla con `RELATION_UNRESOLVED`. El
@@ -567,6 +570,10 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 
 ## Checkov sobre el Terraform real
 
+- La política de Checkov tiene forma estructurada obligatoria: `unsafe_fixtures` con `file` y
+  `expected_checks`, `safe_fixtures` y `real_terraform_roots` declarado (sin descubrimiento legacy ni
+  compatibilidad transitoria; `run_checkov.py` falla si falta). El job `checkov` ejecuta el runner
+  desde `.security-config/.github/security` (código y política de la base).
 - El runner ejecuta Checkov con todos los checks de AWS (sin `--check`) sobre las raíces declaradas
   (`modules/security-baseline` e `infra/staging`), clasifica cada ejecución en hallazgos / sin
   hallazgos / error, y nunca convierte un error en verde (código de salida inesperado, JSON ausente

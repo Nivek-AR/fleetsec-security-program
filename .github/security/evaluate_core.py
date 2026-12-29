@@ -134,6 +134,10 @@ def validate_trusted_report(
             raise PipelineError("checkov fixture report has failing cases")
     elif tool == "terraform-gate":
         metadata = report.get("metadata") or {}
+        if policy.get("terraform_gate") is not None and metadata.get("policy_source") == "head-candidate":
+            raise PipelineError(
+                "terraform gate report uses the head-candidate policy while the base policy contains terraform_gate"
+            )
         if metadata.get("status") not in ("clean", "findings"):
             raise PipelineError("terraform gate status is not classified")
     return report

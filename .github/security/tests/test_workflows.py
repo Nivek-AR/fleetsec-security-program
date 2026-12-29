@@ -388,8 +388,9 @@ class TerraformJobContractTests(unittest.TestCase):
             "terraform -chdir=infra/staging validate",
             "terraform -chdir=modules/security-baseline test",
             "sudo -n unshare -n -- bash",
-            "terraform_gate.py --plan terraform-artifacts/plan.json",
+            'steps.policy.outputs.dir }}/terraform_gate.py" --plan terraform-artifacts/plan.json',
             "--plan-fixtures",
+            'steps.policy.outputs.dir }}/check_port_variable_checkov.py"',
         ):
             self.assertIn(token, self.script_text, token)
 
@@ -406,6 +407,26 @@ class TerraformJobContractTests(unittest.TestCase):
         self.assertIn('"terraform_gate" in d', select["run"])
         self.assertIn("source=head-candidate", select["run"])
         self.assertIn("source=base-trusted", select["run"])
+        self.assertNotIn("python .github/security/terraform_gate.py", self.script_text)
+
+    def test_checkov_job_runs_trusted_base_script_and_policy(self) -> None:
+        workflow_text = (REPO_ROOT / ".github/workflows/security-scan.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            ".security-config/.github/security/run_checkov.py --security-dir .security-config/.github/security",
+            workflow_text,
+        )
+        self.assertNotIn("python .github/security/run_checkov.py", workflow_text)
+
+    def test_privileged_publisher_workflow_checks_out_main_in_every_job(self) -> None:
+        workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/security-policy.yml").read_text(encoding="utf-8"))
+        for name, job in workflow["jobs"].items():
+            checkouts = [
+                step for step in job["steps"]
+                if str(step.get("uses") or "").startswith("actions/checkout@")
+            ]
+            self.assertTrue(checkouts, name)
+            for step in checkouts:
+                self.assertEqual((step.get("with") or {}).get("ref"), "main", name)
 
     def test_port_variable_checkov_step_uses_real_exit_code_and_validates_complete_json(self) -> None:
         step = next(
@@ -416,7 +437,7 @@ class TerraformJobContractTests(unittest.TestCase):
         run = step["run"]
         self.assertIn("code=$?", run)
         self.assertIn('--returncode "${code}"', run)
-        self.assertIn("check_port_variable_checkov.py", run)
+        self.assertIn('steps.policy.outputs.dir }}/check_port_variable_checkov.py"', run)
         self.assertIn("--raw gate-generated/port-variable-checkov-raw.json", run)
         self.assertIn("--output gate-generated/port-variable-checkov.json", run)
         self.assertNotIn("0 if not failed else 1", run)

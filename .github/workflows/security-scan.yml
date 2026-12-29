@@ -354,7 +354,7 @@ jobs:
       - name: Select trusted base configuration
         run: python .github/security/trusted_config.py --dest .security-config
       - name: Run Checkov fixtures and real Terraform when present
-        run: python .github/security/run_checkov.py --security-dir .security-config/.github/security --output-dir checkov-report --commit "$SCAN_COMMIT" --checkov-bin checkov
+        run: python .security-config/.github/security/run_checkov.py --security-dir .security-config/.github/security --output-dir checkov-report --commit "$SCAN_COMMIT" --checkov-bin checkov
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
@@ -462,11 +462,11 @@ jobs:
           code=$?
           set -e
           echo "checkov port-variable real exit code: ${code}"
-          python .github/security/check_port_variable_checkov.py --raw gate-generated/port-variable-checkov-raw.json --returncode "${code}" --output gate-generated/port-variable-checkov.json --stderr gate-generated/port-variable-checkov.err
+          python "${{ steps.policy.outputs.dir }}/check_port_variable_checkov.py" --raw gate-generated/port-variable-checkov-raw.json --returncode "${code}" --output gate-generated/port-variable-checkov.json --stderr gate-generated/port-variable-checkov.err
       - name: Run plan gate and gate self-check fixtures
         run: |
           set -euo pipefail
-          python .github/security/terraform_gate.py --plan terraform-artifacts/plan.json --security-dir "${{ steps.policy.outputs.dir }}" --output-dir terraform-report --commit "$SCAN_COMMIT" --policy-source "${{ steps.policy.outputs.source }}" --summary-out terraform-artifacts/plan-summary.json --plan-fixtures --generated-dir gate-generated
+          python "${{ steps.policy.outputs.dir }}/terraform_gate.py" --plan terraform-artifacts/plan.json --security-dir "${{ steps.policy.outputs.dir }}" --output-dir terraform-report --commit "$SCAN_COMMIT" --policy-source "${{ steps.policy.outputs.source }}" --summary-out terraform-artifacts/plan-summary.json --plan-fixtures --generated-dir gate-generated
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

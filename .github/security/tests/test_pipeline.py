@@ -669,6 +669,28 @@ class CheckovRunnerTests(unittest.TestCase):
                 with self.assertRaises(common.PipelineError):
                     run_checkov.resolve_real_roots(repo, cfg)
 
+    def test_terraform_gate_report_rejects_head_candidate_policy_when_base_has_gate(self) -> None:
+        job = {"tool": "terraform-gate"}
+        head_candidate = common.make_report(
+            tool="terraform-gate",
+            tool_version="terraform-gate-1",
+            commit="a" * 40,
+            findings=[],
+            blocking=[],
+            complete=True,
+            errors=[],
+            metadata={"status": "clean", "policy_source": "head-candidate"},
+        )
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(job, head_candidate, "a" * 40, self.policy)
+        base_trusted = {**head_candidate, "metadata": {"status": "clean", "policy_source": "base-trusted"}}
+        self.assertIs(evaluate_core.validate_trusted_report(job, base_trusted, "a" * 40, self.policy), base_trusted)
+        without_gate = dict(self.policy)
+        without_gate.pop("terraform_gate")
+        self.assertIs(
+            evaluate_core.validate_trusted_report(job, head_candidate, "a" * 40, without_gate), head_candidate
+        )
+
     def test_terraform_gate_tool_requires_classified_status_and_blocks_findings(self) -> None:
         report = common.make_report(
             tool="terraform-gate",

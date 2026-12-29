@@ -149,3 +149,18 @@ del job `terraform` y de `security-policy`, y cerrar el PR sin merge.
 - Deuda registrada como B4-04: los contratos recurso a recurso (bucket→CMK, Flow Logs→destino y rol,
   CloudTrail→bucket, cobertura completa de lifecycle y deny TLS, matriz CMK→consumidor) hoy los
   aserta `terraform test`; el gate cubre las invariantes genéricas.
+
+### Cierre de la transición (PR 4b-1, B4-01/B4-02)
+
+- La base ya contiene `terraform_gate`: el job `terraform` usa `.security-config/.github/security`
+  como política, fixtures y **código** del gate y del validador `port-variable`, y el job `checkov`
+  ejecuta `run_checkov.py` desde `.security-config/.github/security`. Un PR que debilite una regla del
+  gate, borre un fixture negativo o cambie la política de Checkov se evalúa con la política y el código
+  de la base (`test_trusted_config.py`).
+- `run_checkov.py` exige la forma estructurada (`unsafe_fixtures` con `expected_checks`,
+  `safe_fixtures`, `real_terraform_roots` declarado); se retiró la compatibilidad transitoria.
+- `evaluate_core.validate_trusted_report` rechaza un reporte `terraform-gate` con
+  `policy_source=head-candidate` cuando la política base contiene `terraform_gate`; el publicador
+  (`main`) evalúa con código y política de `main` (checkout `ref: main` en todos los jobs de
+  `security-policy.yml`, verificado por test). `policy_source=head-candidate` queda solo para el
+  bootstrap de una base sin `terraform_gate`.
