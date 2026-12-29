@@ -807,6 +807,265 @@
           "aws_secretsmanager_secret.jwt_signing_key.arn",
           "aws_secretsmanager_secret.auth_account_hmac_key.arn"
         ]
+      },
+      {
+        "address": "module.security_baseline.aws_route53_record.viewer_validation",
+        "fields": [
+          "name",
+          "type",
+          "records"
+        ],
+        "reason": "DNS validation record values are computed by ACM at apply; the validation CNAME references aws_acm_certificate.viewer.domain_validation_options created in the same plan.",
+        "allow_reference": "aws_acm_certificate.viewer.domain_validation_options",
+        "source": {
+          "url": "https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html",
+          "section": "DNS validation"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_acm_certificate_validation.viewer",
+        "fields": [
+          "certificate_arn"
+        ],
+        "reason": "Certificate ARN is computed at apply; the validation resource references aws_acm_certificate.viewer.arn created in the same plan.",
+        "allow_reference": "aws_acm_certificate.viewer.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html",
+          "section": "DNS validation"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_acm_certificate_validation.viewer",
+        "fields": [
+          "validation_record_fqdns"
+        ],
+        "reason": "FQDN is computed at apply; the validation resource references aws_route53_record.viewer_validation.fqdn created in the same plan.",
+        "allow_reference": "aws_route53_record.viewer_validation.fqdn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html",
+          "section": "DNS validation"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_route53_record.origin_validation",
+        "fields": [
+          "name",
+          "type",
+          "records"
+        ],
+        "reason": "DNS validation record values are computed by ACM at apply; the validation CNAME references aws_acm_certificate.origin.domain_validation_options created in the same plan.",
+        "allow_reference": "aws_acm_certificate.origin.domain_validation_options",
+        "source": {
+          "url": "https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html",
+          "section": "DNS validation"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_acm_certificate_validation.origin",
+        "fields": [
+          "certificate_arn"
+        ],
+        "reason": "Certificate ARN is computed at apply; the validation resource references aws_acm_certificate.origin.arn created in the same plan.",
+        "allow_reference": "aws_acm_certificate.origin.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html",
+          "section": "DNS validation"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_acm_certificate_validation.origin",
+        "fields": [
+          "validation_record_fqdns"
+        ],
+        "reason": "FQDN is computed at apply; the validation resource references aws_route53_record.origin_validation.fqdn created in the same plan.",
+        "allow_reference": "aws_route53_record.origin_validation.fqdn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html",
+          "section": "DNS validation"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_lb.main",
+        "fields": [
+          "security_groups"
+        ],
+        "reason": "Security group ID is computed at apply; the ALB references aws_security_group.alb.id created in the same plan.",
+        "allow_reference": "aws_security_group.alb.id",
+        "source": {
+          "url": "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html",
+          "section": "Security groups"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_lb.main",
+        "fields": [
+          "subnets"
+        ],
+        "reason": "Subnet IDs are computed at apply; the ALB references aws_subnet.app created in the same plan.",
+        "allow_reference": "aws_subnet.app",
+        "source": {
+          "url": "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html",
+          "section": "Load balancer attributes"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_lb_listener.https",
+        "fields": [
+          "load_balancer_arn"
+        ],
+        "reason": "Load balancer ARN is computed at apply; the listener references aws_lb.main.arn created in the same plan.",
+        "allow_reference": "aws_lb.main.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-listeners.html",
+          "section": "HTTPS listeners"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_lb_listener.https",
+        "fields": [
+          "certificate_arn"
+        ],
+        "reason": "Certificate ARN is computed at apply; the listener references aws_acm_certificate_validation.origin.certificate_arn created in the same plan.",
+        "allow_reference": "aws_acm_certificate_validation.origin.certificate_arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-listeners.html",
+          "section": "HTTPS listeners"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_lb_listener.https",
+        "fields": [
+          "default_action"
+        ],
+        "reason": "Target group ARN is computed at apply; the listener default action references aws_lb_target_group.app.arn created in the same plan.",
+        "allow_reference": "aws_lb_target_group.app.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-listeners.html",
+          "section": "HTTPS listeners"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_lb_target_group.app",
+        "fields": [
+          "vpc_id"
+        ],
+        "reason": "VPC ID is computed at apply; the target group references aws_vpc.main.id created in the same plan.",
+        "allow_reference": "aws_vpc.main.id",
+        "source": {
+          "url": "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html",
+          "section": "Target group basics"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_ecs_service.app",
+        "fields": [
+          "cluster"
+        ],
+        "reason": "Cluster ID is computed at apply; the service references aws_ecs_cluster.main.id created in the same plan.",
+        "allow_reference": "aws_ecs_cluster.main.id",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service_definition_parameters.html",
+          "section": "Service definition parameters"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_ecs_service.app",
+        "fields": [
+          "task_definition"
+        ],
+        "reason": "Task definition ARN is computed at apply; the service references aws_ecs_task_definition.app.arn created in the same plan.",
+        "allow_reference": "aws_ecs_task_definition.app.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service_definition_parameters.html",
+          "section": "Service definition parameters"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_ecs_service.app",
+        "fields": [
+          "network_configuration"
+        ],
+        "reason": "Subnet and security group IDs are computed at apply; the network configuration references aws_subnet.app and aws_security_group.tasks.id created in the same plan.",
+        "allow_references": [
+          "aws_subnet.app",
+          "aws_security_group.tasks.id"
+        ],
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service_definition_parameters.html",
+          "section": "Service definition parameters"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_ecs_service.app",
+        "fields": [
+          "load_balancer"
+        ],
+        "reason": "Target group ARN is computed at apply; the service load balancer references aws_lb_target_group.app.arn created in the same plan.",
+        "allow_reference": "aws_lb_target_group.app.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service_definition_parameters.html",
+          "section": "Service definition parameters"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront",
+        "fields": [
+          "security_group_id"
+        ],
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.alb.id created in the same plan.",
+        "allow_reference": "aws_security_group.alb.id",
+        "source": {
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html",
+          "section": "Referencing security groups"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_egress_rule.alb_to_tasks_http",
+        "fields": [
+          "security_group_id"
+        ],
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.alb.id created in the same plan.",
+        "allow_reference": "aws_security_group.alb.id",
+        "source": {
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html",
+          "section": "Referencing security groups"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_egress_rule.alb_to_tasks_http",
+        "fields": [
+          "referenced_security_group_id"
+        ],
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan.",
+        "allow_reference": "aws_security_group.tasks.id",
+        "source": {
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html",
+          "section": "Referencing security groups"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_ingress_rule.tasks_http_from_alb",
+        "fields": [
+          "security_group_id"
+        ],
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan.",
+        "allow_reference": "aws_security_group.tasks.id",
+        "source": {
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html",
+          "section": "Referencing security groups"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_vpc_security_group_ingress_rule.tasks_http_from_alb",
+        "fields": [
+          "referenced_security_group_id"
+        ],
+        "reason": "Security group ID is computed at apply; the rule references aws_security_group.alb.id created in the same plan.",
+        "allow_reference": "aws_security_group.alb.id",
+        "source": {
+          "url": "https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html",
+          "section": "Referencing security groups"
+        }
       }
     ]
   }

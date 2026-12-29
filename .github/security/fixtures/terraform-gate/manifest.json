@@ -708,6 +708,66 @@
         "SG_RULE_PREFIX_LIST_NOT_APPROVED"
       ],
       "note": "aws_vpc_security_group_ingress_rule prefix_list_id points to an interface endpoint instead of an approved gateway endpoint"
+    },
+    {
+      "name": "cloudfront-prefix-inline-allowed",
+      "expect": "pass",
+      "expected_rules": [
+      ],
+      "note": "inline aws_security_group ingress TCP/443 from the CloudFront prefix list on the ALB security group is allowed"
+    },
+    {
+      "name": "cloudfront-prefix-sg-rule-allowed",
+      "expect": "pass",
+      "expected_rules": [
+      ],
+      "note": "aws_security_group_rule ingress TCP/443 from the CloudFront prefix list on the ALB security group is allowed"
+    },
+    {
+      "name": "cloudfront-prefix-ingress-rule-allowed",
+      "expect": "pass",
+      "expected_rules": [
+      ],
+      "note": "aws_vpc_security_group_ingress_rule TCP/443 from the CloudFront prefix list on the ALB security group is allowed"
+    },
+    {
+      "name": "cloudfront-prefix-egress-rule-non-cloudfront-allowed",
+      "expect": "pass",
+      "expected_rules": [
+      ],
+      "note": "egress rule form stays valid for approved gateway prefix lists; only the CloudFront prefix list is restricted"
+    },
+    {
+      "name": "cloudfront-prefix-inline-misuse",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+      ],
+      "note": "inline aws_security_group uses the CloudFront prefix list outside the ALB security group"
+    },
+    {
+      "name": "cloudfront-prefix-sg-rule-misuse",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+      ],
+      "note": "aws_security_group_rule uses the CloudFront prefix list on the tasks security group instead of the ALB security group"
+    },
+    {
+      "name": "cloudfront-prefix-ingress-rule-misuse",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+      ],
+      "note": "aws_vpc_security_group_ingress_rule uses the CloudFront prefix list on a port other than TCP/443"
+    },
+    {
+      "name": "cloudfront-prefix-egress-rule-misuse",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+      ],
+      "note": "aws_vpc_security_group_egress_rule uses the CloudFront prefix list as egress"
     }
   ],
   "hcl_root": {
