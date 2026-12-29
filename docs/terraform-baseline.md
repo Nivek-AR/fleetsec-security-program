@@ -404,7 +404,7 @@ IAM:
 | `iam-ecs-log-streams` | rol de ejecución ECS, `AllowEcsTaskLogWrites` | `Resource: <log-group-ecs-app>:*` en política IAM | ninguna (streams del log group de la tarea) | `task_execution_IAM_role.html` |
 
 Además de `Resource: "*"` en key policies (semántica de KMS, documentada aparte y no un patrón de
-ARN), los únicos patrones de ARN con wildcard admitidos en condiciones son dos, y solo se aceptan si
+ARN), los únicos patrones de ARN con wildcard admitidos en condiciones son tres, y solo se aceptan si
 la **declaración completa** coincide con su contexto oficial (Effect, Principal, Action, Resource y
 Condition; el `Sid` es una etiqueta y no se valida). Las condiciones deben ser exactamente las
 documentadas: mismos operadores y claves, sin claves extra y con un solo valor en
@@ -415,7 +415,15 @@ documentadas: mismos operadores y claves, sin claves extra y con un solo valor e
    exactamente `sts:AssumeRole`, sin `Resource`, el patrón en `ArnLike aws:SourceArn` y
    `StringEquals aws:SourceAccount` = cuenta del plan. Fuente:
    `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html`.
-2. **`arn:aws:logs:<región>:<cuenta>:*`** (región y cuenta del plan), solo en `ArnLike
+2. **`arn:aws:ecs:<región>:<cuenta>:*`** (región y cuenta del plan), solo en la trust policy de un
+   rol ECS (`aws_iam_role`, `policy_kind = trust_policy`), con `Effect: Allow`, `Principal Service`
+   exactamente `ecs-tasks.amazonaws.com`, `Action` exactamente `sts:AssumeRole`, sin `Resource`,
+   `StringEquals aws:SourceAccount` = cuenta del plan y `ArnLike aws:SourceArn` = ese patrón; se
+   valida en `validate_condition_arns` y cualquier principal, acción, cuenta o ARN distinto en la
+   trust policy de ECS falla con `ECS_TRUST_POLICY`. AWS documenta que no se puede usar un clúster
+   específico y se usa el comodín de todos los clústeres de la cuenta. Fuente:
+   `https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html`.
+3. **`arn:aws:logs:<región>:<cuenta>:*`** (región y cuenta del plan), solo en `ArnLike
    aws:SourceArn` de declaraciones `Allow` con `Principal Service` exactamente
    `delivery.logs.amazonaws.com` y `StringEquals aws:SourceAccount` = cuenta del plan, en dos
    contextos:

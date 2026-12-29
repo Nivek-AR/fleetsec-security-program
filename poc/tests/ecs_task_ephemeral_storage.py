@@ -22,7 +22,6 @@ Checks:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import secrets
 import socket
@@ -39,7 +38,6 @@ sys.path.insert(0, str(HERE))
 
 from common import SEED_PASSWORD, http  # noqa: E402
 
-EXEC_USER = "fleetsec-ecs-task-user"  # never printed with credentials
 DEFAULT_IMAGE = "fleetsec-ecs-task-fs:local"
 
 
@@ -135,6 +133,8 @@ def main() -> int:
             docker("build", "-f", "docker/Dockerfile.secure", "-t", image, ".", timeout=900, check=True)
 
         config = json.loads(docker("image", "inspect", "--format", "{{json .Config}}", image, check=True).stdout)
+        arch = docker("image", "inspect", "--format", "{{.Architecture}}", image, check=True).stdout.strip()
+        checks.add("image_architecture_matches_x86_64", arch == "amd64", f"architecture={arch}")
         user = str(config.get("User") or "")
         volumes = config.get("Volumes") or {}
         checks.add("image_declares_volumes", "/app/data" in volumes and "/tmp" in volumes, f"volumes={sorted(volumes)}")
