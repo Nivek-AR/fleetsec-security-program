@@ -118,6 +118,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--no-build", action="store_true", help="Fail if the image is absent instead of building another image")
     args = parser.parse_args()
     image = args.image
     checks = Checks()
@@ -128,7 +129,11 @@ def main() -> int:
     ports = [free_port(), free_port()]
     cleanup = True
     try:
-        if args.build or docker("image", "inspect", image).returncode != 0:
+        image_present = docker("image", "inspect", image).returncode == 0
+        if args.no_build:
+            if not image_present:
+                raise RuntimeError(f"image not found and --no-build was requested: {image}")
+        elif args.build or not image_present:
             print("building image", image)
             docker("build", "-f", "docker/Dockerfile.secure", "-t", image, ".", timeout=900, check=True)
 
