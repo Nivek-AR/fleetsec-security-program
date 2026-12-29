@@ -1062,12 +1062,15 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
                 if field not in (entry.get("fields") or []):
                     continue
                 ok = True
-                if entry.get("allow_reference"):
+                required_refs = entry.get("allow_references")
+                if required_refs is None and entry.get("allow_reference"):
+                    required_refs = [entry["allow_reference"]]
+                if required_refs:
                     if field in expressions:
                         refs = collect_references(expressions.get(field))
                     else:
                         refs = collect_references(expressions)
-                    if str(entry["allow_reference"]) not in refs:
+                    if not all(str(reference) in refs for reference in required_refs):
                         ok = False
                 for arg in entry.get("require_unset_arguments") or []:
                     if arg == field and arg in expressions:

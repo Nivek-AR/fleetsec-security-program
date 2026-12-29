@@ -206,7 +206,7 @@ locals {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "KeyAdministration"
+        Sid       = "KeyAdministration4b"
         Effect    = "Allow"
         Principal = { AWS = local.account_root_arn }
         Action    = "kms:*"
@@ -243,7 +243,7 @@ locals {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "KeyAdministration"
+        Sid       = "KeyAdministration4b"
         Effect    = "Allow"
         Principal = { AWS = local.account_root_arn }
         Action    = "kms:*"
@@ -280,7 +280,7 @@ locals {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "KeyAdministration"
+        Sid       = "KeyAdministration4b"
         Effect    = "Allow"
         Principal = { AWS = local.account_root_arn }
         Action    = "kms:*"
@@ -319,7 +319,7 @@ locals {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "KeyAdministration"
+        Sid       = "KeyAdministration4b"
         Effect    = "Allow"
         Principal = { AWS = local.account_root_arn }
         Action    = "kms:*"
@@ -378,7 +378,7 @@ locals {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "KeyAdministration"
+        Sid       = "KeyAdministration4b"
         Effect    = "Allow"
         Principal = { AWS = local.account_root_arn }
         Action    = "kms:*"

@@ -388,9 +388,10 @@ class TerraformJobContractTests(unittest.TestCase):
             "terraform -chdir=infra/staging validate",
             "terraform -chdir=modules/security-baseline test",
             "sudo -n unshare -n -- bash",
-            'steps.policy.outputs.dir }}/terraform_gate.py" --plan terraform-artifacts/plan.json',
+            '--security-dir "${{ steps.gate.outputs.dir }}"',
             "--plan-fixtures",
-            'steps.policy.outputs.dir }}/check_port_variable_checkov.py"',
+            ".security-config/.github/security/check_port_variable_checkov.py",
+            "gate_policy.py --base-security-dir",
         ):
             self.assertIn(token, self.script_text, token)
 
@@ -407,7 +408,7 @@ class TerraformJobContractTests(unittest.TestCase):
         self.assertIn('"terraform_gate" in d', select["run"])
         self.assertIn("source=head-candidate", select["run"])
         self.assertIn("source=base-trusted", select["run"])
-        self.assertNotIn("python .github/security/terraform_gate.py", self.script_text)
+        self.assertIn("gate_policy.py", self.script_text)
 
     def test_checkov_job_runs_trusted_base_script_and_policy(self) -> None:
         workflow_text = (REPO_ROOT / ".github/workflows/security-scan.yml").read_text(encoding="utf-8")
@@ -437,7 +438,7 @@ class TerraformJobContractTests(unittest.TestCase):
         run = step["run"]
         self.assertIn("code=$?", run)
         self.assertIn('--returncode "${code}"', run)
-        self.assertIn('steps.policy.outputs.dir }}/check_port_variable_checkov.py"', run)
+        self.assertIn(".security-config/.github/security/check_port_variable_checkov.py", run)
         self.assertIn("--raw gate-generated/port-variable-checkov-raw.json", run)
         self.assertIn("--output gate-generated/port-variable-checkov.json", run)
         self.assertNotIn("0 if not failed else 1", run)

@@ -419,6 +419,16 @@ jobs:
             echo "source=head-candidate" >> "$GITHUB_OUTPUT"
             echo "::warning::Base branch has no terraform_gate policy yet: running the CANDIDATE gate policy and gate code from this PR (trust-zone transition; becomes authority only with the merge)."
           fi
+      - name: Prepare trusted gate policy (base authoritative, validated additions)
+        id: gate
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.policy.outputs.source }}" = "base-trusted" ]; then
+            python .github/security/gate_policy.py --base-security-dir "${{ steps.policy.outputs.dir }}" --candidate-security-dir .github/security --out gate-config
+            echo "dir=gate-config" >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=${{ steps.policy.outputs.dir }}" >> "$GITHUB_OUTPUT"
+          fi
       - name: Terraform format check
         run: terraform fmt -check -recursive -diff modules/security-baseline infra/staging
       - name: Init providers with readonly lock (only network step)
@@ -462,11 +472,11 @@ jobs:
           code=$?
           set -e
           echo "checkov port-variable real exit code: ${code}"
-          python "${{ steps.policy.outputs.dir }}/check_port_variable_checkov.py" --raw gate-generated/port-variable-checkov-raw.json --returncode "${code}" --output gate-generated/port-variable-checkov.json --stderr gate-generated/port-variable-checkov.err
+          python .security-config/.github/security/check_port_variable_checkov.py --raw gate-generated/port-variable-checkov-raw.json --returncode "${code}" --output gate-generated/port-variable-checkov.json --stderr gate-generated/port-variable-checkov.err
       - name: Run plan gate and gate self-check fixtures
         run: |
           set -euo pipefail
-          python "${{ steps.policy.outputs.dir }}/terraform_gate.py" --plan terraform-artifacts/plan.json --security-dir "${{ steps.policy.outputs.dir }}" --output-dir terraform-report --commit "$SCAN_COMMIT" --policy-source "${{ steps.policy.outputs.source }}" --summary-out terraform-artifacts/plan-summary.json --plan-fixtures --generated-dir gate-generated
+          python .github/security/terraform_gate.py --plan terraform-artifacts/plan.json --security-dir "${{ steps.gate.outputs.dir }}" --output-dir terraform-report --commit "$SCAN_COMMIT" --policy-source "${{ steps.policy.outputs.source }}" --summary-out terraform-artifacts/plan-summary.json --plan-fixtures --generated-dir gate-generated
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

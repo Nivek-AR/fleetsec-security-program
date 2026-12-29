@@ -51,15 +51,20 @@ verifica el contrato de artefactos entre `security-scan.yml` y `policy-evaluator
 
 **Procedencia del código y de los reportes.** Los scanners de `security-scan.yml` ejecutan el código
 del PR (head candidato) con la política de la rama base copiada por `trusted_config.py`; el
-publicador privilegiado re-evalúa los reportes con código y política de `main`. **Desde el PR 4b-1**
-el gate (`terraform_gate.py`), el validador del fixture `port-variable`
-(`check_port_variable_checkov.py`) y el runner de Checkov (`run_checkov.py`) se ejecutan también desde
-`.security-config/.github/security` (código y fixtures de la base) cuando existe configuración base,
-de modo que un PR que debilite una regla, borre un fixture negativo o cambie la política/los skips de
-Checkov se evalúa igual con la política y el código de la base; y `evaluate_core.validate_trusted_report`
-**rechaza** un reporte `terraform-gate` con `policy_source=head-candidate` cuando la política base ya
-contiene `terraform_gate` (B4-02 cerrado; la transición `head-candidate` queda solo para el bootstrap
-sin `terraform_gate` en la base). El reporte de un
+publicador privilegiado re-evalúa los reportes con código y política de `main`. **Desde el PR 4b-1** el
+validador del fixture `port-variable` (`check_port_variable_checkov.py`) y el runner de Checkov
+(`run_checkov.py`) se ejecutan desde `.security-config/.github/security` (código y política de la
+base), de modo que un PR que cambie la política de Checkov o la lista de fixtures/skips se evalúa con
+la base. Para el gate de Terraform, `gate_policy.py` toma la política base como autoritativa (las
+entradas de base no pueden modificarse ni eliminarse) y solo admite adiciones estrictas del candidato
+(nuevas excepciones/tolerancias con identidad nueva, variantes nuevas o superconjunto de reglas
+esperadas), y verifica que el código candidato del gate siga reportando todas las reglas esperadas por
+los fixtures negativos de la base y ningún hallazgo en los positivos; un PR que debilite una regla,
+borre un fixture negativo o cambie la política de Checkov no se autoaprueba. El publicador evalúa con
+código y política de `main`, y `evaluate_core.validate_trusted_report` **rechaza** un reporte
+`terraform-gate` con `policy_source=head-candidate` cuando la política base ya contiene
+`terraform_gate` (B4-02 cerrado; `head-candidate` queda solo para el bootstrap sin `terraform_gate` en
+la base). El reporte de un
 scanner no demuestra por sí mismo la procedencia del código que lo ejecutó: queda como riesgo
 residual **R-07 para todo el pipeline**, con mitigaciones actuales CODEOWNERS sobre `.github/` y
 aprobación posterior al último push (revisión, no garantía técnica) y backlog de alcance de todo el

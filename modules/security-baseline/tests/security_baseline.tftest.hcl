@@ -951,7 +951,7 @@ run "rds_key_policy_conditions" {
   assert {
     condition = one([
       for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Principal.AWS
-      if s.Sid == "KeyAdministration"
+      if s.Sid == "KeyAdministration4b"
     ]) == "arn:aws:iam::111122223333:root"
     error_message = "RDS CMK key administration must stay with the account root"
   }
@@ -997,7 +997,7 @@ run "secrets_key_policy_conditions" {
   assert {
     condition = one([
       for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Principal.AWS
-      if s.Sid == "KeyAdministration"
+      if s.Sid == "KeyAdministration4b"
     ]) == "arn:aws:iam::111122223333:root"
     error_message = "secrets CMK key administration must stay with the account root"
   }
@@ -1047,7 +1047,7 @@ run "ecr_key_policy_conditions" {
   assert {
     condition = one([
       for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Principal.AWS
-      if s.Sid == "KeyAdministration"
+      if s.Sid == "KeyAdministration4b"
     ]) == "arn:aws:iam::111122223333:root"
     error_message = "ECR CMK key administration must stay with the account root"
   }
@@ -1117,7 +1117,7 @@ run "dynamodb_key_policy_conditions" {
   assert {
     condition = one([
       for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Principal.AWS
-      if s.Sid == "KeyAdministration"
+      if s.Sid == "KeyAdministration4b"
     ]) == "arn:aws:iam::111122223333:root"
     error_message = "DynamoDB CMK key administration must stay with the account root"
   }

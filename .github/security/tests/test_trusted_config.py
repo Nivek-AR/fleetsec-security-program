@@ -72,7 +72,7 @@ class TrustedConfigTamperTests(unittest.TestCase):
             self.assertNotEqual(base, head)
 
             env = {
-                **os.environ,
+                **{k: v for k, v in os.environ.items() if k not in ("BASE_SHA", "GITHUB_BASE_SHA", "GITHUB_SHA")},
                 "GITHUB_EVENT_NAME": "pull_request",
                 "GITHUB_BASE_SHA": base,
                 "GITHUB_SHA": head,
@@ -104,8 +104,11 @@ class TrustedConfigTamperTests(unittest.TestCase):
             self.write(repo, ".github/security/policy.json", json.dumps({"terraform_gate": {"version": "v1"}}))
             committed = self.commit(repo, "committed")
             self.write(repo, ".github/security/policy.json", json.dumps({"terraform_gate": {"version": "dirty"}}))
-            env = {**os.environ, "GITHUB_EVENT_NAME": "push", "GITHUB_SHA": committed}
-            env.pop("GITHUB_BASE_SHA", None)
+            env = {
+                **{k: v for k, v in os.environ.items() if k not in ("BASE_SHA", "GITHUB_BASE_SHA", "GITHUB_SHA")},
+                "GITHUB_EVENT_NAME": "push",
+                "GITHUB_SHA": committed,
+            }
             proc = subprocess.run(
                 [sys.executable, str(trusted_config.__file__), "--repo-root", str(repo), "--dest", ".security-config"],
                 cwd=repo,

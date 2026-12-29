@@ -176,7 +176,7 @@ RDS (`aws_security_group.rds`) no tiene reglas de entrada ni de salida.
   (`copy_tags_to_snapshot`). Log group `/aws/rds/instance/fleetsec-staging-pg/postgresql` con retención de
   365 días y cifrado con la CMK `logs`.
 - CMK `rds` (creada en el commit de RDS, su primer consumidor): rotación anual, key policy con
-  `KeyAdministration` para la raíz de la cuenta y `AllowRdsViaService` con `Principal` raíz de la cuenta y
+  `KeyAdministration4b` para la raíz de la cuenta y `AllowRdsViaService` con `Principal` raíz de la cuenta y
   `StringEquals kms:ViaService = rds.us-east-1.amazonaws.com`; sin `Principal AWS "*"`. Fuente: *AWS KMS
   key management* de RDS (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html`):
   RDS actúa en nombre del usuario, que necesita `kms:CreateGrant` y `kms:DescribeKey`, y AWS recomienda
@@ -196,7 +196,7 @@ Git. Sin versión los secretos no son utilizables; antes de un primer arranque r
 (`docs/secrets-policy.md`) y nunca entran al repositorio.
 
 - CMK `secrets` (creada en el commit de los secretos, su primer consumidor): rotación anual y key
-  policy con `KeyAdministration` para la raíz de la cuenta y `AllowSecretsManagerViaService` con
+  policy con `KeyAdministration4b` para la raíz de la cuenta y `AllowSecretsManagerViaService` con
   `Principal` raíz y `StringEquals kms:ViaService = secretsmanager.us-east-1.amazonaws.com`, sin
   `Principal AWS "*"`. Fuente: *Secret encryption and decryption in AWS Secrets Manager → Permissions for
   the KMS key* (`https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-authz`):
@@ -218,7 +218,7 @@ Git. Sin versión los secretos no son utilizables; antes de un primer arranque r
 `latest`: la task definition usa una etiqueta inmutable (`var.image_tag`, validada distinta de `latest`).
 
 - CMK `ecr` (creada en el commit de ECR, su primer consumidor): rotación anual y key policy con
-  `KeyAdministration` para la raíz de la cuenta y `AllowEcrViaService` con `Principal` raíz,
+  `KeyAdministration4b` para la raíz de la cuenta y `AllowEcrViaService` con `Principal` raíz,
   `StringEquals kms:ViaService = ecr.us-east-1.amazonaws.com` y las acciones que ECR requiere
   (`kms:CreateGrant`, `kms:RetireGrant`, `kms:DescribeKey`, `kms:Decrypt`, `kms:GenerateDataKey*`),
   sin `Principal AWS "*"`. Fuente: *Encryption at rest* de Amazon ECR, *Required IAM permissions when
@@ -236,7 +236,7 @@ TTL en el atributo `ttl`, `point_in_time_recovery.enabled = true`,
 `PutItem` y `DeleteItem`, incluidas las escrituras condicionales (`ConditionExpression`).
 
 - CMK `dynamodb` (creada en el commit de DynamoDB, su primer consumidor): rotación anual y key policy
-  con `KeyAdministration` para la raíz de la cuenta y `AllowDynamoDbViaService` con `Principal` raíz,
+  con `KeyAdministration4b` para la raíz de la cuenta y `AllowDynamoDbViaService` con `Principal` raíz,
   `StringEquals kms:ViaService = dynamodb.us-east-1.amazonaws.com` y las acciones que DynamoDB requiere
   al crear y operar la tabla (`kms:CreateGrant`, `kms:DescribeKey`, `kms:GenerateDataKey*`,
   `kms:Decrypt`, `kms:ReEncrypt*`), sin `Principal AWS "*"`. Fuentes: *DynamoDB encryption at rest*
@@ -325,7 +325,7 @@ Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group
   cifrado con la CMK `logs` (`CKV_AWS_223`/`CKV_AWS_224` sin skip), y `managed_storage_configuration`
   con `fargate_ephemeral_storage_kms_key_id = aws_kms_key.ecs.arn`.
 - **CMK `ecs`** (creada en este commit, primer consumidor el clúster/task definition): rotación anual y
-  key policy con `KeyAdministration` para la raíz de la cuenta y las dos declaraciones oficiales de
+  key policy con `KeyAdministration4b` para la raíz de la cuenta y las dos declaraciones oficiales de
   Fargate ephemeral storage (`fargate.amazonaws.com`, `kms:GenerateDataKeyWithoutPlaintext` y
   `kms:CreateGrant` con `StringEquals kms:EncryptionContext:aws:ecs:clusterAccount = <cuenta>` y
   `StringEquals kms:EncryptionContext:aws:ecs:clusterName = fleetsec-staging-cluster`, y
@@ -394,7 +394,8 @@ IAM:
 
 | Id | Dónde | Wildcard admitido | Condiciones | Fuente |
 |---|---|---|---|---|
-| `kms-key-administration` | key policy, `Sid: KeyAdministration` | `Action: kms:*` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `encrypt-log-data-kms.html#cmk-permissions-lg` |
+| `kms-key-administration` | key policy, `Sid: KeyAdministration` (CMK `s3` y `logs` del 4a) | `Action: kms:*` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `encrypt-log-data-kms.html#cmk-permissions-lg` |
+| `kms-key-administration-4b` | key policy, `Sid: KeyAdministration4b` (CMK `rds`, `secrets`, `ecr`, `dynamodb`, `ecs` del 4b-1) | `Action: kms:*`, `expected_uses = 5` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `key-policy-overview.html#key-policy-elements` |
 | `s3-deny-insecure-transport` | bucket policy, `DenyInsecureTransport` (`Effect: Deny`) | `Action: s3:*` y recursos `bucket`/`bucket/*` | `Bool aws:SecureTransport = false` | `example-bucket-policies.html#example-bucket-policies-use-case-HTTP-HTTPS-1` |
 | `s3-cloudtrail-write` | bucket policy, `AWSCloudTrailWrite` | `Resource: arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*` | `s3:x-amz-acl`, `aws:SourceArn` | `create-s3-bucket-policy-for-cloudtrail.html` |
 | `s3-vended-logs-delivery-write` | bucket policy, `AWSLogDeliveryWrite` | `Resource: arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*` | `s3:x-amz-acl`, `aws:SourceAccount`, `ArnLike aws:SourceArn` | `flow-logs-s3-permissions.html` |
@@ -536,9 +537,16 @@ aprobado: `s3` o `dynamodb`), `NAT_NOT_ALLOWED` (prohibición de NAT: ningún `a
 `GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP` (endpoints gateway asociados solo a tablas de ruta Tier app) y
 `RDS_SG_HAS_RULES` (el SG de RDS no tiene reglas inline ni recursos de regla sueltos) y `ECS_TRUST_POLICY` (la trust policy de un rol ECS solo admite `Allow`, `Principal Service ecs-tasks.amazonaws.com`, `Action sts:AssumeRole`, `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn arn:aws:ecs:<region>:<cuenta>:*`; se valida en `validate_condition_arns` para el patrón documentado y rechaza principal, acción, cuenta o ARN distintos).
 
-En CI el job `terraform` ejecuta el gate desde `.security-config/.github/security` (política, fixtures
-y código de la base) cuando la base tiene `terraform_gate`; el evaluador rechaza un reporte
-`terraform-gate` con `policy_source=head-candidate` en ese caso (B4-02). El gate resuelve cada
+En CI el job `terraform`, cuando la base tiene `terraform_gate`, prepara la configuración del gate con
+`.github/security/gate_policy.py`: la política de la base es autoritativa y las entradas nuevas del
+candidato solo se aceptan como **adiciones estrictas** (excepciones de wildcard con id e identidad
+nuevos, tolerancias para pares dirección/campos no cubiertos por la base, variantes nuevas de fixture
+o superconjunto de reglas esperadas en variantes de la base; nada de la base puede modificarse ni
+eliminarse), y el código candidato del gate debe seguir reportando **todas** las reglas esperadas por
+**todos** los fixtures negativos de la base y ningún hallazgo en los positivos (`check_base_rules`). El
+reporte se marca `policy_source=base-trusted` y el evaluador rechaza `policy_source=head-candidate`
+cuando la política base contiene `terraform_gate` (B4-02). Sin `terraform_gate` en la base (bootstrap)
+se usa la política candidata y se registra `head-candidate`. El gate resuelve cada
 instancia del plan contra su configuración base (incluidos `count`/`for_each`,
 índices `[0]`/`[1]`, claves, `count.index`, `each.key`, referencias indexadas y splats) y resuelve
 las referencias de configuración a instancias concretas; nunca empareja por nombre ni por `Tier`, y

@@ -129,7 +129,7 @@ def rds_key_policy() -> dict[str, Any]:
         "Version": "2012-10-17",
         "Statement": [
             {
-                "Sid": "KeyAdministration",
+                "Sid": "KeyAdministration4b",
                 "Effect": "Allow",
                 "Principal": {"AWS": ROOT_ARN},
                 "Action": "kms:*",
@@ -160,7 +160,7 @@ def ecs_key_policy() -> dict[str, Any]:
         "Version": "2012-10-17",
         "Statement": [
             {
-                "Sid": "KeyAdministration",
+                "Sid": "KeyAdministration4b",
                 "Effect": "Allow",
                 "Principal": {"AWS": ROOT_ARN},
                 "Action": "kms:*",
@@ -202,7 +202,7 @@ def dynamodb_key_policy() -> dict[str, Any]:
         "Version": "2012-10-17",
         "Statement": [
             {
-                "Sid": "KeyAdministration",
+                "Sid": "KeyAdministration4b",
                 "Effect": "Allow",
                 "Principal": {"AWS": ROOT_ARN},
                 "Action": "kms:*",
@@ -308,7 +308,7 @@ def ecr_key_policy() -> dict[str, Any]:
         "Version": "2012-10-17",
         "Statement": [
             {
-                "Sid": "KeyAdministration",
+                "Sid": "KeyAdministration4b",
                 "Effect": "Allow",
                 "Principal": {"AWS": ROOT_ARN},
                 "Action": "kms:*",
@@ -340,7 +340,7 @@ def secrets_key_policy() -> dict[str, Any]:
         "Version": "2012-10-17",
         "Statement": [
             {
-                "Sid": "KeyAdministration",
+                "Sid": "KeyAdministration4b",
                 "Effect": "Allow",
                 "Principal": {"AWS": ROOT_ARN},
                 "Action": "kms:*",
