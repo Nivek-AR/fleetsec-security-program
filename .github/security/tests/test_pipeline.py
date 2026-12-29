@@ -683,8 +683,53 @@ class CheckovRunnerTests(unittest.TestCase):
         )
         with self.assertRaises(common.PipelineError):
             evaluate_core.validate_trusted_report(job, head_candidate, "a" * 40, self.policy)
-        base_trusted = {**head_candidate, "metadata": {"status": "clean", "policy_source": "base-trusted"}}
+        base_trusted = {**head_candidate, "metadata": {"status": "clean", "policy_source": "base-trusted", "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []}, "gate_policy_source": "base"}}
         self.assertIs(evaluate_core.validate_trusted_report(job, base_trusted, "a" * 40, self.policy), base_trusted)
+        with_additions = {
+            **head_candidate,
+            "metadata": {
+                "status": "clean",
+                "policy_source": "base-trusted-with-candidate-additions",
+                "gate_policy_source": "base",
+                "policy_additions": {
+                    "wildcard_exceptions": [
+                        {
+                            "id": "added-exception",
+                            "resource_type": "aws_iam_role_policy",
+                            "policy_kind": "iam_policy",
+                            "sid": "AllowEcrAuthorizationToken",
+                            "effect": "Allow",
+                            "actions": ["ecr:GetAuthorizationToken"],
+                            "resources": ["*"],
+                            "reason": "documented",
+                            "source": {
+                                "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+                                "section": "Amazon ECR permissions",
+                            },
+                        }
+                    ],
+                    "tolerated_unknowns": [],
+                },
+            },
+        }
+        self.assertIs(
+            evaluate_core.validate_trusted_report(job, with_additions, "a" * 40, self.policy), with_additions
+        )
+        mislabelled = {
+            **with_additions,
+            "metadata": {**with_additions["metadata"], "policy_source": "base-trusted"},
+        }
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(job, mislabelled, "a" * 40, self.policy)
+        empty_additions = {
+            **with_additions,
+            "metadata": {
+                **with_additions["metadata"],
+                "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []},
+            },
+        }
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(job, empty_additions, "a" * 40, self.policy)
         without_gate = dict(self.policy)
         without_gate.pop("terraform_gate")
         self.assertIs(
@@ -700,7 +745,12 @@ class CheckovRunnerTests(unittest.TestCase):
             blocking=[],
             complete=True,
             errors=[],
-            metadata={"status": "clean"},
+            metadata={
+                "status": "clean",
+                "policy_source": "base-trusted",
+                "gate_policy_source": "base",
+                "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []},
+            },
         )
         self.assertIs(
             evaluate_core.validate_trusted_report({"tool": "terraform-gate"}, report, "a" * 40, self.policy), report

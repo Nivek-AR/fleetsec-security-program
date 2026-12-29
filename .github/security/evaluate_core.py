@@ -134,10 +134,24 @@ def validate_trusted_report(
             raise PipelineError("checkov fixture report has failing cases")
     elif tool == "terraform-gate":
         metadata = report.get("metadata") or {}
-        if policy.get("terraform_gate") is not None and metadata.get("policy_source") == "head-candidate":
+        policy_source = metadata.get("policy_source")
+        if policy_source not in ("base-trusted", "base-trusted-with-candidate-additions", "head-candidate"):
+            raise PipelineError("terraform gate report has an unknown policy_source")
+        if policy.get("terraform_gate") is not None and policy_source == "head-candidate":
             raise PipelineError(
                 "terraform gate report uses the head-candidate policy while the base policy contains terraform_gate"
             )
+        additions = metadata.get("policy_additions")
+        if not isinstance(additions, dict):
+            additions = {}
+        added_exceptions = additions.get("wildcard_exceptions") or []
+        added_tolerances = additions.get("tolerated_unknowns") or []
+        if not isinstance(added_exceptions, list) or not isinstance(added_tolerances, list):
+            raise PipelineError("terraform gate policy_additions has an invalid shape")
+        if policy_source == "base-trusted" and (added_exceptions or added_tolerances):
+            raise PipelineError("terraform gate report lists candidate policy additions under policy_source=base-trusted")
+        if policy_source == "base-trusted-with-candidate-additions" and not (added_exceptions or added_tolerances):
+            raise PipelineError("terraform gate report claims candidate additions without listing any addition")
         if metadata.get("status") not in ("clean", "findings"):
             raise PipelineError("terraform gate status is not classified")
     return report

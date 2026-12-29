@@ -32,6 +32,7 @@ RDS_MONITORING_ROLE = f"{PREFIX}-rds-monitoring"
 RDS_LOG_GROUP = f"/aws/rds/instance/{RDS_IDENTIFIER}/postgresql"
 RDS_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{RDS_LOG_GROUP}"
 RDS_MONITORING_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{RDS_MONITORING_ROLE}"
+RDS_INSTANCE_ARN = f"arn:aws:rds:{REGION}:{ACCOUNT}:db:{RDS_IDENTIFIER}"
 RDS_SERVICE_ENDPOINT = f"rds.{REGION}.amazonaws.com"
 SECRETS_ENDPOINT = f"secretsmanager.{REGION}.amazonaws.com"
 ECR_ENDPOINT = f"ecr.{REGION}.amazonaws.com"
@@ -135,22 +136,6 @@ def rds_key_policy() -> dict[str, Any]:
                 "Action": "kms:*",
                 "Resource": "*",
             },
-            {
-                "Sid": "AllowRdsViaService",
-                "Effect": "Allow",
-                "Principal": {"AWS": ROOT_ARN},
-                "Action": [
-                    "kms:CreateGrant",
-                    "kms:Decrypt",
-                    "kms:DescribeKey",
-                    "kms:GenerateDataKey",
-                    "kms:GenerateDataKeyWithoutPlaintext",
-                    "kms:ReEncryptFrom",
-                    "kms:ReEncryptTo",
-                ],
-                "Resource": "*",
-                "Condition": {"StringEquals": {"kms:ViaService": RDS_SERVICE_ENDPOINT}},
-            },
         ],
     }
 
@@ -209,31 +194,16 @@ def dynamodb_key_policy() -> dict[str, Any]:
                 "Resource": "*",
             },
             {
-                "Sid": "AllowDynamoDbViaService",
-                "Effect": "Allow",
-                "Principal": {"AWS": ROOT_ARN},
-                "Action": [
-                    "kms:CreateGrant",
-                    "kms:Decrypt",
-                    "kms:DescribeKey",
-                    "kms:GenerateDataKey",
-                    "kms:GenerateDataKeyWithoutPlaintext",
-                    "kms:ReEncryptFrom",
-                    "kms:ReEncryptTo",
-                ],
-                "Resource": "*",
-                "Condition": {"StringEquals": {"kms:ViaService": DYNAMODB_ENDPOINT}},
-            },
-            {
                 "Sid": "AllowTaskRoleTableUse",
                 "Effect": "Allow",
                 "Principal": {"AWS": ECS_TASK_ROLE_ARN},
-                "Action": ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey"],
+                "Action": ["kms:Decrypt"],
                 "Resource": "*",
                 "Condition": {
                     "StringEquals": {
                         "kms:ViaService": DYNAMODB_ENDPOINT,
                         "kms:EncryptionContext:aws:dynamodb:tableName": DYNAMODB_TABLE,
+                        "kms:EncryptionContext:aws:dynamodb:subscriberId": ACCOUNT,
                     }
                 },
             },
@@ -314,23 +284,6 @@ def ecr_key_policy() -> dict[str, Any]:
                 "Action": "kms:*",
                 "Resource": "*",
             },
-            {
-                "Sid": "AllowEcrViaService",
-                "Effect": "Allow",
-                "Principal": {"AWS": ROOT_ARN},
-                "Action": [
-                    "kms:CreateGrant",
-                    "kms:Decrypt",
-                    "kms:DescribeKey",
-                    "kms:GenerateDataKey",
-                    "kms:GenerateDataKeyWithoutPlaintext",
-                    "kms:ReEncryptFrom",
-                    "kms:ReEncryptTo",
-                    "kms:RetireGrant",
-                ],
-                "Resource": "*",
-                "Condition": {"StringEquals": {"kms:ViaService": ECR_ENDPOINT}},
-            },
         ],
     }
 
@@ -345,22 +298,6 @@ def secrets_key_policy() -> dict[str, Any]:
                 "Principal": {"AWS": ROOT_ARN},
                 "Action": "kms:*",
                 "Resource": "*",
-            },
-            {
-                "Sid": "AllowSecretsManagerViaService",
-                "Effect": "Allow",
-                "Principal": {"AWS": ROOT_ARN},
-                "Action": [
-                    "kms:Decrypt",
-                    "kms:DescribeKey",
-                    "kms:Encrypt",
-                    "kms:GenerateDataKey",
-                    "kms:GenerateDataKeyWithoutPlaintext",
-                    "kms:ReEncryptFrom",
-                    "kms:ReEncryptTo",
-                ],
-                "Resource": "*",
-                "Condition": {"StringEquals": {"kms:ViaService": SECRETS_ENDPOINT}},
             },
         ],
     }
@@ -870,8 +807,12 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
                         {
                             "Sid": "RdsEnhancedMonitoringAssumeRole",
                             "Effect": "Allow",
-                            "Principal": {"Service": "rds.amazonaws.com"},
+                            "Principal": {"Service": "monitoring.rds.amazonaws.com"},
                             "Action": "sts:AssumeRole",
+                            "Condition": {
+                                "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                                "ArnEquals": {"aws:SourceArn": RDS_INSTANCE_ARN},
+                            },
                         }
                     ],
                 },
@@ -1621,9 +1562,11 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
                 "from_port": 443,
                 "to_port": 443,
                 "protocol": "tcp",
-                "security_groups": ["sg-0123456789abcdef0"],
-                "cidr_blocks": None,
-                "ipv6_cidr_blocks": None,
+                "security_groups": [],
+                "self": True,
+                "prefix_list_ids": [],
+                "cidr_blocks": [],
+                "ipv6_cidr_blocks": [],
             }
         ]
         change["change"]["after_unknown"].pop("ingress", None)
@@ -2518,9 +2461,11 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
                 "from_port": 5432,
                 "to_port": 5432,
                 "protocol": "tcp",
-                "security_groups": ["sg-0123456789abcdef0"],
-                "cidr_blocks": None,
-                "ipv6_cidr_blocks": None,
+                "security_groups": [],
+                "self": True,
+                "prefix_list_ids": [],
+                "cidr_blocks": [],
+                "ipv6_cidr_blocks": [],
             }
         ]
     elif variant in (
@@ -2543,6 +2488,209 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
                 f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{PREFIX}-cluster"
             )
         role["change"]["after"]["assume_role_policy"] = json.dumps(document, sort_keys=True)
+    elif variant == "service-trust-missing-source-account":
+        change = find("aws_iam_role.rds_monitoring")
+        policy = json.loads(change["change"]["after"]["assume_role_policy"])
+        policy["Statement"][0]["Condition"].pop("StringEquals", None)
+        change["change"]["after"]["assume_role_policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "sg-rule-inline-cidr":
+        changes.append(
+            _change(
+                "aws_security_group.unsafe_inline_cidr",
+                "aws_security_group",
+                {
+                    "name": "unsafe-inline-cidr",
+                    "ingress": [
+                        {
+                            "from_port": 443,
+                            "to_port": 443,
+                            "protocol": "tcp",
+                            "cidr_blocks": ["10.20.0.0/24"],
+                            "ipv6_cidr_blocks": [],
+                            "security_groups": [],
+                            "prefix_list_ids": [],
+                            "self": False,
+                        }
+                    ],
+                    "egress": [],
+                },
+                {"id": True, "arn": True, "vpc_id": True},
+            )
+        )
+        configs["aws_security_group.unsafe_inline_cidr"] = _config(
+            "aws_security_group.unsafe_inline_cidr",
+            "aws_security_group",
+            {"ingress": [{"cidr_blocks": {"constant_value": ["10.20.0.0/24"]}}]},
+        )
+    elif variant == "sg-rule-inline-target-not-sg":
+        changes.append(
+            _change(
+                "aws_security_group.unsafe_inline_target",
+                "aws_security_group",
+                {
+                    "name": "unsafe-inline-target",
+                    "ingress": [
+                        {
+                            "from_port": 443,
+                            "to_port": 443,
+                            "protocol": "tcp",
+                            "cidr_blocks": [],
+                            "ipv6_cidr_blocks": [],
+                            "security_groups": ["vpce-0123456789abcdef0"],
+                            "prefix_list_ids": [],
+                            "self": False,
+                        }
+                    ],
+                    "egress": [],
+                },
+                {"id": True, "arn": True, "vpc_id": True},
+            )
+        )
+        configs["aws_security_group.unsafe_inline_target"] = _config(
+            "aws_security_group.unsafe_inline_target",
+            "aws_security_group",
+            {
+                "ingress": [
+                    {
+                        "security_groups": {
+                            "references": ["aws_vpc_endpoint.s3.id", "aws_vpc_endpoint.s3"]
+                        }
+                    }
+                ]
+            },
+        )
+    elif variant == "sg-rule-inline-prefix-list-not-approved":
+        changes.append(
+            _change(
+                "aws_security_group.unsafe_inline_prefix",
+                "aws_security_group",
+                {
+                    "name": "unsafe-inline-prefix",
+                    "ingress": [],
+                    "egress": [
+                        {
+                            "from_port": 443,
+                            "to_port": 443,
+                            "protocol": "tcp",
+                            "cidr_blocks": [],
+                            "ipv6_cidr_blocks": [],
+                            "security_groups": [],
+                            "prefix_list_ids": ["pl-0123456789abcdef0"],
+                            "self": False,
+                        }
+                    ],
+                },
+                {"id": True, "arn": True, "vpc_id": True},
+            )
+        )
+        configs["aws_security_group.unsafe_inline_prefix"] = _config(
+            "aws_security_group.unsafe_inline_prefix",
+            "aws_security_group",
+            {
+                "egress": [
+                    {
+                        "prefix_list_ids": {
+                            "references": [
+                                "aws_vpc_endpoint.ecr_api.prefix_list_id",
+                                "aws_vpc_endpoint.ecr_api",
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+    elif variant in (
+        "sg-rule-resource-cidr",
+        "sg-rule-resource-target-not-sg",
+        "sg-rule-resource-prefix-list-not-approved",
+    ):
+        after = {
+            "type": "egress",
+            "from_port": 443,
+            "to_port": 443,
+            "protocol": "tcp",
+            "cidr_blocks": [],
+            "ipv6_cidr_blocks": [],
+            "security_group_id": "sg-0123456789abcdef0",
+            "source_security_group_id": None,
+            "prefix_list_ids": [],
+            "self": False,
+        }
+        expressions = {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+        }
+        if variant == "sg-rule-resource-cidr":
+            after["cidr_blocks"] = ["10.20.0.0/24"]
+            expressions["cidr_blocks"] = {"constant_value": ["10.20.0.0/24"]}
+        elif variant == "sg-rule-resource-target-not-sg":
+            after["source_security_group_id"] = "vpce-0123456789abcdef0"
+            expressions["source_security_group_id"] = {
+                "references": ["aws_vpc_endpoint.s3.id", "aws_vpc_endpoint.s3"]
+            }
+        else:
+            after["prefix_list_ids"] = ["pl-0123456789abcdef0"]
+            expressions["prefix_list_ids"] = {
+                "references": [
+                    "aws_vpc_endpoint.ecr_api.prefix_list_id",
+                    "aws_vpc_endpoint.ecr_api",
+                ]
+            }
+        changes.append(
+            _change(
+                "aws_security_group_rule.unsafe",
+                "aws_security_group_rule",
+                after,
+                {"id": True, "arn": True},
+            )
+        )
+        configs["aws_security_group_rule.unsafe"] = _config(
+            "aws_security_group_rule.unsafe",
+            "aws_security_group_rule",
+            expressions,
+        )
+    elif variant in (
+        "sg-rule-ingress-cidr",
+        "sg-rule-ingress-target-not-sg",
+        "sg-rule-ingress-prefix-list-not-approved",
+    ):
+        after = {
+            "from_port": 443,
+            "to_port": 443,
+            "ip_protocol": "tcp",
+            "security_group_id": "sg-0123456789abcdef0",
+        }
+        expressions = {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+        }
+        if variant == "sg-rule-ingress-cidr":
+            after["cidr_ipv4"] = "10.20.0.0/24"
+            expressions["cidr_ipv4"] = {"constant_value": "10.20.0.0/24"}
+        elif variant == "sg-rule-ingress-target-not-sg":
+            after["referenced_security_group_id"] = "vpce-0123456789abcdef0"
+            expressions["referenced_security_group_id"] = {
+                "references": ["aws_vpc_endpoint.s3.id", "aws_vpc_endpoint.s3"]
+            }
+        else:
+            after["prefix_list_id"] = "pl-0123456789abcdef0"
+            expressions["prefix_list_id"] = {
+                "references": [
+                    "aws_vpc_endpoint.ecr_api.prefix_list_id",
+                    "aws_vpc_endpoint.ecr_api",
+                ]
+            }
+        changes.append(
+            _change(
+                "aws_vpc_security_group_ingress_rule.unsafe",
+                "aws_vpc_security_group_ingress_rule",
+                after,
+                {"id": True, "arn": True, "security_group_rule_id": True},
+            )
+        )
+        configs["aws_vpc_security_group_ingress_rule.unsafe"] = _config(
+            "aws_vpc_security_group_ingress_rule.unsafe",
+            "aws_vpc_security_group_ingress_rule",
+            expressions,
+        )
     else:
         raise KeyError(f"unknown gate fixture variant: {variant}")
 

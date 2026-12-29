@@ -30,7 +30,28 @@ def _norm(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def merge_gate_policy(base_gate: dict[str, Any], candidate_gate: dict[str, Any]) -> dict[str, Any]:
+def _official_reason(entry: dict[str, Any]) -> bool:
+    reason = entry.get("reason")
+    return isinstance(reason, str) and bool(reason.strip())
+
+
+def _official_source(entry: dict[str, Any]) -> bool:
+    source = entry.get("source")
+    if not isinstance(source, dict):
+        return False
+    url = source.get("url")
+    section = source.get("section")
+    return (
+        isinstance(url, str)
+        and url.startswith("https://docs.aws.amazon.com/")
+        and isinstance(section, str)
+        and bool(section.strip())
+    )
+
+
+def merge_gate_policy_with_details(
+    base_gate: dict[str, Any], candidate_gate: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
     if base_gate.get("fixtures_manifest") != candidate_gate.get("fixtures_manifest"):
         raise PipelineError("candidate must not change fixtures_manifest")
     base_exceptions = list(base_gate.get("wildcard_exceptions") or [])
@@ -52,6 +73,13 @@ def merge_gate_policy(base_gate: dict[str, Any], candidate_gate: dict[str, Any])
             raise PipelineError("candidate wildcard exception is missing id")
         if not isinstance(entry.get("expected_uses"), int):
             raise PipelineError(f"candidate wildcard exception {exc_id} must declare integer expected_uses")
+        if not _official_reason(entry):
+            raise PipelineError(f"candidate wildcard exception {exc_id} must declare a non-empty reason")
+        if not _official_source(entry):
+            raise PipelineError(
+                f"candidate wildcard exception {exc_id} must declare an official source with an "
+                "https://docs.aws.amazon.com/ URL and section"
+            )
         identity = _norm({field: entry.get(field) for field in EXCEPTION_FIELDS})
         if identity in seen_identities:
             raise PipelineError(f"candidate wildcard exception {exc_id} duplicates an existing exception identity")
@@ -83,9 +111,21 @@ def merge_gate_policy(base_gate: dict[str, Any], candidate_gate: dict[str, Any])
             raise PipelineError(
                 "candidate tolerance must not add another tolerance for an address/fields pair already covered"
             )
+        if not _official_reason(entry):
+            raise PipelineError(
+                f"candidate tolerated unknown for {entry.get('address')} must declare a non-empty reason"
+            )
         seen_pairs.add(pair)
         added_tolerances.append(entry)
     merged["tolerated_unknowns"] = base_tolerances + added_tolerances
+    return merged, {
+        "wildcard_exceptions": copy.deepcopy(added_exceptions),
+        "tolerated_unknowns": copy.deepcopy(added_tolerances),
+    }
+
+
+def merge_gate_policy(base_gate: dict[str, Any], candidate_gate: dict[str, Any]) -> dict[str, Any]:
+    merged, _details = merge_gate_policy_with_details(base_gate, candidate_gate)
     return merged
 
 
@@ -155,11 +195,17 @@ def check_base_rules(base_security_dir: Path, candidate_security_dir: Path, base
             )
 
 
-def prepare(base_security_dir: Path, candidate_security_dir: Path, out_dir: Path) -> str:
+def prepare_detailed(
+    base_security_dir: Path, candidate_security_dir: Path, out_dir: Path
+) -> tuple[str, dict[str, list[dict[str, Any]]]]:
     base_policy = load_policy(base_security_dir)
     candidate_policy = load_policy(candidate_security_dir)
     base_gate = base_policy.get("terraform_gate")
     candidate_gate = candidate_policy.get("terraform_gate")
+    additions: dict[str, list[dict[str, Any]]] = {
+        "wildcard_exceptions": [],
+        "tolerated_unknowns": [],
+    }
     if base_gate is None:
         if candidate_gate is None:
             raise PipelineError("neither base nor candidate policy has a terraform_gate section")
@@ -167,10 +213,14 @@ def prepare(base_security_dir: Path, candidate_security_dir: Path, out_dir: Path
         manifest_rel = str(candidate_gate.get("fixtures_manifest") or "fixtures/terraform-gate/manifest.json")
         manifest = json.loads((candidate_security_dir / manifest_rel).read_text(encoding="utf-8"))
         source = "head-candidate"
+        additions = {
+            "wildcard_exceptions": copy.deepcopy(list(candidate_gate.get("wildcard_exceptions") or [])),
+            "tolerated_unknowns": copy.deepcopy(list(candidate_gate.get("tolerated_unknowns") or [])),
+        }
     else:
         if candidate_gate is None:
             raise PipelineError("candidate policy has no terraform_gate section")
-        merged_gate = merge_gate_policy(base_gate, candidate_gate)
+        merged_gate, additions = merge_gate_policy_with_details(base_gate, candidate_gate)
         manifest_rel = str(candidate_gate.get("fixtures_manifest") or "fixtures/terraform-gate/manifest.json")
         base_manifest = json.loads(
             (base_security_dir / str(base_gate.get("fixtures_manifest") or manifest_rel)).read_text(encoding="utf-8")
@@ -180,13 +230,79 @@ def prepare(base_security_dir: Path, candidate_security_dir: Path, out_dir: Path
         check_base_rules(base_security_dir, candidate_security_dir, base_manifest)
         merged_policy = copy.deepcopy(base_policy)
         merged_policy["terraform_gate"] = merged_gate
-        source = "base-trusted"
+        if additions["wildcard_exceptions"] or additions["tolerated_unknowns"]:
+            source = "base-trusted-with-candidate-additions"
+        else:
+            source = "base-trusted"
     out_dir.mkdir(parents=True, exist_ok=True)
     atomic_write_json(out_dir / "policy.json", merged_policy)
     manifest_path = out_dir / manifest_rel
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_json(manifest_path, manifest)
+    return source, additions
+
+
+def prepare(
+    base_security_dir: Path,
+    candidate_security_dir: Path,
+    out_dir: Path,
+    metadata_out: Path | None = None,
+) -> str:
+    source, additions = prepare_detailed(base_security_dir, candidate_security_dir, out_dir)
+    if metadata_out is not None:
+        atomic_write_json(
+            metadata_out,
+            {
+                "policy_source": source,
+                "gate_policy_source": "unspecified",
+                "added_wildcard_exceptions": additions["wildcard_exceptions"],
+                "added_tolerated_unknowns": additions["tolerated_unknowns"],
+            },
+        )
     return source
+
+
+def render_summary(metadata: dict[str, Any]) -> str:
+    lines = [
+        "## Terraform gate policy preparation",
+        "",
+        f"- gate_policy_source: `{metadata.get('gate_policy_source', 'unspecified')}`",
+        f"- policy_source: `{metadata.get('policy_source', 'unspecified')}`",
+    ]
+    exceptions = metadata.get("added_wildcard_exceptions") or []
+    tolerances = metadata.get("added_tolerated_unknowns") or []
+    if exceptions:
+        lines.append("")
+        lines.append("### Added wildcard exceptions")
+        for entry in exceptions:
+            source = entry.get("source") if isinstance(entry.get("source"), dict) else {}
+            actions = ", ".join(str(a) for a in entry.get("actions") or [])
+            resources = ", ".join(str(r) for r in entry.get("resources") or [])
+            lines.append(
+                f"- `{entry.get('id')}` | resource_type: `{entry.get('resource_type')}` | "
+                f"policy_kind: `{entry.get('policy_kind')}` | Sid: `{entry.get('sid')}` | "
+                f"Effect: `{entry.get('effect')}` | actions: `{actions}` | resources: `{resources}` | "
+                f"reason: {entry.get('reason')} | source: {source.get('url')} ({source.get('section')})"
+            )
+    if tolerances:
+        lines.append("")
+        lines.append("### Added tolerated unknowns")
+        for entry in tolerances:
+            fields = ", ".join(str(f) for f in entry.get("fields") or [])
+            source = entry.get("source") if isinstance(entry.get("source"), dict) else {}
+            if source:
+                source_text = f"{source.get('url')} ({source.get('section')})"
+            else:
+                source_text = "n/d (formato base de tolerancias: solo razón)"
+            lines.append(
+                f"- `{entry.get('address')}` | fields: `{fields}` | reason: {entry.get('reason')} | "
+                f"source: {source_text}"
+            )
+    if not exceptions and not tolerances:
+        lines.append("")
+        lines.append("No candidate policy additions; the base-trusted policy is used unchanged.")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def main() -> int:
@@ -194,17 +310,36 @@ def main() -> int:
     parser.add_argument("--base-security-dir", required=True)
     parser.add_argument("--candidate-security-dir", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--metadata-out", default=None)
+    parser.add_argument("--summary-out", default=None)
+    parser.add_argument("--gate-policy-source", default="unspecified")
     args = parser.parse_args()
     try:
-        source = prepare(
+        source, additions = prepare_detailed(
             Path(args.base_security_dir).resolve(),
             Path(args.candidate_security_dir).resolve(),
             Path(args.out).resolve(),
         )
+        metadata = {
+            "policy_source": source,
+            "gate_policy_source": args.gate_policy_source,
+            "added_wildcard_exceptions": additions["wildcard_exceptions"],
+            "added_tolerated_unknowns": additions["tolerated_unknowns"],
+        }
+        if args.metadata_out:
+            atomic_write_json(Path(args.metadata_out).resolve(), metadata)
+        if args.summary_out:
+            summary_path = Path(args.summary_out).resolve()
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            summary_path.write_text(render_summary(metadata), encoding="utf-8")
     except Exception as exc:  # noqa: BLE001
         print(f"gate policy preparation failed: {type(exc).__name__}: {str(exc)[:300]}", file=sys.stderr)
         return 1
-    print(f"gate policy source={source} out={args.out}")
+    print(
+        f"gate policy source={source} gate_policy_source={args.gate_policy_source} "
+        f"additions={len(additions['wildcard_exceptions']) + len(additions['tolerated_unknowns'])} "
+        f"out={args.out}"
+    )
     return 0
 
 

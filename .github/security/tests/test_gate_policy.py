@@ -61,6 +61,11 @@ class GatePolicyMergeTests(unittest.TestCase):
                     "resources": ["*"],
                     "conditions": None,
                     "expected_uses": 1,
+                    "reason": "documented official exception",
+                    "source": {
+                        "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+                        "section": "Amazon ECR permissions",
+                    },
                 }
             ],
             tolerated_unknowns=gate_policy_doc()["tolerated_unknowns"]
@@ -69,7 +74,7 @@ class GatePolicyMergeTests(unittest.TestCase):
                     "address": "module.m.aws_db_instance.main",
                     "fields": ["kms_key_id"],
                     "allow_reference": "aws_kms_key.rds.arn",
-                    "reason": "new",
+                    "reason": "new tolerance",
                 }
             ],
         )
@@ -128,6 +133,62 @@ class GatePolicyMergeTests(unittest.TestCase):
         candidate["wildcard_exceptions"] = gate_policy_doc()["wildcard_exceptions"] + [new, dict(new, id="other")]
         with self.assertRaises(common.PipelineError):
             gate_policy.merge_gate_policy(gate_policy_doc(), candidate)
+
+
+    def test_added_exception_requires_reason_and_official_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            base, candidate = GateBaseRuleRegressionTests().build_tree(
+                tmp,
+                "def evaluate_plan(plan, cfg):\n    return {'findings': []}\n",
+            )
+            (candidate / "fixtures").mkdir(parents=True, exist_ok=True)
+            (candidate / "fixtures" / "manifest.json").write_text(
+                (base / "fixtures" / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            base_policy = json.loads((base / "policy.json").read_text(encoding="utf-8"))
+            candidate_policy = json.loads((base / "policy.json").read_text(encoding="utf-8"))
+            exception = {
+                "id": "added-exception",
+                "resource_type": "aws_iam_role_policy",
+                "policy_kind": "iam_policy",
+                "sid": "AllowEcrAuthorizationToken",
+                "effect": "Allow",
+                "actions": ["ecr:GetAuthorizationToken"],
+                "resources": ["*"],
+                "conditions": None,
+                "expected_uses": 1,
+                "reason": "added rationale",
+                "source": {
+                    "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+                    "section": "Amazon ECR permissions",
+                },
+            }
+            candidate_policy["terraform_gate"]["wildcard_exceptions"] = [exception]
+            (candidate / "policy.json").write_text(json.dumps(candidate_policy), encoding="utf-8")
+            without_reason = dict(exception)
+            without_reason.pop("reason")
+            candidate_policy["terraform_gate"]["wildcard_exceptions"] = [without_reason]
+            (candidate / "policy.json").write_text(json.dumps(candidate_policy), encoding="utf-8")
+            with self.assertRaises(common.PipelineError):
+                gate_policy.merge_gate_policy(base_policy["terraform_gate"], candidate_policy["terraform_gate"])
+            without_source = dict(exception)
+            without_source.pop("source")
+            candidate_policy["terraform_gate"]["wildcard_exceptions"] = [without_source]
+            (candidate / "policy.json").write_text(json.dumps(candidate_policy), encoding="utf-8")
+            with self.assertRaises(common.PipelineError):
+                gate_policy.merge_gate_policy(base_policy["terraform_gate"], candidate_policy["terraform_gate"])
+            bad_source = dict(
+                exception,
+                source={"url": "https://example.com/not-official", "section": "x"},
+            )
+            candidate_policy["terraform_gate"]["wildcard_exceptions"] = [bad_source]
+            with self.assertRaises(common.PipelineError):
+                gate_policy.merge_gate_policy(base_policy["terraform_gate"], candidate_policy["terraform_gate"])
+            candidate_policy["terraform_gate"]["wildcard_exceptions"] = [exception]
+            (candidate / "policy.json").write_text(json.dumps(candidate_policy), encoding="utf-8")
+            merged = gate_policy.merge_gate_policy(base_policy["terraform_gate"], candidate_policy["terraform_gate"])
+            self.assertEqual(merged["wildcard_exceptions"], [exception])
 
 
 class GateManifestMergeTests(unittest.TestCase):
@@ -288,6 +349,72 @@ class GatePolicyPrepareTests(unittest.TestCase):
             source = gate_policy.prepare(base, candidate, out)
             self.assertEqual(source, "head-candidate")
             self.assertEqual(json.loads((out / "policy.json").read_text(encoding="utf-8"))["checkov"]["version"], "3.4.17")
+
+    def test_candidate_additions_are_labelled_and_listed_never_base_trusted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            base, candidate = GateBaseRuleRegressionTests().build_tree(
+                tmp,
+                "def evaluate_plan(plan, cfg):\n    if plan['variant'] == 'sg-open':\n        return {'findings': [{'rule': 'SG_OPEN_WORLD'}]}\n    return {'findings': []}\n",
+            )
+            (candidate / "fixtures").mkdir(parents=True, exist_ok=True)
+            (candidate / "fixtures" / "manifest.json").write_text(
+                (base / "fixtures" / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            base_policy = json.loads((base / "policy.json").read_text(encoding="utf-8"))
+            candidate_policy = json.loads((base / "policy.json").read_text(encoding="utf-8"))
+            exception = {
+                "id": "added-exception",
+                "resource_type": "aws_iam_role_policy",
+                "policy_kind": "iam_policy",
+                "sid": "AllowEcrAuthorizationToken",
+                "effect": "Allow",
+                "actions": ["ecr:GetAuthorizationToken"],
+                "resources": ["*"],
+                "conditions": None,
+                "expected_uses": 1,
+                "reason": "documented added exception",
+                "source": {
+                    "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+                    "section": "Amazon ECR permissions",
+                },
+            }
+            tolerance = {
+                "address": "module.security_baseline.aws_db_instance.main",
+                "fields": ["kms_key_id"],
+                "allow_reference": "aws_kms_key.rds.arn",
+                "reason": "documented added tolerance",
+            }
+            candidate_policy["terraform_gate"]["wildcard_exceptions"] = [exception]
+            candidate_policy["terraform_gate"]["tolerated_unknowns"] = [tolerance]
+            (base / "policy.json").write_text(json.dumps(base_policy), encoding="utf-8")
+            (candidate / "policy.json").write_text(json.dumps(candidate_policy), encoding="utf-8")
+            metadata_path = tmp / "metadata.json"
+            source = gate_policy.prepare(base, candidate, tmp / "out", metadata_out=metadata_path)
+            self.assertEqual(source, "base-trusted-with-candidate-additions")
+            self.assertNotEqual(source, "base-trusted")
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            self.assertEqual(metadata["policy_source"], "base-trusted-with-candidate-additions")
+            self.assertEqual(metadata["added_wildcard_exceptions"][0]["id"], "added-exception")
+            self.assertEqual(metadata["added_wildcard_exceptions"][0]["reason"], "documented added exception")
+            self.assertEqual(
+                metadata["added_wildcard_exceptions"][0]["source"]["url"],
+                "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+            )
+            self.assertEqual(metadata["added_tolerated_unknowns"][0]["address"], "module.security_baseline.aws_db_instance.main")
+            summary = gate_policy.render_summary(
+                {
+                    **metadata,
+                    "gate_policy_source": "head-bootstrap",
+                    "added_wildcard_exceptions": metadata["added_wildcard_exceptions"],
+                    "added_tolerated_unknowns": metadata["added_tolerated_unknowns"],
+                }
+            )
+            self.assertIn("added-exception", summary)
+            self.assertIn("documented added exception", summary)
+            self.assertIn("https://docs.aws.amazon.com/", summary)
+            self.assertIn("module.security_baseline.aws_db_instance.main", summary)
+            self.assertIn("gate_policy_source: `head-bootstrap`", summary)
 
     def test_base_gate_is_authoritative_and_candidate_policy_tampering_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_name:

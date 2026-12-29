@@ -285,7 +285,13 @@ class TerraformGateTests(unittest.TestCase):
             blocking=[],
             complete=True,
             errors=result["errors"],
-            metadata={"status": "clean", "resources_checked": result["resources_checked"]},
+            metadata={
+                "status": "clean",
+                "resources_checked": result["resources_checked"],
+                "policy_source": "base-trusted",
+                "gate_policy_source": "base",
+                "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []},
+            },
         )
         self.assertIs(
             evaluate_core.validate_trusted_report({"tool": "terraform-gate"}, report, "a" * 40, self.policy),

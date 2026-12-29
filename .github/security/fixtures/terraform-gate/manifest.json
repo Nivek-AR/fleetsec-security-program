@@ -353,9 +353,10 @@
       "name": "flow-logs-trust-policy",
       "expect": "fail",
       "expected_rules": [
-        "FLOW_LOGS_TRUST_POLICY"
+        "FLOW_LOGS_TRUST_POLICY",
+        "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
       ],
-      "note": "Flow Logs trust policy with vpc-flow-log/* but without exact aws:SourceAccount"
+      "note": "Flow Logs trust policy without aws:SourceAccount: wildcard context and generic service-principal SourceAccount invariant both fail"
     },
     {
       "name": "default-sg-duplicate",
@@ -607,9 +608,10 @@
       "name": "ecs-trust-other-account",
       "expect": "fail",
       "expected_rules": [
-        "ECS_TRUST_POLICY"
+        "ECS_TRUST_POLICY",
+        "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
       ],
-      "note": "ECS task trust policy with a different aws:SourceAccount"
+      "note": "ECS task trust policy with a different aws:SourceAccount: ECS context and generic service-principal SourceAccount invariant both fail"
     },
     {
       "name": "ecs-trust-other-action",
@@ -626,6 +628,86 @@
         "ECS_TRUST_POLICY"
       ],
       "note": "ECS task trust policy with a non-wildcard cluster ARN instead of the documented arn:aws:ecs:<region>:<account>:*"
+    },
+    {
+      "name": "service-trust-missing-source-account",
+      "expect": "fail",
+      "expected_rules": [
+        "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+      ],
+      "note": "service-principal trust policy without exact StringEquals aws:SourceAccount"
+    },
+    {
+      "name": "sg-rule-inline-cidr",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_CIDR_NOT_ALLOWED"
+      ],
+      "note": "inline aws_security_group ingress rule with a non-open CIDR instead of a security group or approved prefix list"
+    },
+    {
+      "name": "sg-rule-inline-target-not-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_TARGET_NOT_APPROVED"
+      ],
+      "note": "inline aws_security_group rule security_groups references a gateway endpoint instead of a security group"
+    },
+    {
+      "name": "sg-rule-inline-prefix-list-not-approved",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+      ],
+      "note": "inline aws_security_group rule prefix_list_ids references an interface endpoint instead of an approved gateway endpoint"
+    },
+    {
+      "name": "sg-rule-resource-cidr",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_CIDR_NOT_ALLOWED"
+      ],
+      "note": "aws_security_group_rule with a non-open CIDR instead of a security group or approved prefix list"
+    },
+    {
+      "name": "sg-rule-resource-target-not-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_TARGET_NOT_APPROVED"
+      ],
+      "note": "aws_security_group_rule source_security_group_id references a gateway endpoint instead of a security group"
+    },
+    {
+      "name": "sg-rule-resource-prefix-list-not-approved",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+      ],
+      "note": "aws_security_group_rule prefix_list_ids references an interface endpoint instead of an approved gateway endpoint"
+    },
+    {
+      "name": "sg-rule-ingress-cidr",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_CIDR_NOT_ALLOWED"
+      ],
+      "note": "aws_vpc_security_group_ingress_rule with a non-open CIDR instead of a security group or approved prefix list"
+    },
+    {
+      "name": "sg-rule-ingress-target-not-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_TARGET_NOT_APPROVED"
+      ],
+      "note": "aws_vpc_security_group_ingress_rule referenced_security_group_id points to a gateway endpoint instead of a security group"
+    },
+    {
+      "name": "sg-rule-ingress-prefix-list-not-approved",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+      ],
+      "note": "aws_vpc_security_group_ingress_rule prefix_list_id points to an interface endpoint instead of an approved gateway endpoint"
     }
   ],
   "hcl_root": {

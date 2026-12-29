@@ -558,6 +558,26 @@ class Resolver:
         self._field_cache[cache_key] = resolution
         return resolution
 
+    def reference_targets(self, owner: Instance, ref: str) -> set[str] | None:
+        parsed = self._parse_ref(owner, ref)
+        if parsed is None:
+            return None
+        config, index_expr, _attr = parsed
+        full = config["_full_address"]
+        if index_expr is not None:
+            key = self._eval_index(owner, config, index_expr)
+            if key is None:
+                return None
+            instance = self.model.instances_by_base_key.get((full, key))
+            return {instance.address} if instance is not None else set()
+        has_count = config.get("count_expression") is not None
+        has_for_each = config.get("for_each_expression") is not None
+        if has_count or has_for_each:
+            instances = self.model.instances_by_base.get(full, [])
+            return {instance.address for instance in instances}
+        instance = self.model.instances_by_base_key.get((full, None))
+        return {instance.address} if instance is not None else set()
+
     def single(self, owner: Instance, field_name: str, required: bool = True) -> str | None:
         cache_key = (owner.address, field_name, required)
         if cache_key in self._single_cache:
@@ -769,6 +789,16 @@ def _conditions_exact(
         if _single_string(string_equals.get(key)) != expected:
             return False
     return _single_string(arn_like.get("aws:SourceArn")) == arn_like_expected
+
+
+def _trust_source_account_exact(statement: dict[str, Any], ctx: PlanContext) -> bool:
+    conditions = statement.get("Condition")
+    if not isinstance(conditions, dict):
+        return False
+    string_equals = conditions.get("StringEquals")
+    if not isinstance(string_equals, dict):
+        return False
+    return _single_string(string_equals.get("aws:SourceAccount")) == ctx.account_id
 
 
 def _statement_fields_exact(
@@ -1186,6 +1216,22 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
                 conditions = statement.get("Condition") or None
                 validate_condition_arns(res.address, res.type, kind, sid, statement, ctx, add)
                 if (
+                    kind == "trust_policy"
+                    and res.type == "aws_iam_role"
+                    and effect == "Allow"
+                    and isinstance(principal, dict)
+                    and "Service" in principal
+                    and "NotPrincipal" not in statement
+                    and [str(s) for s in as_list(principal.get("Service")) if str(s)]
+                    and not _trust_source_account_exact(statement, ctx)
+                ):
+                    add(
+                        "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT",
+                        f"{res.address}#{sid or 'nostatement'}",
+                        "trust policy statement with a service Principal must require StringEquals "
+                        "aws:SourceAccount equal to the plan account",
+                    )
+                if (
                     res.type == "aws_iam_role"
                     and kind == "trust_policy"
                     and isinstance(principal, dict)
@@ -1270,48 +1316,17 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
         return str(tier) if tier is not None else None
 
     # ---- Security groups (including the VPC default security group) ------------------------
-    for res in resources:
-        rtype = res.type
-        if rtype in ("aws_security_group", "aws_default_security_group"):
-            for direction in ("ingress", "egress"):
-                rules = res.after.get(direction) or []
-                if not isinstance(rules, list):
-                    continue
-                for rule in rules:
-                    if not isinstance(rule, dict):
-                        continue
-                    cidrs = [str(c) for c in as_list(rule.get("cidr_blocks"))] + [
-                        str(c) for c in as_list(rule.get("ipv6_cidr_blocks"))
-                    ]
-                    if "0.0.0.0/0" in cidrs or "::/0" in cidrs:
-                        add(
-                            "SG_OPEN_WORLD",
-                            f"{res.address}#{direction}",
-                            f"security group rule admits world ingress/egress: {cidrs}",
-                        )
-                    for cidr in cidrs:
-                        if cidr and cidr not in OPEN_CIDRS:
-                            add(
-                                "SG_RULE_CIDR_NOT_ALLOWED",
-                                f"{res.address}#{direction}",
-                                f"security group rules may only target security groups or approved gateway "
-                                f"endpoint prefix lists, never CIDRs: {cidr}",
-                            )
-            if rtype == "aws_default_security_group":
-                configured = (res.config or {}).get("expressions") or {}
-                has_rules = bool(res.after.get("ingress")) or bool(res.after.get("egress"))
-                if has_rules or "ingress" in configured or "egress" in configured:
-                    add(
-                        "DEFAULT_SG_HAS_RULES",
-                        res.address,
-                        "VPC default security group must not declare ingress or egress rules",
-                    )
-        if rtype in ("aws_security_group_rule", "aws_vpc_security_group_ingress_rule", "aws_vpc_security_group_egress_rule"):
-            cidrs = [str(c) for c in as_list(res.after.get("cidr_blocks"))]
-            cidrs += [str(c) for c in as_list(res.after.get("ipv6_cidr_blocks"))]
-            cidrs += [str(res.after.get("cidr_ipv4")), str(res.after.get("cidr_ipv6"))]
-            if "0.0.0.0/0" in cidrs or "::/0" in cidrs:
-                add("SG_OPEN_WORLD", res.address, f"security group rule admits world traffic: {cidrs}")
+    def iter_key_values(obj: Any, key: str) -> list[Any]:
+        found: list[Any] = []
+        if isinstance(obj, dict):
+            for item_key, value in obj.items():
+                if item_key == key:
+                    found.append(value)
+                found.extend(iter_key_values(value, key))
+        elif isinstance(obj, list):
+            for item in obj:
+                found.extend(iter_key_values(item, key))
+        return found
 
     def rule_cidrs(instance: Instance) -> list[str]:
         cidrs: list[str] = []
@@ -1329,39 +1344,164 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
         service = str(instance.after.get("service_name") or "")
         return service.rsplit(".", 1)[-1] in APPROVED_GATEWAY_SERVICES
 
-    for res in model.by_type("aws_vpc_security_group_ingress_rule") + model.by_type(
-        "aws_vpc_security_group_egress_rule"
+    def resolve_refs(owner: Instance, refs: set[str]) -> tuple[set[str], bool]:
+        targets: set[str] = set()
+        unresolved = False
+        for ref in sorted(refs):
+            result = resolver.reference_targets(owner, ref)
+            if result is None:
+                unresolved = True
+            else:
+                targets.update(result)
+        return targets, unresolved
+
+    def all_security_groups(targets: set[str]) -> bool:
+        return bool(targets) and all(
+            (model.instances.get(address) is not None and model.instances[address].type == "aws_security_group")
+            for address in targets
+        )
+
+    def all_approved_gateways(targets: set[str]) -> bool:
+        return bool(targets) and all(endpoint_is_approved_gateway(model.instances.get(address)) for address in targets)
+
+    for res in resources:
+        rtype = res.type
+        if rtype in ("aws_security_group", "aws_default_security_group"):
+            expressions = (res.config or {}).get("expressions") or {}
+            for direction in ("ingress", "egress"):
+                rules = res.after.get(direction) or []
+                if not isinstance(rules, list):
+                    continue
+                direction_expression = expressions.get(direction)
+                for rule in rules:
+                    if not isinstance(rule, dict):
+                        continue
+                    cidrs = [str(c) for c in as_list(rule.get("cidr_blocks")) if c] + [
+                        str(c) for c in as_list(rule.get("ipv6_cidr_blocks")) if c
+                    ]
+                    open_cidrs = [cidr for cidr in cidrs if cidr in OPEN_CIDRS]
+                    if open_cidrs:
+                        add(
+                            "SG_OPEN_WORLD",
+                            f"{res.address}#{direction}",
+                            f"security group rule admits world ingress/egress: {open_cidrs}",
+                        )
+                    for cidr in cidrs:
+                        if cidr not in OPEN_CIDRS:
+                            add(
+                                "SG_RULE_CIDR_NOT_ALLOWED",
+                                f"{res.address}#{direction}",
+                                f"security group rules may only target security groups or approved gateway "
+                                f"endpoint prefix lists, never CIDRs: {cidr}",
+                            )
+                    sg_values = [str(value) for value in as_list(rule.get("security_groups")) if value]
+                    sg_refs: set[str] = set()
+                    for value in iter_key_values(direction_expression, "security_groups"):
+                        sg_refs.update(collect_references(value))
+                    if sg_values or sg_refs:
+                        targets, unresolved = resolve_refs(res, sg_refs)
+                        if not targets or unresolved or not all_security_groups(targets):
+                            add(
+                                "SG_RULE_TARGET_NOT_APPROVED",
+                                f"{res.address}#{direction}",
+                                "inline security group rule security_groups must reference only plan security groups",
+                            )
+                    prefix_values = [str(value) for value in as_list(rule.get("prefix_list_ids")) if value]
+                    prefix_refs: set[str] = set()
+                    for value in iter_key_values(direction_expression, "prefix_list_ids"):
+                        prefix_refs.update(collect_references(value))
+                    if prefix_values or prefix_refs:
+                        targets, unresolved = resolve_refs(res, prefix_refs)
+                        if not targets or unresolved or not all_approved_gateways(targets):
+                            add(
+                                "SG_RULE_PREFIX_LIST_NOT_APPROVED",
+                                f"{res.address}#{direction}",
+                                "inline security group rule prefix_list_ids must reference an approved gateway "
+                                "endpoint (s3 or dynamodb)",
+                            )
+            if rtype == "aws_default_security_group":
+                configured = expressions
+                has_rules = bool(res.after.get("ingress")) or bool(res.after.get("egress"))
+                if has_rules or "ingress" in configured or "egress" in configured:
+                    add(
+                        "DEFAULT_SG_HAS_RULES",
+                        res.address,
+                        "VPC default security group must not declare ingress or egress rules",
+                    )
+
+    for res in (
+        model.by_type("aws_security_group_rule")
+        + model.by_type("aws_vpc_security_group_ingress_rule")
+        + model.by_type("aws_vpc_security_group_egress_rule")
     ):
-        for cidr in rule_cidrs(res):
-            if cidr in OPEN_CIDRS:
-                continue
-            add(
-                "SG_RULE_CIDR_NOT_ALLOWED",
-                res.address,
-                f"security group rules may only target security groups or approved gateway endpoint "
-                f"prefix lists, never CIDRs: {cidr}",
-            )
+        cidrs = rule_cidrs(res)
+        open_cidrs = [cidr for cidr in cidrs if cidr in OPEN_CIDRS]
+        if open_cidrs:
+            add("SG_OPEN_WORLD", res.address, f"security group rule admits world traffic: {open_cidrs}")
+        for cidr in cidrs:
+            if cidr not in OPEN_CIDRS:
+                add(
+                    "SG_RULE_CIDR_NOT_ALLOWED",
+                    res.address,
+                    f"security group rules may only target security groups or approved gateway endpoint "
+                    f"prefix lists, never CIDRs: {cidr}",
+                )
         expressions = (res.config or {}).get("expressions") or {}
-        if "referenced_security_group_id" in expressions:
-            target_addr = resolver.single(res, "referenced_security_group_id", required=False)
-            if target_addr is not None:
-                target = model.instances.get(target_addr)
-                if target is None or target.type != "aws_security_group":
+        if res.type == "aws_security_group_rule":
+            if res.after.get("self") is not True:
+                if "source_security_group_id" in expressions or res.after.get("source_security_group_id"):
+                    refs = collect_references(expressions.get("source_security_group_id"))
+                    targets, unresolved = resolve_refs(res, refs)
+                    if not refs or unresolved or not all_security_groups(targets):
+                        add(
+                            "SG_RULE_TARGET_NOT_APPROVED",
+                            res.address,
+                            "source_security_group_id must reference a plan security group",
+                        )
+            if "prefix_list_ids" in expressions or as_list(res.after.get("prefix_list_ids")):
+                refs = collect_references(expressions.get("prefix_list_ids"))
+                targets, unresolved = resolve_refs(res, refs)
+                if not refs or unresolved or not all_approved_gateways(targets):
+                    add(
+                        "SG_RULE_PREFIX_LIST_NOT_APPROVED",
+                        res.address,
+                        "prefix_list_ids must reference the prefix list of an approved gateway endpoint "
+                        "(s3 or dynamodb)",
+                    )
+        else:
+            if "referenced_security_group_id" in expressions or res.after.get("referenced_security_group_id"):
+                if "referenced_security_group_id" in expressions:
+                    target_addr = resolver.single(res, "referenced_security_group_id", required=False)
+                    target = model.instances.get(target_addr) if target_addr is not None else None
+                    if target is None or target.type != "aws_security_group":
+                        add(
+                            "SG_RULE_TARGET_NOT_APPROVED",
+                            res.address,
+                            f"referenced_security_group_id must reference a security group, got {target_addr}",
+                        )
+                else:
                     add(
                         "SG_RULE_TARGET_NOT_APPROVED",
                         res.address,
-                        f"referenced_security_group_id must reference a security group, got {target_addr}",
+                        "referenced_security_group_id must reference a plan security group, not a literal",
                     )
-        if "prefix_list_id" in expressions:
-            target_addr = resolver.single(res, "prefix_list_id", required=False)
-            target = model.instances.get(target_addr) if target_addr is not None else None
-            if not endpoint_is_approved_gateway(target):
-                add(
-                    "SG_RULE_PREFIX_LIST_NOT_APPROVED",
-                    res.address,
-                    "prefix_list_id must reference the prefix list of an approved gateway endpoint "
-                    f"(s3 or dynamodb), got {target_addr}",
-                )
+            if "prefix_list_id" in expressions or res.after.get("prefix_list_id"):
+                if "prefix_list_id" in expressions:
+                    target_addr = resolver.single(res, "prefix_list_id", required=False)
+                    target = model.instances.get(target_addr) if target_addr is not None else None
+                    if not endpoint_is_approved_gateway(target):
+                        add(
+                            "SG_RULE_PREFIX_LIST_NOT_APPROVED",
+                            res.address,
+                            "prefix_list_id must reference the prefix list of an approved gateway endpoint "
+                            f"(s3 or dynamodb), got {target_addr}",
+                        )
+                else:
+                    add(
+                        "SG_RULE_PREFIX_LIST_NOT_APPROVED",
+                        res.address,
+                        "prefix_list_id must reference an approved gateway endpoint prefix list, not a literal",
+                    )
 
     nat_gateways = model.by_type("aws_nat_gateway")
     for nat in nat_gateways:
@@ -2019,6 +2159,8 @@ def main() -> int:
     parser.add_argument("--self-check", action="store_true")
     parser.add_argument("--plan-fixtures", action="store_true")
     parser.add_argument("--policy-source", default="unspecified")
+    parser.add_argument("--gate-policy-source", default="unspecified")
+    parser.add_argument("--policy-metadata", default=None)
     parser.add_argument("--generated-dir", default=None)
     parser.add_argument("--summary-out", default=None)
     args = parser.parse_args()
@@ -2029,7 +2171,22 @@ def main() -> int:
     gate_cfg = policy.get("terraform_gate")
     findings: list[dict[str, Any]] = []
     errors: list[str] = []
-    metadata: dict[str, Any] = {"policy_source": args.policy_source, "mode": "plan"}
+    metadata: dict[str, Any] = {
+        "policy_source": args.policy_source,
+        "gate_policy_source": args.gate_policy_source,
+        "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []},
+        "mode": "plan",
+    }
+    if args.policy_metadata:
+        try:
+            preparation = json.loads(Path(args.policy_metadata).resolve().read_text(encoding="utf-8"))
+            if isinstance(preparation, dict):
+                metadata["policy_additions"] = {
+                    "wildcard_exceptions": list(preparation.get("added_wildcard_exceptions") or []),
+                    "tolerated_unknowns": list(preparation.get("added_tolerated_unknowns") or []),
+                }
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"policy metadata unreadable: {type(exc).__name__}: {str(exc)[:160]}")
     status = "clean"
 
     try:
@@ -2105,12 +2262,17 @@ def main() -> int:
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(output_dir / "report.json", report)
+    additions = metadata.get("policy_additions") or {}
     summary = {
         "status": status,
         "findings": len(findings),
         "errors": len(errors),
         "resources_checked": metadata.get("resources_checked", 0),
         "fixtures": len(metadata.get("fixtures") or []),
+        "policy_source": metadata.get("policy_source"),
+        "gate_policy_source": metadata.get("gate_policy_source"),
+        "policy_additions": len(additions.get("wildcard_exceptions") or [])
+        + len(additions.get("tolerated_unknowns") or []),
     }
     print(json.dumps(summary, sort_keys=True))
     return 1 if findings or errors else 0
