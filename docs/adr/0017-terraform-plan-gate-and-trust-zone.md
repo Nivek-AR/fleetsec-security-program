@@ -46,7 +46,14 @@ autoridad de la rama base al gate nuevo.
    identifica la propia KMS key según la AWS KMS Developer Guide, mientras que en políticas IAM, de
    S3 y de confianza sigue requiriendo excepción documentada), si hay `AdministratorAccess`, si una
    key policy tiene `Principal AWS "*"`, si un valor de seguridad queda desconocido sin tolerancia
-   documentada o si un ARN de condición no coincide con partición/región/cuenta del plan.
+   documentada o si un ARN de condición no coincide con partición/región/cuenta del plan. Toda
+   declaración `Allow` de una trust policy de `aws_iam_role` con `Principal` de servicio exige
+   `StringEquals aws:SourceAccount` exacto igual a la cuenta del plan
+   (`SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT`), y las reglas de SG (`SG_RULE_CIDR_NOT_ALLOWED`,
+   `SG_RULE_TARGET_NOT_APPROVED`, `SG_RULE_PREFIX_LIST_NOT_APPROVED`) cubren todas las formas de
+   declarar reglas: `aws_security_group` inline, `aws_security_group_rule`,
+   `aws_vpc_security_group_ingress_rule` y `aws_vpc_security_group_egress_rule`, con origen/destino
+   por SG y prefix lists.
 3. **Excepciones y tolerancias explícitas en `policy.json`:** cada excepción de wildcard declara
    servicio/tipo, `Sid`, `Effect`, acciones, recursos, condiciones y `expected_uses`; el gate expande
    los valores desde el propio plan (`account_id`, región, partición, `name_prefix` y ARNs que
@@ -75,12 +82,15 @@ autoridad de la rama base al gate nuevo.
    con elementos no objeto producen `POLICY_UNPARSEABLE` sin omitir el elemento inválido. Cada valor desconocido tolerado
    declara dirección, campos, predicado (referencia a la CMK del mismo plan o argumento ausente de
    la configuración) y razón. Las fuentes oficiales están en `docs/terraform-baseline.md`.
-4. **Fixtures del gate en cada PR:** 68 variantes sintéticas (3 positivas —el plan real con
+4. **Fixtures del gate en cada PR:** 88 variantes sintéticas (3 positivas —el plan real con
 `Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido y
-`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto— y 65 negativas,
+`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto— y 85 negativas,
 con al menos una por regla definida en el gate y conjunto exacto de reglas esperadas, incluidas las
-de contexto exacto de los dos patrones de ARN, `Not*` y forma de `Statement`, construidas sobre las
-direcciones expandidas reales del módulo con dos AZ e instancias `[0]` y `[1]`) más la raíz HCL
+de contexto exacto de los dos patrones de ARN, `Not*`, forma de `Statement`,
+`SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT` y las tres reglas de SG en las cuatro formas de declaración
+—inline, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y
+`aws_vpc_security_group_egress_rule`—, construidas sobre las direcciones expandidas reales del
+módulo con dos AZ e instancias `[0]` y `[1]`) más la raíz HCL
 `port-variable` que el CI planea offline: Checkov 3.4.17 no la detecta (falso
 negativo documentado por puerto no literal) y el gate la marca `SG_OPEN_WORLD`. Un test falla si
 alguna regla definida en `terraform_gate.py` no tiene un fixture negativo que la dispare. El paso de
@@ -102,22 +112,46 @@ código real y la salida completa.
 
 ### Zona de tránsito / transición de la autoridad
 
-- La autoridad de `security-policy` en este PR sigue siendo la **política de la rama base** copiada
-  por `trusted_config.py` a `.security-config` (el job `checkov` y `policy-evaluator` trabajan con
-  ella). El job `terraform` nuevo selecciona su política así: si `.security-config/.github/security/policy.json`
-  contiene `terraform_gate`, usa la política de la rama base (autoridad); si no la contiene (este PR),
-  emite un `::warning::` y corre la **política y el código candidatos del head** del PR, registrando
-  `policy_source=head-candidate` en el reporte. Pasa a ser autoridad sólo con el merge.
-- El job candidato no usa secretos ni permisos de escritura (`permissions` heredados: `contents: read`)
-  y sólo lee el repo, ejecuta Terraform/Checkov y sube artefactos. Un PR no puede debilitar el gate
-  que lo evalúa: en este PR lo evalúa la política base; después del merge, la copia confiable de la
-  base.
-- **Procedencia del código:** los scanners ejecutan código del PR con la política de la rama base;
-  el publicador re-evalúa los reportes con código y política de `main`. El reporte no demuestra por
-  sí mismo la procedencia del código del scanner (riesgo residual R-07 para todo el pipeline);
-  CODEOWNERS sobre `.github/` y la aprobación posterior al último push son mitigaciones de revisión,
-  no una garantía técnica; el backlog de alcance de todo el pipeline está en `docs/security-pipeline.md`.
-- El reporte debe demostrar, con IDs de ejecución, qué código y política rigieron en este PR.
+- La autoridad de `security-policy` sigue siendo la **política de la rama base** copiada por
+  `trusted_config.py` a `.security-config` (la usan `checkov`, `policy-evaluator` y la preparación
+  del gate). El job `terraform` ejecuta `gate_policy.py` desde la copia de la base
+  (`.security-config/.github/security/gate_policy.py`) siempre que exista en la base; como en este
+  PR la base aún no lo tiene, se ejecuta el del head y se registra
+  `gate_policy_source=head-bootstrap`. El workflow (evento `pull_request`), `trusted_config.py`,
+  `gate_policy.py` en bootstrap y `terraform_gate.py` se ejecutan desde el PR: es el riesgo R-07,
+  aceptado temporalmente y documentado desde el bloque 3; su corrección técnica es B4-05 (workflow,
+  selección de configuración, plan y gate incluidos).
+- La política de la base es autoritativa para el **contenido** de la política: `gate_policy.py`
+  admite solo adiciones estrictas del candidato (nuevas excepciones/tolerancias con identidad nueva,
+  variantes nuevas de fixture o superconjunto de reglas esperadas en variantes de la base) y toda
+  excepción agregada exige razón y fuente oficial igual que las de la base. Si hay adiciones el
+  reporte usa `policy_source=base-trusted-with-candidate-additions`, nunca `base-trusted`, y lista
+  cada adición (id, recurso, acciones y recursos, razón y fuente) en `metadata.policy_additions` y
+  en el resumen del job (`GITHUB_STEP_SUMMARY`). `check_base_rules` comprueba que el código
+  candidato del gate reproduzca las reglas esperadas por los fixtures negativos de la base y ningún
+  hallazgo en los positivos, pero es una regresión de fixtures, no una garantía técnica de
+  procedencia del código candidato.
+- El reporte distingue `gate_policy_source` (herramienta que preparó la política: `head-bootstrap`
+  en este PR) de `policy_source` (`base-trusted`, `base-trusted-with-candidate-additions` o
+  `head-candidate` solo si la base no tiene `terraform_gate`). El evaluador acepta
+  `base-trusted-with-candidate-additions` y rechaza `policy_source=head-candidate` cuando la
+  política base contiene `terraform_gate`; esa es la única definición cerrada como B4-02. El
+  publicador (`main`) re-evalúa los reportes con código y política de `main`.
+- **Mitigación humana, no técnica (R-07):** el ruleset `main-security` id `30632274` verificado por
+  API de GitHub en solo lectura (`GET /repos/Nivek-AR/fleetsec-security-program/rulesets/30632274`,
+  consulta `2026-12-29T13:04:17Z`) exige `require_code_owner_review: true` para PRs que modifican
+  rutas con dueños en `.github/CODEOWNERS` (entre ellas `/.github/workflows/`, `/.github/security/`,
+  `/.github/CODEOWNERS`, `/.github/ci/`, `.pre-commit-config.yaml`, `.gitleaks.toml` y
+  `docs/security-pipeline.md`, con `@jeralingfree-alt` y `@jeralingpro-alt`; alcanza la aprobación de
+  cualquiera de los code owners), `dismiss_stale_reviews_on_push: true` (un push nuevo descarta las
+  aprobaciones previas como obsoletas si cambia el diff) y `require_last_push_approval: true` (hace
+  falta al menos una aprobación posterior al último push por alguien distinto del último autor del
+  push; un revisor previo puede volver a aprobar). Esto protege por revisión humana, no impide que
+  un cambio aprobado del workflow, `trusted_config.py` o `terraform_gate.py` se ejecute desde el PR
+  durante su propia corrida. B4-05 sigue abierto con ese alcance exacto.
+- El job candidato no usa secretos ni permisos de escritura (`permissions` heredados:
+  `contents: read`) y sólo lee el repo, ejecuta Terraform/Checkov y sube artefactos. El reporte debe
+  demostrar, con IDs de ejecución, qué código y política rigieron en este PR.
 
 ### PR de prueba negativa post-merge (propuesto, no abierto en este PR)
 
@@ -131,7 +165,7 @@ del job `terraform` y de `security-policy`, y cerrar el PR sin merge.
 
 | Alternativa | Por qué no |
 |---|---|
-| Que el job nuevo use siempre `.security-config` | en este PR la base no tiene `terraform_gate` y el gate no correría; la selección explícita deja registrado qué política rigió |
+| Que el job use siempre `.security-config` | cuando la base no tiene `terraform_gate` el gate no correría; la selección explícita registra qué política y qué herramienta rigieron (`policy_source` y `gate_policy_source`) |
 | Gate basado sólo en Checkov | Checkov 3.4.17 no detecta puertos no literales ni `self = true` mixto (issue abierto #7745); el gate evalúa el plan ya resuelto |
 | Plan online con credenciales ficticias sin aislar red | una llamada accidental al provider (STS, IMDS, un data source nuevo) podría pasar desapercibida; el namespace de red sin interfaces la convierte en fallo |
 | Escanear `plan.json` con Checkov | no verifiqué la CLI de Checkov para planes en 3.4.17; el gate propio cubre el plan resuelto y Checkov cubre el HCL |
@@ -152,18 +186,22 @@ del job `terraform` y de `security-policy`, y cerrar el PR sin merge.
 
 ### Cierre de la transición (PR 4b-1, B4-01/B4-02)
 
-- La base ya contiene `terraform_gate`: `gate_policy.py` usa la política base como autoritativa,
-  admite solo adiciones estrictas del candidato (nuevas excepciones/tolerancias con identidad nueva,
-  variantes nuevas o superconjunto de reglas esperadas) y exige que el código candidato del gate
-  reproduzca todas las reglas esperadas por los fixtures negativos de la base y ningún hallazgo en los
-  positivos (`check_base_rules`); el validador `port-variable` y `run_checkov.py` se ejecutan desde
-  `.security-config/.github/security`. Un PR que debilite una regla del gate, borre un fixture
-  negativo o cambie la política de Checkov no se autoaprueba (`test_gate_policy.py`,
-  `test_trusted_config.py`).
 - `run_checkov.py` exige la forma estructurada (`unsafe_fixtures` con `expected_checks`,
   `safe_fixtures`, `real_terraform_roots` declarado); se retiró la compatibilidad transitoria.
-- `evaluate_core.validate_trusted_report` rechaza un reporte `terraform-gate` con
-  `policy_source=head-candidate` cuando la política base contiene `terraform_gate`; el publicador
-  (`main`) evalúa con código y política de `main` (checkout `ref: main` en todos los jobs de
+- La base ya contiene `terraform_gate`: `gate_policy.py` ejecutado desde la copia base cuando existe
+  (en este PR desde el head por `head-bootstrap`) toma el contenido de la política base como
+  autoritativo, admite solo adiciones estrictas del candidato y exige razón y fuente oficial en toda
+  excepción agregada; `check_base_rules` es una regresión de fixtures sobre el código candidato, no
+  una garantía de procedencia. El validador `port-variable` y `run_checkov.py` se ejecutan desde
+  `.security-config/.github/security`; el gate `terraform_gate.py`, el workflow y `trusted_config.py`
+  se ejecutan desde el PR (R-07).
+- `evaluate_core.validate_trusted_report` rechaza `policy_source=head-candidate` cuando la política
+  base contiene `terraform_gate` (definición única cerrada como B4-02), acepta
+  `base-trusted-with-candidate-additions` y rechaza listar adiciones bajo `base-trusted`; el
+  publicador evalúa con código y política de `main` (checkout `ref: main` en todos los jobs de
   `security-policy.yml`, verificado por test). `policy_source=head-candidate` queda solo para el
-  bootstrap de una base sin `terraform_gate`.
+  bootstrap de una base sin `terraform_gate`. Ninguna prueba ni texto presenta como garantizado que
+  modificar el workflow, `trusted_config.py`, `gate_policy.py` en bootstrap o `terraform_gate.py` no
+  autoapruebe: eso no está garantizado y es R-07, con alcance exacto en B4-05 (workflow, selección
+  de configuración, plan y gate incluidos) y mitigación solo humana (CODEOWNERS y aprobación
+  posterior al último push del ruleset).

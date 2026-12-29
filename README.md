@@ -682,7 +682,7 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
   exacto es semántica de KMS y no wildcard; en IAM/S3/trust sigue requiriendo excepción; `Principal:
   "*"` bloqueado en todas), con al menos un fixture negativo por cada regla definida y test de
   cobertura; contexto exacto de los dos patrones de ARN, elementos `Not*` en todas las políticas y
-  validación de `Statement`; fixtures positivos y negativos (68 variantes más la raíz HCL
+  validación de `Statement`; fixtures positivos y negativos (88 variantes más la raíz HCL
   `port-variable`, incluido el puerto por variable que Checkov no detecta) y validación del resultado de Checkov sobre `port-variable` con código de salida real,
   JSON completo y `resource_count > 0` (`docs/terraform-baseline.md`, ADR-0016 y ADR-0017); Checkov
   bloqueante sobre el Terraform real; Gitleaks 8.30.1
