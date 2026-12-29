@@ -578,8 +578,8 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
 - `security-scan.yml`: `pull_request` a `main`, `push` a `main` (escaneo completo), `schedule` semanal
   (lunes 03:00 UTC) y `workflow_dispatch` (medición). Jobs visibles e independientes con
   `permissions: contents: read`: `build-and-test`, `python-static`, `semgrep`, `trivy-fs`, `sbom`,
-  `image-pin-check`, `trivy-image`, `checkov`, `gitleaks`, `expected-detection`, `dast-zap` y el
-  evaluador interno no requerido `policy-evaluator`. `python-static` corre Ruff 0.17.8 + PyYAML
+  `image-pin-check`, `trivy-image`, `checkov`, `terraform`, `gitleaks`, `expected-detection`,
+  `dast-zap` y el evaluador interno no requerido `policy-evaluator`. `python-static` corre Ruff 0.17.8 + PyYAML
   6.0.3 sobre `.github/security`, `scripts/` y `poc/` (nombres no definidos, imports, sintaxis e
   importación real de los módulos de seguridad) y es bloqueante.
 - `security-policy.yml`: `workflow_run` de Security Scan, `pull_request_review`
@@ -682,7 +682,9 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
   exacto es semántica de KMS y no wildcard; en IAM/S3/trust sigue requiriendo excepción; `Principal:
   "*"` bloqueado en todas), con al menos un fixture negativo por cada regla definida y test de
   cobertura; contexto exacto de los dos patrones de ARN, elementos `Not*` en todas las políticas y
-  validación de `Statement`; fixtures positivos y negativos (88 variantes más la raíz HCL
+  validación de `Statement`; fixtures positivos y negativos (104 variantes, incluidas las invariantes
+  `CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED` en las cuatro formas de regla y
+  `SG_INLINE_WITH_SEPARATE_RULES` para reglas inline junto a reglas separadas, más la raíz HCL
   `port-variable`, incluido el puerto por variable que Checkov no detecta) y validación del resultado de Checkov sobre `port-variable` con código de salida real,
   JSON completo y `resource_count > 0` (`docs/terraform-baseline.md`, ADR-0016 y ADR-0017); Checkov
   bloqueante sobre el Terraform real; Gitleaks 8.30.1

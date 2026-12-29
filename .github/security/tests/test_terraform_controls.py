@@ -43,6 +43,21 @@ class TerraformStaticControlsTests(unittest.TestCase):
         variables = (MODULE_DIR / "variables.tf").read_text(encoding="utf-8")
         self.assertIn('var.image_tag != "latest"', variables)
 
+    def test_alb_has_only_one_https_listener_and_no_access_logs(self) -> None:
+        alb = (MODULE_DIR / "alb.tf").read_text(encoding="utf-8")
+        self.assertEqual(alb.count('resource "aws_lb_listener"'), 1)
+        self.assertIn('resource "aws_lb_listener" "https"', alb)
+        self.assertIn('protocol          = "HTTPS"', alb)
+        self.assertNotIn("access_logs", alb)
+
+    def test_acm_certificates_use_create_before_destroy_and_dns_validation(self) -> None:
+        certificates = (MODULE_DIR / "certificates.tf").read_text(encoding="utf-8")
+        self.assertEqual(certificates.count('resource "aws_acm_certificate"'), 2)
+        self.assertEqual(certificates.count('validation_method = "DNS"'), 2)
+        self.assertEqual(certificates.count("create_before_destroy = true"), 4)
+        self.assertNotIn("*.", certificates)
+        self.assertNotIn('data "', certificates)
+
     def test_dockerfile_declares_volume_for_mounted_paths(self) -> None:
         dockerfile = (MODULE_DIR.parents[1] / "docker" / "Dockerfile.secure").read_text(encoding="utf-8")
         self.assertIn("VOLUME [\"/app/data\", \"/tmp\"]", dockerfile)

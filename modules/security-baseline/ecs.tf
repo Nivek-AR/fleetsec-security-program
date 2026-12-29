@@ -1,7 +1,8 @@
-# ECS cluster and Fargate task definition WITHOUT a service: the ECS service (and its
-# platform_version, ALB target group, ingress from the ALB and TRUSTED_PROXY_NETWORKS /
-# FORWARDED_HEADERS_LIMIT) is block 4b-2. The service must use a Fargate platform version
-# compatible with the cluster ephemeral storage CMK (platform version 1.4.0 or later).
+# ECS cluster, Fargate task definition and Fargate service in block 4b-2a.
+# The service uses platform_version LATEST (compatible with the cluster Fargate ephemeral storage
+# CMK, which requires platform version 1.4.0 or later), deployment 100/0, one desired task in the
+# app subnets without public IP and the tasks security group. ECS Exec stays disabled because it is
+# incompatible with the task definition readonlyRootFilesystem.
 #
 # SQLite limitation: the application keeps using SQLite inside the task with an ephemeral
 # volume at /app/data. One task is planned, there is no shared persistence between tasks and
@@ -108,6 +109,8 @@ resource "aws_ecs_task_definition" "app" {
         { name = "DYNAMODB_TABLE", value = local.dynamodb_table_name },
         { name = "AWS_REGION", value = var.aws_region },
         { name = "FLEETSEC_DB", value = "/app/data/fleetsec.db" },
+        { name = "TRUSTED_PROXY_NETWORKS", value = local.app_subnet_cidrs },
+        { name = "FORWARDED_HEADERS_LIMIT", value = "1" },
       ]
 
       secrets = [
@@ -133,4 +136,36 @@ resource "aws_ecs_task_definition" "app" {
 
   tags       = merge(local.block4b_tags, { Name = "${var.name_prefix}-api" })
   depends_on = [aws_cloudwatch_log_group.ecs_app]
+}
+
+resource "aws_ecs_service" "app" {
+  name                   = "${var.name_prefix}-api"
+  cluster                = aws_ecs_cluster.main.id
+  task_definition        = aws_ecs_task_definition.app.arn
+  desired_count          = 1
+  launch_type            = "FARGATE"
+  platform_version       = "LATEST"
+  enable_execute_command = false
+
+  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = 0
+
+  # Startup budget: the task fetches secrets, initializes SQLite and runs the initial readiness
+  # probe before it can answer the ALB target group health check.
+  health_check_grace_period_seconds = 60
+
+  network_configuration {
+    subnets          = aws_subnet.app[*].id
+    security_groups  = [aws_security_group.tasks.id]
+    assign_public_ip = false
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.app.arn
+    container_name   = "app"
+    container_port   = 8080
+  }
+
+  tags       = merge(local.block4b_tags, { Name = "${var.name_prefix}-api" })
+  depends_on = [aws_lb_listener.https, aws_iam_role_policy.ecs_execution_secrets]
 }

@@ -8,4 +8,8 @@ module "security_baseline" {
   object_lock_retention_days = var.object_lock_retention_days
   flow_log_retention_days    = var.flow_log_retention_days
   image_tag                  = var.image_tag
+  hosted_zone_id             = var.hosted_zone_id
+  viewer_domain_name         = var.viewer_domain_name
+  origin_domain_name         = var.origin_domain_name
+  cloudfront_prefix_list_id  = var.cloudfront_prefix_list_id
 }

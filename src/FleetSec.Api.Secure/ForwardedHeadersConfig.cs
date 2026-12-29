@@ -7,8 +7,9 @@ namespace FleetSec.Api.Secure;
 /// <summary>
 /// Explicit client-IP forwarding configuration for ASP.NET Core's standard ForwardedHeaders
 /// middleware. Forwarded headers are trusted only from the explicitly configured immediate
-/// proxies or networks, and the number of processed entries is always bounded (default 1,
-/// hard maximum 4). When no trusted proxy is configured the middleware is not registered and
+/// proxies or networks, and the number of processed entries is bounded to [1, 4] (default 1).
+/// A FORWARDED_HEADERS_LIMIT outside that range is rejected with an error instead of being
+/// clamped. When no trusted proxy is configured the middleware is not registered and
 /// X-Forwarded-For is ignored completely.
 /// </summary>
 public sealed record ForwardedHeadersConfig(
@@ -33,12 +34,10 @@ public sealed record ForwardedHeadersConfig(
         var rawLimit = get("FORWARDED_HEADERS_LIMIT");
         if (!string.IsNullOrWhiteSpace(rawLimit))
         {
-            if (!int.TryParse(rawLimit.Trim(), out limit))
+            if (!int.TryParse(rawLimit.Trim(), out limit) || limit < 1 || limit > MaxForwardLimit)
             {
                 throw new InvalidOperationException("FORWARDED_HEADERS_LIMIT must be an integer between 1 and 4.");
             }
-
-            limit = Math.Clamp(limit, 1, MaxForwardLimit);
         }
 
         return new ForwardedHeadersConfig(proxies, networks, limit);
@@ -47,6 +46,10 @@ public sealed record ForwardedHeadersConfig(
     public void ApplyTo(ForwardedHeadersOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (ForwardLimit < 1 || ForwardLimit > MaxForwardLimit)
+        {
+            throw new InvalidOperationException("FORWARDED_HEADERS_LIMIT must be an integer between 1 and 4.");
+        }
         // Clear the framework defaults (loopback proxies/networks): trust only explicit entries.
         options.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
         options.KnownProxies.Clear();
@@ -61,7 +64,7 @@ public sealed record ForwardedHeadersConfig(
             options.KnownIPNetworks.Add(network);
         }
 
-        options.ForwardLimit = Math.Clamp(ForwardLimit, 1, MaxForwardLimit);
+        options.ForwardLimit = ForwardLimit;
     }
 
     /// <summary>

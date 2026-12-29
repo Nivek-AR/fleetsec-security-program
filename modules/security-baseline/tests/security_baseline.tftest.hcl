@@ -78,6 +78,51 @@ override_resource {
 }
 
 override_resource {
+  target = aws_acm_certificate.viewer
+  values = {
+    arn = "arn:aws:acm:us-east-1:111122223333:certificate/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    domain_validation_options = [
+      {
+        domain_name           = "app.fleetsec.example.test"
+        resource_record_name  = "_1111111111111111.app.fleetsec.example.test."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_2222222222222222.acm-validations.aws."
+      }
+    ]
+  }
+}
+
+override_resource {
+  target = aws_acm_certificate.origin
+  values = {
+    arn = "arn:aws:acm:us-east-1:111122223333:certificate/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    domain_validation_options = [
+      {
+        domain_name           = "origin.fleetsec.example.test"
+        resource_record_name  = "_3333333333333333.origin.fleetsec.example.test."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_4444444444444444.acm-validations.aws."
+      }
+    ]
+  }
+}
+
+override_resource {
+  target = aws_lb.main
+  values = {
+    arn      = "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/fleetsec-staging-alb/1234567890abcdef"
+    dns_name = "internal-fleetsec-staging-alb-1234567890.us-east-1.elb.amazonaws.com"
+  }
+}
+
+override_resource {
+  target = aws_lb_target_group.app
+  values = {
+    arn = "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/fleetsec-staging-api/1234567890abcdef"
+  }
+}
+
+override_resource {
   target = aws_db_instance.main
   values = {
     arn = "arn:aws:rds:us-east-1:111122223333:db:fleetsec-staging-pg"
@@ -98,6 +143,10 @@ variables {
   az_ids                     = ["use1-az1", "use1-az4"]
   object_lock_retention_days = 365
   flow_log_retention_days    = 365
+  hosted_zone_id             = "Z0123456789ABCDEFGHIJ"
+  viewer_domain_name         = "app.fleetsec.example.test"
+  origin_domain_name         = "origin.fleetsec.example.test"
+  cloudfront_prefix_list_id  = "pl-0a1b2c3d4e5f67890"
 }
 
 # ---- IAM password policy (14 / 90 / 24) -------------------------------------------------------
@@ -1223,12 +1272,37 @@ run "security_group_rules_scoped_to_sg_and_gateway_prefix_lists" {
   command = apply
 
   assert {
-    condition     = length(aws_security_group.endpoints.ingress) == 0 && length(aws_security_group.endpoints.egress) == 0
-    error_message = "endpoints security group must not declare inline rules"
+    condition = (
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.security_group_id == aws_security_group.endpoints.id &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.from_port == 443 &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.to_port == 443 &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.ip_protocol == "tcp" &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.prefix_list_id == null
+    )
+    error_message = "endpoints security group must receive HTTPS 443 only through the separate rule (no inline ingress or egress)"
   }
   assert {
-    condition     = length(aws_security_group.tasks.ingress) == 0 && length(aws_security_group.tasks.egress) == 0
-    error_message = "tasks security group must not declare inline rules (no ingress until 4b-2)"
+    condition = (
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.referenced_security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.security_group_id == aws_security_group.tasks.id
+    )
+    error_message = "tasks security group rules must be the separate ingress from ALB and the three approved egress rules (no inline rules)"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.referenced_security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.from_port == 8080 &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.to_port == 8080 &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.ip_protocol == "tcp" &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.cidr_ipv4 == null &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.cidr_ipv6 == null &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.prefix_list_id == null
+    )
+    error_message = "tasks security group must accept 8080 only from the ALB security group"
   }
   assert {
     condition = (
@@ -1278,6 +1352,101 @@ run "security_group_rules_scoped_to_sg_and_gateway_prefix_lists" {
       ] : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null
     ])
     error_message = "no security group rule may declare a CIDR (no 0.0.0.0/0 and no DNS rule)"
+  }
+}
+
+# ---- ALB, listener, target group and exact security group rules ------------------------------
+
+run "alb_and_security_group_contracts" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_lb.main.internal == true &&
+      aws_lb.main.load_balancer_type == "application" &&
+      aws_lb.main.enable_deletion_protection == true &&
+      aws_lb.main.drop_invalid_header_fields == true &&
+      aws_lb.main.xff_header_processing_mode == "preserve"
+    )
+    error_message = "ALB must be internal with deletion protection, dropped invalid headers and xff preserve"
+  }
+  assert {
+    condition = (
+      length(aws_lb.main.subnets) == length(aws_subnet.app) &&
+      alltrue([for id in aws_lb.main.subnets : contains(aws_subnet.app[*].id, id)]) &&
+      length(aws_lb.main.security_groups) == 1 &&
+      contains(aws_lb.main.security_groups, aws_security_group.alb.id)
+    )
+    error_message = "ALB must be placed in the app subnets and use only the ALB security group"
+  }
+  assert {
+    condition = (
+      aws_lb_listener.https.port == 443 &&
+      aws_lb_listener.https.protocol == "HTTPS" &&
+      aws_lb_listener.https.ssl_policy == "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" &&
+      aws_lb_listener.https.certificate_arn == aws_acm_certificate_validation.origin.certificate_arn &&
+      length(aws_lb_listener.https.default_action) == 1 &&
+      aws_lb_listener.https.default_action[0].type == "forward" &&
+      aws_lb_listener.https.default_action[0].target_group_arn == aws_lb_target_group.app.arn
+    )
+    error_message = "HTTPS 443 listener must use the TLS 1.2+ policy, origin certificate and app target group"
+  }
+  assert {
+    condition = (
+      aws_lb_target_group.app.port == 8080 &&
+      aws_lb_target_group.app.protocol == "HTTP" &&
+      aws_lb_target_group.app.target_type == "ip" &&
+      aws_lb_target_group.app.vpc_id == aws_vpc.main.id &&
+      length(aws_lb_target_group.app.health_check) == 1 &&
+      aws_lb_target_group.app.health_check[0].enabled == true &&
+      aws_lb_target_group.app.health_check[0].path == "/api/v1/health/ready" &&
+      aws_lb_target_group.app.health_check[0].protocol == "HTTP" &&
+      aws_lb_target_group.app.health_check[0].matcher == "200"
+    )
+    error_message = "app target group must be IP HTTP 8080 with ready endpoint health check matcher 200"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.prefix_list_id == "pl-0a1b2c3d4e5f67890" &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.from_port == 443 &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.to_port == 443 &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.ip_protocol == "tcp" &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.cidr_ipv4 == null &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.cidr_ipv6 == null &&
+      aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront.referenced_security_group_id == null
+    )
+    error_message = "ALB security group ingress must be only TCP/443 from the CloudFront prefix list through the separate rule"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.referenced_security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.from_port == 8080 &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.to_port == 8080 &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.ip_protocol == "tcp" &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.cidr_ipv4 == null &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.cidr_ipv6 == null &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks_http.prefix_list_id == null
+    )
+    error_message = "ALB security group egress must be only TCP/8080 to the tasks security group"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.referenced_security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.from_port == 8080 &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.to_port == 8080 &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.ip_protocol == "tcp" &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.cidr_ipv4 == null &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.cidr_ipv6 == null &&
+      aws_vpc_security_group_ingress_rule.tasks_http_from_alb.prefix_list_id == null &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.referenced_security_group_id == aws_security_group.endpoints.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.prefix_list_id == aws_vpc_endpoint.s3.prefix_list_id &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.prefix_list_id == aws_vpc_endpoint.dynamodb.prefix_list_id
+    )
+    error_message = "tasks security group must accept 8080 only from ALB through its separate rule and keep only the three approved egress rules"
   }
 }
 
@@ -1588,14 +1757,16 @@ run "ecs_container_definition_controls" {
   assert {
     condition = alltrue([
       for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : (
-        toset([for e in c.environment : e.name]) == toset(["RATE_LIMIT_STORE", "DYNAMODB_TABLE", "AWS_REGION", "FLEETSEC_DB"]) &&
+        toset([for e in c.environment : e.name]) == toset(["RATE_LIMIT_STORE", "DYNAMODB_TABLE", "AWS_REGION", "FLEETSEC_DB", "TRUSTED_PROXY_NETWORKS", "FORWARDED_HEADERS_LIMIT"]) &&
         anytrue([for e in c.environment : e.name == "RATE_LIMIT_STORE" && e.value == "dynamodb"]) &&
         anytrue([for e in c.environment : e.name == "DYNAMODB_TABLE" && e.value == "fleetsec-staging-rate-limits"]) &&
         anytrue([for e in c.environment : e.name == "AWS_REGION" && e.value == "us-east-1"]) &&
-        anytrue([for e in c.environment : e.name == "FLEETSEC_DB" && e.value == "/app/data/fleetsec.db"])
+        anytrue([for e in c.environment : e.name == "FLEETSEC_DB" && e.value == "/app/data/fleetsec.db"]) &&
+        anytrue([for e in c.environment : e.name == "TRUSTED_PROXY_NETWORKS" && e.value == join(",", aws_subnet.app[*].cidr_block)]) &&
+        anytrue([for e in c.environment : e.name == "FORWARDED_HEADERS_LIMIT" && e.value == "1"])
       )
     ])
-    error_message = "container environment must enable the DynamoDB rate limiter with real code variables only"
+    error_message = "container environment must enable the DynamoDB rate limiter, trust only the app subnet CIDRs and bound forwarded headers to 1"
   }
   assert {
     condition = alltrue([
@@ -1631,6 +1802,130 @@ run "ecs_container_definition_controls" {
     ])
     error_message = "container must log to the encrypted ECS task log group through awslogs"
   }
+}
+
+run "ecs_service_controls" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_ecs_service.app.name == "fleetsec-staging-api" &&
+      aws_ecs_service.app.desired_count == 1 &&
+      aws_ecs_service.app.launch_type == "FARGATE" &&
+      aws_ecs_service.app.platform_version == "LATEST" &&
+      aws_ecs_service.app.enable_execute_command == false &&
+      aws_ecs_service.app.deployment_maximum_percent == 100 &&
+      aws_ecs_service.app.deployment_minimum_healthy_percent == 0 &&
+      aws_ecs_service.app.health_check_grace_period_seconds == 60 &&
+      aws_ecs_service.app.cluster == aws_ecs_cluster.main.id &&
+      aws_ecs_service.app.task_definition == aws_ecs_task_definition.app.arn
+    )
+    error_message = "ECS service must be FARGATE LATEST, desired 1, ECS Exec disabled, deployment 100/0 and grace period 60"
+  }
+  assert {
+    condition = (
+      length(aws_ecs_service.app.network_configuration) == 1 &&
+      length(aws_ecs_service.app.network_configuration[0].subnets) == length(aws_subnet.app) &&
+      alltrue([for id in aws_ecs_service.app.network_configuration[0].subnets : contains(aws_subnet.app[*].id, id)]) &&
+      length(aws_ecs_service.app.network_configuration[0].security_groups) == 1 &&
+      contains(aws_ecs_service.app.network_configuration[0].security_groups, aws_security_group.tasks.id) &&
+      aws_ecs_service.app.network_configuration[0].assign_public_ip == false
+    )
+    error_message = "ECS service must run in app subnets without public IP using the tasks security group"
+  }
+  assert {
+    condition = (
+      length(aws_ecs_service.app.load_balancer) == 1 &&
+      length([
+        for lb in aws_ecs_service.app.load_balancer :
+        lb if lb.target_group_arn == aws_lb_target_group.app.arn && lb.container_name == "app" && lb.container_port == 8080
+      ]) == 1
+    )
+    error_message = "ECS service must be registered in the app target group on container port 8080"
+  }
+}
+
+run "acm_certificates_dns_validation" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_acm_certificate.viewer.domain_name == "app.fleetsec.example.test" &&
+      aws_acm_certificate.viewer.validation_method == "DNS" &&
+      aws_acm_certificate.origin.domain_name == "origin.fleetsec.example.test" &&
+      aws_acm_certificate.origin.validation_method == "DNS"
+    )
+    error_message = "both viewer and origin certificates must be public ACM certificates with DNS validation"
+  }
+  assert {
+    condition = (
+      !strcontains(aws_acm_certificate.viewer.domain_name, "*") &&
+      !strcontains(aws_acm_certificate.origin.domain_name, "*")
+    )
+    error_message = "certificate domain names must not contain wildcards"
+  }
+  assert {
+    condition = (
+      aws_route53_record.viewer_validation.zone_id == "Z0123456789ABCDEFGHIJ" &&
+      aws_route53_record.viewer_validation.type == "CNAME" &&
+      aws_route53_record.viewer_validation.name == tolist(aws_acm_certificate.viewer.domain_validation_options)[0].resource_record_name &&
+      contains(aws_route53_record.viewer_validation.records, tolist(aws_acm_certificate.viewer.domain_validation_options)[0].resource_record_value) &&
+      aws_route53_record.origin_validation.zone_id == "Z0123456789ABCDEFGHIJ" &&
+      aws_route53_record.origin_validation.type == "CNAME" &&
+      aws_route53_record.origin_validation.name == tolist(aws_acm_certificate.origin.domain_validation_options)[0].resource_record_name &&
+      contains(aws_route53_record.origin_validation.records, tolist(aws_acm_certificate.origin.domain_validation_options)[0].resource_record_value)
+    )
+    error_message = "both DNS validation CNAME records must target the supplied hosted zone with the ACM validation values"
+  }
+  assert {
+    condition = (
+      aws_acm_certificate_validation.viewer.certificate_arn == aws_acm_certificate.viewer.arn &&
+      contains(aws_acm_certificate_validation.viewer.validation_record_fqdns, aws_route53_record.viewer_validation.fqdn) &&
+      aws_acm_certificate_validation.origin.certificate_arn == aws_acm_certificate.origin.arn &&
+      contains(aws_acm_certificate_validation.origin.validation_record_fqdns, aws_route53_record.origin_validation.fqdn)
+    )
+    error_message = "each certificate validation must reference its certificate ARN and its validation CNAME record"
+  }
+}
+
+run "rejects_invalid_hosted_zone_id" {
+  command = plan
+
+  variables {
+    hosted_zone_id = "not-a-zone-id"
+  }
+
+  expect_failures = [var.hosted_zone_id]
+}
+
+run "rejects_wildcard_viewer_domain" {
+  command = plan
+
+  variables {
+    viewer_domain_name = "*.example.test"
+  }
+
+  expect_failures = [var.viewer_domain_name]
+}
+
+run "rejects_wildcard_origin_domain" {
+  command = plan
+
+  variables {
+    origin_domain_name = "*.example.test"
+  }
+
+  expect_failures = [var.origin_domain_name]
+}
+
+run "rejects_invalid_cloudfront_prefix_list_id" {
+  command = plan
+
+  variables {
+    cloudfront_prefix_list_id = "not-a-prefix-list"
+  }
+
+  expect_failures = [var.cloudfront_prefix_list_id]
 }
 
 run "rejects_latest_image_tag" {

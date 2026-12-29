@@ -170,6 +170,27 @@ class TerraformGateTests(unittest.TestCase):
         missing = sorted(defined_rules - set(triggered))
         self.assertEqual(missing, [], f"gate rules without a negative fixture: {missing}")
 
+    def test_cloudfront_prefix_list_invariant_covers_every_rule_form(self) -> None:
+        variants = {str(v["name"]): v for v in self.manifest["variants"]}
+        expected = {
+            "cloudfront-prefix-inline-allowed": "pass",
+            "cloudfront-prefix-sg-rule-allowed": "pass",
+            "cloudfront-prefix-ingress-rule-allowed": "pass",
+            "cloudfront-prefix-egress-rule-non-cloudfront-allowed": "pass",
+            "cloudfront-prefix-inline-misuse": "fail",
+            "cloudfront-prefix-sg-rule-misuse": "fail",
+            "cloudfront-prefix-ingress-rule-misuse": "fail",
+            "cloudfront-prefix-egress-rule-misuse": "fail",
+        }
+        for name, expect in expected.items():
+            with self.subTest(variant=name):
+                self.assertIn(name, variants)
+                self.assertEqual(str(variants[name]["expect"]), expect)
+                if expect == "fail":
+                    self.assertEqual(
+                        sorted(variants[name]["expected_rules"]), ["CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"]
+                    )
+
     def test_port_variable_plan_fails_gate_even_though_checkov_misses_it(self) -> None:
         # terraform_gate_fixtures "port-variable" mirrors the resolved plan of the committed HCL root.
         result = terraform_gate.evaluate_plan(fixtures.build_plan("port-variable"), self.gate_cfg)
@@ -294,7 +315,13 @@ class TerraformGateTests(unittest.TestCase):
             },
         )
         self.assertIs(
-            evaluate_core.validate_trusted_report({"tool": "terraform-gate"}, report, "a" * 40, self.policy),
+            evaluate_core.validate_trusted_report(
+                {"tool": "terraform-gate"},
+                report,
+                "a" * 40,
+                self.policy,
+                security_dir=SECURITY_DIR,
+            ),
             report,
         )
         self.assertTrue((REPO_ROOT / "modules/security-baseline/versions.tf").is_file())

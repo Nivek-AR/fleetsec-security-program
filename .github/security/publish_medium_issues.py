@@ -208,7 +208,13 @@ def publish_medium_findings(
     return results
 
 
-def get_zap_report(client: GitHubClient, policy: dict, run_id: int, target_sha: str) -> dict:
+def get_zap_report(
+    client: GitHubClient,
+    policy: dict,
+    run_id: int,
+    target_sha: str,
+    security_dir: Path | str,
+) -> dict:
     artifacts = list_run_artifacts(client, run_id)
     matches = [a for a in artifacts if isinstance(a, dict) and a.get("name") == "zap-report"]
     if len(matches) != 1:
@@ -220,11 +226,16 @@ def get_zap_report(client: GitHubClient, policy: dict, run_id: int, target_sha: 
     from evaluate_core import validate_trusted_report
 
     job_policy = next(j for j in policy["required_jobs"] if j["name"] == "dast-zap")
-    validate_trusted_report(job_policy, report, target_sha, policy)
+    validate_trusted_report(job_policy, report, target_sha, policy, security_dir=security_dir)
     return report
 
 
-def process_medium_run(client: GitHubClient, policy: dict, run_id: int) -> dict:
+def process_medium_run(
+    client: GitHubClient,
+    policy: dict,
+    run_id: int,
+    security_dir: Path | str,
+) -> dict:
     run = verify_run(client, policy, run_id)
     if run.get("event") not in ("pull_request", "push"):
         return {"run": run_id, "publish": "unsupported_source_event_skipped"}
@@ -238,7 +249,7 @@ def process_medium_run(client: GitHubClient, policy: dict, run_id: int) -> dict:
             return {"run": run_id, "publish": "stale_run_skipped"}
         pr_number = pr["number"]
         target_sha = pr["head"]["sha"]
-    report = get_zap_report(client, policy, run_id, target_sha)
+    report = get_zap_report(client, policy, run_id, target_sha, security_dir)
     for finding in report.get("findings", []):
         if str(finding.get("severity") or "").upper() == str(policy["dast"].get("issue_severity", "MEDIUM")).upper():
             medium_findings.append(finding)
@@ -251,13 +262,17 @@ def process_medium_run(client: GitHubClient, policy: dict, run_id: int) -> dict:
     return {"run": run_id, "results": results}
 
 
-def reconcile_medium_runs(client: GitHubClient, policy: dict) -> tuple[list[dict], list[str]]:
+def reconcile_medium_runs(
+    client: GitHubClient,
+    policy: dict,
+    security_dir: Path | str,
+) -> tuple[list[dict], list[str]]:
     results: list[dict] = []
     errors: list[str] = []
     for run in reconcile_candidate_scan_runs(client, policy):
         run_id = int(run.get("id") or 0)
         try:
-            results.append(process_medium_run(client, policy, run_id))
+            results.append(process_medium_run(client, policy, run_id, security_dir))
         except StaleRunError:
             results.append({"run": run_id, "publish": "stale_run_skipped"})
         except Exception as exc:  # noqa: BLE001
@@ -281,7 +296,7 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
         return 0
     try:
         if event_name == "schedule":
-            results, errors = reconcile_medium_runs(client, policy)
+            results, errors = reconcile_medium_runs(client, policy, security_dir)
             print(json.dumps({"event": event_name, "results": results, "errors": errors}, ensure_ascii=False))
             if errors:
                 for error in errors:
@@ -290,7 +305,7 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
             return 0
         wf = event.get("workflow_run") or {}
         run_id = int(wf.get("id") or 0)
-        result = process_medium_run(client, policy, run_id)
+        result = process_medium_run(client, policy, run_id, security_dir)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except StaleRunError:

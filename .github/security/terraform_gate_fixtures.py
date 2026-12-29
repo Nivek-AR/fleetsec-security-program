@@ -53,6 +53,11 @@ ECS_CLUSTER = f"{PREFIX}-cluster"
 ECS_EXEC_LOG_GROUP = f"/{PREFIX}/ecs/exec"
 ECS_EXEC_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{ECS_EXEC_LOG_GROUP}"
 ECS_IMAGE_URI = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{ECR_REPOSITORY}:1.0.0"
+CLOUDFRONT_PREFIX_LIST_ID = "pl-0a1b2c3d4e5f67890"
+HOSTED_ZONE_ID = "Z0123456789ABCDEFGHIJ"
+VIEWER_DOMAIN_NAME = "app.fleetsec.example.test"
+ORIGIN_DOMAIN_NAME = "origin.fleetsec.example.test"
+ALB_SG = f"{PREFIX}-alb"
 JWT_SECRET_NAME = f"{PREFIX}-jwt-signing-key"
 HMAC_SECRET_NAME = f"{PREFIX}-auth-account-hmac-key"
 KMS_SERVICE_ACTIONS = [
@@ -1113,15 +1118,11 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {
             "name": ENDPOINTS_SG,
             "description": f"{PREFIX} interface VPC endpoints, 443 only from the tasks security group",
-            "ingress": [],
-            "egress": [],
             "tags": _tags(ENDPOINTS_SG),
         },
-        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": True, "egress": True},
         {
             "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
-            "ingress": {"constant_value": []},
-            "egress": {"constant_value": []},
         },
     )
     add(
@@ -1130,15 +1131,11 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {
             "name": TASKS_SG,
             "description": f"{PREFIX} ECS tasks, egress only to VPC endpoints and gateway prefix lists",
-            "ingress": [],
-            "egress": [],
             "tags": _tags(TASKS_SG),
         },
-        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": True, "egress": True},
         {
             "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
-            "ingress": {"constant_value": []},
-            "egress": {"constant_value": []},
         },
     )
     add(
@@ -1399,6 +1396,316 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         },
         {"arn": True, "id": True, "vpc_id": True, "log_format": True},
     )
+    add(
+        "aws_acm_certificate.viewer",
+        "aws_acm_certificate",
+        {
+            "domain_name": VIEWER_DOMAIN_NAME,
+            "validation_method": "DNS",
+            "subject_alternative_names": [],
+            "tags": _tags(VIEWER_DOMAIN_NAME),
+        },
+        {
+            "arn": True,
+            "id": True,
+            "domain_validation_options": [
+                {
+                    "resource_record_name": True,
+                    "resource_record_type": True,
+                    "resource_record_value": True,
+                }
+            ],
+        },
+        {"domain_name": {"references": ["var.viewer_domain_name"]}, "validation_method": {"constant_value": "DNS"}},
+    )
+    add(
+        "aws_acm_certificate.origin",
+        "aws_acm_certificate",
+        {
+            "domain_name": ORIGIN_DOMAIN_NAME,
+            "validation_method": "DNS",
+            "subject_alternative_names": [],
+            "tags": _tags(ORIGIN_DOMAIN_NAME),
+        },
+        {
+            "arn": True,
+            "id": True,
+            "domain_validation_options": [
+                {
+                    "resource_record_name": True,
+                    "resource_record_type": True,
+                    "resource_record_value": True,
+                }
+            ],
+        },
+        {"domain_name": {"references": ["var.origin_domain_name"]}, "validation_method": {"constant_value": "DNS"}},
+    )
+    for cert_name, record_name in (("viewer", "viewer_validation"), ("origin", "origin_validation")):
+        add(
+            f"aws_route53_record.{record_name}",
+            "aws_route53_record",
+            {"zone_id": HOSTED_ZONE_ID, "ttl": 300, "allow_overwrite": True},
+            {"fqdn": True, "name": True, "records": True, "type": True, "id": True},
+            {
+                "zone_id": {"references": ["var.hosted_zone_id"]},
+                "name": {
+                    "references": [
+                        f"aws_acm_certificate.{cert_name}.domain_validation_options",
+                        f"aws_acm_certificate.{cert_name}",
+                    ]
+                },
+                "type": {
+                    "references": [
+                        f"aws_acm_certificate.{cert_name}.domain_validation_options",
+                        f"aws_acm_certificate.{cert_name}",
+                    ]
+                },
+                "records": {
+                    "references": [
+                        f"aws_acm_certificate.{cert_name}.domain_validation_options",
+                        f"aws_acm_certificate.{cert_name}",
+                    ]
+                },
+                "ttl": {"constant_value": 300},
+                "allow_overwrite": {"constant_value": True},
+            },
+        )
+        add(
+            f"aws_acm_certificate_validation.{cert_name}",
+            "aws_acm_certificate_validation",
+            {},
+            {"certificate_arn": True, "validation_record_fqdns": True, "id": True},
+            {
+                "certificate_arn": {
+                    "references": [f"aws_acm_certificate.{cert_name}.arn", f"aws_acm_certificate.{cert_name}"]
+                },
+                "validation_record_fqdns": {
+                    "references": [
+                        f"aws_route53_record.{record_name}.fqdn",
+                        f"aws_route53_record.{record_name}",
+                    ]
+                },
+            },
+        )
+    add(
+        "aws_security_group.alb",
+        "aws_security_group",
+        {
+            "name": ALB_SG,
+            "description": f"{PREFIX} ALB, HTTPS 443 only from the CloudFront origin-facing prefix list",
+            "tags": _tags(ALB_SG),
+        },
+        {
+            "arn": True,
+            "id": True,
+            "owner_id": True,
+            "name_prefix": True,
+            "vpc_id": True,
+            "ingress": True,
+            "egress": True,
+        },
+        {
+            "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+        },
+    )
+    add(
+        "aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront",
+        "aws_vpc_security_group_ingress_rule",
+        {
+            "from_port": 443,
+            "to_port": 443,
+            "ip_protocol": "tcp",
+            "prefix_list_id": CLOUDFRONT_PREFIX_LIST_ID,
+        },
+        {
+            "arn": True,
+            "id": True,
+            "security_group_rule_id": True,
+            "security_group_id": True,
+        },
+        {
+            "security_group_id": {"references": ["aws_security_group.alb.id", "aws_security_group.alb"]},
+            "prefix_list_id": {"references": ["var.cloudfront_prefix_list_id"]},
+        },
+    )
+    add(
+        "aws_vpc_security_group_egress_rule.alb_to_tasks_http",
+        "aws_vpc_security_group_egress_rule",
+        {"from_port": 8080, "to_port": 8080, "ip_protocol": "tcp"},
+        {
+            "arn": True,
+            "id": True,
+            "security_group_rule_id": True,
+            "security_group_id": True,
+            "referenced_security_group_id": True,
+        },
+        {
+            "security_group_id": {"references": ["aws_security_group.alb.id", "aws_security_group.alb"]},
+            "referenced_security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+        },
+    )
+    add(
+        "aws_vpc_security_group_ingress_rule.tasks_http_from_alb",
+        "aws_vpc_security_group_ingress_rule",
+        {"from_port": 8080, "to_port": 8080, "ip_protocol": "tcp"},
+        {
+            "arn": True,
+            "id": True,
+            "security_group_rule_id": True,
+            "security_group_id": True,
+            "referenced_security_group_id": True,
+        },
+        {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+            "referenced_security_group_id": {"references": ["aws_security_group.alb.id", "aws_security_group.alb"]},
+        },
+    )
+    add(
+        "aws_lb.main",
+        "aws_lb",
+        {
+            "name": f"{PREFIX}-alb",
+            "internal": True,
+            "load_balancer_type": "application",
+            "enable_deletion_protection": True,
+            "drop_invalid_header_fields": True,
+            "xff_header_processing_mode": "preserve",
+            "tags": _tags(f"{PREFIX}-alb"),
+        },
+        {
+            "arn": True,
+            "arn_suffix": True,
+            "dns_name": True,
+            "id": True,
+            "security_groups": True,
+            "subnets": True,
+            "vpc_id": True,
+            "zone_id": True,
+        },
+        {
+            "security_groups": {"references": ["aws_security_group.alb.id", "aws_security_group.alb"]},
+            "subnets": {"references": ["aws_subnet.app"]},
+            "internal": {"constant_value": True},
+            "load_balancer_type": {"constant_value": "application"},
+            "enable_deletion_protection": {"constant_value": True},
+            "drop_invalid_header_fields": {"constant_value": True},
+            "xff_header_processing_mode": {"constant_value": "preserve"},
+        },
+    )
+    add(
+        "aws_lb_target_group.app",
+        "aws_lb_target_group",
+        {
+            "name": f"{PREFIX}-api",
+            "port": 8080,
+            "protocol": "HTTP",
+            "target_type": "ip",
+            "health_check": [
+                {
+                    "enabled": True,
+                    "path": "/api/v1/health/ready",
+                    "protocol": "HTTP",
+                    "port": "traffic-port",
+                    "matcher": "200",
+                    "interval": 30,
+                    "timeout": 5,
+                    "healthy_threshold": 2,
+                    "unhealthy_threshold": 2,
+                }
+            ],
+            "tags": _tags(f"{PREFIX}-api"),
+        },
+        {"arn": True, "arn_suffix": True, "id": True, "vpc_id": True, "health_check": [{}]},
+        {
+            "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+            "port": {"constant_value": 8080},
+            "protocol": {"constant_value": "HTTP"},
+            "target_type": {"constant_value": "ip"},
+        },
+    )
+    add(
+        "aws_lb_listener.https",
+        "aws_lb_listener",
+        {
+            "port": 443,
+            "protocol": "HTTPS",
+            "ssl_policy": "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09",
+        },
+        {
+            "arn": True,
+            "id": True,
+            "load_balancer_arn": True,
+            "certificate_arn": True,
+            "default_action": [{"order": True, "target_group_arn": True}],
+        },
+        {
+            "load_balancer_arn": {"references": ["aws_lb.main.arn", "aws_lb.main"]},
+            "certificate_arn": {
+                "references": [
+                    "aws_acm_certificate_validation.origin.certificate_arn",
+                    "aws_acm_certificate_validation.origin",
+                ]
+            },
+            "default_action": [
+                {
+                    "target_group_arn": {"references": ["aws_lb_target_group.app.arn", "aws_lb_target_group.app"]},
+                    "type": {"constant_value": "forward"},
+                }
+            ],
+            "port": {"constant_value": 443},
+            "protocol": {"constant_value": "HTTPS"},
+            "ssl_policy": {"constant_value": "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"},
+        },
+    )
+    add(
+        "aws_ecs_service.app",
+        "aws_ecs_service",
+        {
+            "name": f"{PREFIX}-api",
+            "desired_count": 1,
+            "launch_type": "FARGATE",
+            "platform_version": "LATEST",
+            "enable_execute_command": False,
+            "deployment_maximum_percent": 100,
+            "deployment_minimum_healthy_percent": 0,
+            "health_check_grace_period_seconds": 60,
+            "tags": _tags(f"{PREFIX}-api"),
+        },
+        {
+            "arn": True,
+            "id": True,
+            "cluster": True,
+            "task_definition": True,
+            "network_configuration": [{"security_groups": True, "subnets": True}],
+            "load_balancer": [{"target_group_arn": True}],
+            "deployment_configuration": True,
+        },
+        {
+            "cluster": {"references": ["aws_ecs_cluster.main.id", "aws_ecs_cluster.main"]},
+            "task_definition": {"references": ["aws_ecs_task_definition.app.arn", "aws_ecs_task_definition.app"]},
+            "network_configuration": [
+                {
+                    "security_groups": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+                    "subnets": {"references": ["aws_subnet.app"]},
+                    "assign_public_ip": {"constant_value": False},
+                }
+            ],
+            "load_balancer": [
+                {
+                    "target_group_arn": {"references": ["aws_lb_target_group.app.arn", "aws_lb_target_group.app"]},
+                    "container_name": {"constant_value": "app"},
+                    "container_port": {"constant_value": 8080},
+                }
+            ],
+            "launch_type": {"constant_value": "FARGATE"},
+            "platform_version": {"constant_value": "LATEST"},
+            "desired_count": {"constant_value": 1},
+            "enable_execute_command": {"constant_value": False},
+            "deployment_maximum_percent": {"constant_value": 100},
+            "deployment_minimum_healthy_percent": {"constant_value": 0},
+            "health_check_grace_period_seconds": {"constant_value": 60},
+        },
+    )
     return changes, configs
 
 
@@ -1419,6 +1726,62 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
         target = f"module.security_baseline.{rel}"
         changes[:] = [change for change in changes if change["address"] != target]
         configs.pop(rel, None)
+
+    def add_sg(
+        rel: str,
+        name: str,
+        after: dict[str, Any] | None = None,
+        expressions: dict[str, Any] | None = None,
+    ) -> None:
+        body = {"name": name, "description": f"{name} fixture security group"}
+        if after:
+            body.update(after)
+        changes.append(
+            _change(
+                rel,
+                "aws_security_group",
+                body,
+                {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+            )
+        )
+        config: dict[str, Any] = {"vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]}}
+        if expressions:
+            config.update(expressions)
+        configs[rel] = _config(rel, "aws_security_group", config)
+
+    def add_vpc_rule(
+        rel: str,
+        rtype: str,
+        sg_rel: str,
+        referenced_rel: str,
+        *,
+        from_port: int = 443,
+        to_port: int = 443,
+    ) -> None:
+        changes.append(
+            _change(
+                rel,
+                rtype,
+                {"from_port": from_port, "to_port": to_port, "ip_protocol": "tcp"},
+                {
+                    "arn": True,
+                    "id": True,
+                    "security_group_rule_id": True,
+                },
+            )
+        )
+        configs[rel] = _config(
+            rel,
+            rtype,
+            {
+                "security_group_id": {
+                    "references": [f"{sg_rel}.id", sg_rel]
+                },
+                "referenced_security_group_id": {
+                    "references": [f"{referenced_rel}.id", referenced_rel]
+                },
+            },
+        )
 
     if variant == "positive":
         pass
@@ -1504,6 +1867,154 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
             }
         )
         bucket["change"]["after"]["policy"] = json.dumps(policy, sort_keys=True)
+    elif variant in (
+        "cloudfront-prefix-ingress-rule-allowed",
+        "cloudfront-prefix-egress-rule-non-cloudfront-allowed",
+    ):
+        pass
+    elif variant == "cloudfront-prefix-inline-allowed":
+        remove("aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront")
+        remove("aws_vpc_security_group_egress_rule.alb_to_tasks_http")
+        sg = find("aws_security_group.alb")
+        sg["change"]["after"]["ingress"] = [
+            {
+                "from_port": 443,
+                "to_port": 443,
+                "protocol": "tcp",
+                "cidr_blocks": [],
+                "ipv6_cidr_blocks": [],
+                "security_groups": [],
+                "prefix_list_ids": [CLOUDFRONT_PREFIX_LIST_ID],
+                "self": False,
+            }
+        ]
+        sg["change"]["after_unknown"].pop("ingress", None)
+        find_config("aws_security_group.alb")["expressions"]["ingress"] = [
+            {
+                "from_port": {"constant_value": 443},
+                "to_port": {"constant_value": 443},
+                "protocol": {"constant_value": "tcp"},
+                "prefix_list_ids": {"references": ["var.cloudfront_prefix_list_id"]},
+            }
+        ]
+    elif variant == "cloudfront-prefix-sg-rule-allowed":
+        remove("aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront")
+        changes.append(
+            _change(
+                "aws_security_group_rule.alb_https_from_cloudfront",
+                "aws_security_group_rule",
+                {
+                    "type": "ingress",
+                    "from_port": 443,
+                    "to_port": 443,
+                    "protocol": "tcp",
+                    "prefix_list_ids": [CLOUDFRONT_PREFIX_LIST_ID],
+                },
+                {"arn": True, "id": True, "security_group_id": True, "source_security_group_id": True},
+            )
+        )
+        configs["aws_security_group_rule.alb_https_from_cloudfront"] = _config(
+            "aws_security_group_rule.alb_https_from_cloudfront",
+            "aws_security_group_rule",
+            {
+                "security_group_id": {"references": ["aws_security_group.alb.id", "aws_security_group.alb"]},
+                "prefix_list_ids": {"references": ["var.cloudfront_prefix_list_id"]},
+                "type": {"constant_value": "ingress"},
+                "from_port": {"constant_value": 443},
+                "to_port": {"constant_value": 443},
+                "protocol": {"constant_value": "tcp"},
+            },
+        )
+    elif variant == "cloudfront-prefix-inline-misuse":
+        add_sg(
+            "aws_security_group.unsafe_inline_cloudfront",
+            "unsafe-inline-cloudfront",
+            {
+                "ingress": [
+                    {
+                        "from_port": 443,
+                        "to_port": 443,
+                        "protocol": "tcp",
+                        "cidr_blocks": [],
+                        "ipv6_cidr_blocks": [],
+                        "security_groups": [],
+                        "prefix_list_ids": [CLOUDFRONT_PREFIX_LIST_ID],
+                        "self": False,
+                    }
+                ],
+                "egress": [],
+            },
+            {
+                "ingress": [
+                    {
+                        "from_port": {"constant_value": 443},
+                        "to_port": {"constant_value": 443},
+                        "protocol": {"constant_value": "tcp"},
+                        "prefix_list_ids": {"references": ["var.cloudfront_prefix_list_id"]},
+                    }
+                ]
+            },
+        )
+    elif variant == "cloudfront-prefix-sg-rule-misuse":
+        changes.append(
+            _change(
+                "aws_security_group_rule.unsafe_cloudfront",
+                "aws_security_group_rule",
+                {
+                    "type": "ingress",
+                    "from_port": 443,
+                    "to_port": 443,
+                    "protocol": "tcp",
+                    "security_group_id": "sg-0123456789abcdef0",
+                    "prefix_list_ids": [CLOUDFRONT_PREFIX_LIST_ID],
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_security_group_rule.unsafe_cloudfront"] = _config(
+            "aws_security_group_rule.unsafe_cloudfront",
+            "aws_security_group_rule",
+            {
+                "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+                "prefix_list_ids": {"references": ["var.cloudfront_prefix_list_id"]},
+                "type": {"constant_value": "ingress"},
+                "from_port": {"constant_value": 443},
+                "to_port": {"constant_value": 443},
+                "protocol": {"constant_value": "tcp"},
+            },
+        )
+    elif variant == "cloudfront-prefix-ingress-rule-misuse":
+        rule = find("aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront")
+        rule["change"]["after"]["from_port"] = 8443
+        rule["change"]["after"]["to_port"] = 8443
+        cfg = find_config("aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront")
+        cfg["expressions"]["from_port"] = {"constant_value": 8443}
+        cfg["expressions"]["to_port"] = {"constant_value": 8443}
+    elif variant == "cloudfront-prefix-egress-rule-misuse":
+        changes.append(
+            _change(
+                "aws_vpc_security_group_egress_rule.alb_to_cloudfront",
+                "aws_vpc_security_group_egress_rule",
+                {
+                    "from_port": 443,
+                    "to_port": 443,
+                    "ip_protocol": "tcp",
+                    "prefix_list_id": CLOUDFRONT_PREFIX_LIST_ID,
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_vpc_security_group_egress_rule.alb_to_cloudfront"] = _config(
+            "aws_vpc_security_group_egress_rule.alb_to_cloudfront",
+            "aws_vpc_security_group_egress_rule",
+            {
+                "security_group_id": {"references": ["aws_security_group.alb.id", "aws_security_group.alb"]},
+                "prefix_list_id": {"references": ["var.cloudfront_prefix_list_id"]},
+                "from_port": {"constant_value": 443},
+                "to_port": {"constant_value": 443},
+                "ip_protocol": {"constant_value": "tcp"},
+            },
+        )
     elif variant in ("port-22-literal", "port-variable"):
         changes.append(
             _change(
@@ -2691,6 +3202,169 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
             "aws_vpc_security_group_ingress_rule",
             expressions,
         )
+    elif variant == "sg-separate-rules-only-pass":
+        add_sg("aws_security_group.separate_only", "separate-only-fixture")
+        add_vpc_rule(
+            "aws_vpc_security_group_egress_rule.separate_only_to_tasks",
+            "aws_vpc_security_group_egress_rule",
+            "aws_security_group.separate_only",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-no-rules-pass":
+        add_sg("aws_security_group.no_rules", "no-rules-fixture")
+    elif variant == "sg-inline-empty-other-sg-pass":
+        add_sg(
+            "aws_security_group.inline_other",
+            "inline-other-fixture",
+            {"ingress": [], "egress": []},
+            {
+                "ingress": {"constant_value": []},
+                "egress": {"constant_value": []},
+            },
+        )
+    elif variant == "sg-separate-rule-inline-ingress-empty":
+        add_sg(
+            "aws_security_group.inline_ingress_empty",
+            "inline-ingress-empty-fixture",
+            {"ingress": [], "egress": []},
+            {"ingress": {"constant_value": []}},
+        )
+        add_vpc_rule(
+            "aws_vpc_security_group_egress_rule.inline_ingress_empty_to_tasks",
+            "aws_vpc_security_group_egress_rule",
+            "aws_security_group.inline_ingress_empty",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-separate-rule-inline-egress-empty":
+        add_sg(
+            "aws_security_group.inline_egress_empty",
+            "inline-egress-empty-fixture",
+            {"ingress": [], "egress": []},
+            {"egress": {"constant_value": []}},
+        )
+        add_vpc_rule(
+            "aws_vpc_security_group_ingress_rule.inline_egress_empty_from_tasks",
+            "aws_vpc_security_group_ingress_rule",
+            "aws_security_group.inline_egress_empty",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-separate-rule-inline-ingress-populated":
+        add_sg(
+            "aws_security_group.inline_ingress_populated",
+            "inline-ingress-populated-fixture",
+            {
+                "ingress": [
+                    {
+                        "from_port": 8080,
+                        "to_port": 8080,
+                        "protocol": "tcp",
+                        "cidr_blocks": [],
+                        "ipv6_cidr_blocks": [],
+                        "security_groups": ["sg-0123456789abcdef0"],
+                        "prefix_list_ids": [],
+                        "self": False,
+                    }
+                ],
+                "egress": [],
+            },
+            {
+                "ingress": [
+                    {
+                        "from_port": {"constant_value": 8080},
+                        "to_port": {"constant_value": 8080},
+                        "protocol": {"constant_value": "tcp"},
+                        "security_groups": {
+                            "references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]
+                        },
+                    }
+                ]
+            },
+        )
+        add_vpc_rule(
+            "aws_vpc_security_group_egress_rule.inline_ingress_populated_to_tasks",
+            "aws_vpc_security_group_egress_rule",
+            "aws_security_group.inline_ingress_populated",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-separate-rule-inline-egress-populated":
+        add_sg(
+            "aws_security_group.inline_egress_populated",
+            "inline-egress-populated-fixture",
+            {
+                "ingress": [],
+                "egress": [
+                    {
+                        "from_port": 443,
+                        "to_port": 443,
+                        "protocol": "tcp",
+                        "cidr_blocks": [],
+                        "ipv6_cidr_blocks": [],
+                        "security_groups": ["sg-0123456789abcdef0"],
+                        "prefix_list_ids": [],
+                        "self": False,
+                    }
+                ],
+            },
+            {
+                "egress": [
+                    {
+                        "from_port": {"constant_value": 443},
+                        "to_port": {"constant_value": 443},
+                        "protocol": {"constant_value": "tcp"},
+                        "security_groups": {
+                            "references": ["aws_security_group.alb.id", "aws_security_group.alb"]
+                        },
+                    }
+                ]
+            },
+        )
+        add_vpc_rule(
+            "aws_vpc_security_group_ingress_rule.inline_egress_populated_from_tasks",
+            "aws_vpc_security_group_ingress_rule",
+            "aws_security_group.inline_egress_populated",
+            "aws_security_group.tasks",
+        )
+    elif variant == "sg-rule-resource-inline-empty":
+        add_sg(
+            "aws_security_group.rule_resource_inline_empty",
+            "rule-resource-inline-empty-fixture",
+            {"ingress": [], "egress": []},
+            {"ingress": {"constant_value": []}},
+        )
+        changes.append(
+            _change(
+                "aws_security_group_rule.rule_resource_inline_empty_self",
+                "aws_security_group_rule",
+                {
+                    "type": "ingress",
+                    "from_port": 443,
+                    "to_port": 443,
+                    "protocol": "tcp",
+                    "cidr_blocks": [],
+                    "ipv6_cidr_blocks": [],
+                    "prefix_list_ids": [],
+                    "self": True,
+                },
+                {"arn": True, "id": True},
+            )
+        )
+        configs["aws_security_group_rule.rule_resource_inline_empty_self"] = _config(
+            "aws_security_group_rule.rule_resource_inline_empty_self",
+            "aws_security_group_rule",
+            {
+                "security_group_id": {
+                    "references": [
+                        "aws_security_group.rule_resource_inline_empty.id",
+                        "aws_security_group.rule_resource_inline_empty",
+                    ]
+                },
+                "type": {"constant_value": "ingress"},
+                "from_port": {"constant_value": 443},
+                "to_port": {"constant_value": 443},
+                "protocol": {"constant_value": "tcp"},
+                "self": {"constant_value": True},
+            },
+        )
     else:
         raise KeyError(f"unknown gate fixture variant: {variant}")
 
@@ -2704,6 +3378,10 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
             "flow_log_retention_days": {"value": 365},
             "name_prefix": {"value": PREFIX},
             "object_lock_retention_days": {"value": 365},
+            "hosted_zone_id": {"value": HOSTED_ZONE_ID},
+            "viewer_domain_name": {"value": VIEWER_DOMAIN_NAME},
+            "origin_domain_name": {"value": ORIGIN_DOMAIN_NAME},
+            "cloudfront_prefix_list_id": {"value": CLOUDFRONT_PREFIX_LIST_ID},
         },
         "resource_changes": changes,
         "configuration": {

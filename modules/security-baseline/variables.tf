@@ -98,6 +98,46 @@ variable "tags" {
   default     = {}
 }
 
+variable "hosted_zone_id" {
+  description = "Route 53 public hosted zone ID that receives the ACM DNS validation CNAME records (no data source lookup)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^Z[0-9A-Z]{12,32}$", var.hosted_zone_id))
+    error_message = "hosted_zone_id must be a Route 53 public hosted zone ID (Z followed by 12-32 uppercase alphanumeric characters)."
+  }
+}
+
+variable "viewer_domain_name" {
+  description = "Viewer (CloudFront) certificate domain name in the public hosted zone. Lowercase DNS name without wildcards."
+  type        = string
+
+  validation {
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.viewer_domain_name)) && !strcontains(var.viewer_domain_name, "*")
+    error_message = "viewer_domain_name must be a lowercase DNS name without wildcards."
+  }
+}
+
+variable "origin_domain_name" {
+  description = "Origin (internal ALB) certificate domain name in the public hosted zone. Lowercase DNS name without wildcards."
+  type        = string
+
+  validation {
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.origin_domain_name)) && !strcontains(var.origin_domain_name, "*")
+    error_message = "origin_domain_name must be a lowercase DNS name without wildcards."
+  }
+}
+
+variable "cloudfront_prefix_list_id" {
+  description = "AWS managed CloudFront origin-facing prefix list ID allowed as TCP/443 ingress only on the ALB security group."
+  type        = string
+
+  validation {
+    condition     = can(regex("^pl-[0-9a-f]{8,32}$", var.cloudfront_prefix_list_id))
+    error_message = "cloudfront_prefix_list_id must be an AWS prefix list ID (pl- followed by 8-32 lowercase hex digits)."
+  }
+}
+
 variable "image_tag" {
   description = "Immutable ECR image tag referenced by the ECS task definition. Must not be latest."
   type        = string

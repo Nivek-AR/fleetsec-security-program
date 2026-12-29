@@ -15,18 +15,13 @@ resource "aws_security_group" "endpoints" {
   name        = local.endpoints_sg_name
   description = "${var.name_prefix} interface VPC endpoints, 443 only from the tasks security group"
   vpc_id      = aws_vpc.main.id
-  ingress     = []
-  egress      = []
   tags        = merge(local.block4b_tags, { Name = local.endpoints_sg_name })
 }
 
 resource "aws_security_group" "tasks" {
-  #checkov:skip=CKV2_AWS_5: Temporary staged IaC exception. The task security group is intentionally unattached in PR 4b-1 because the ECS service is out of scope. PR 4b-2 must attach it through the ECS service network_configuration and remove this exception. Owner: Kevin Avilez. Approved: 2026-12-28.
   name        = local.tasks_sg_name
-  description = "${var.name_prefix} ECS tasks, egress only to VPC endpoints and gateway prefix lists"
+  description = "${var.name_prefix} ECS tasks, ingress only from ALB 8080 and egress only to VPC endpoints and gateway prefix lists"
   vpc_id      = aws_vpc.main.id
-  ingress     = []
-  egress      = []
   tags        = merge(local.block4b_tags, { Name = local.tasks_sg_name })
 }
 

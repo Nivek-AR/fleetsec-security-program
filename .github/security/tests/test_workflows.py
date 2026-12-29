@@ -402,6 +402,15 @@ class TerraformJobContractTests(unittest.TestCase):
         ):
             self.assertIn(token, self.script_text, token)
 
+    def test_terraform_offline_plan_supplies_placeholder_certificate_variables(self) -> None:
+        for token in (
+            "-var hosted_zone_id=Z0123456789ABCDEFGHIJ",
+            "-var viewer_domain_name=app.fleetsec.example.test",
+            "-var origin_domain_name=origin.fleetsec.example.test",
+            "-var cloudfront_prefix_list_id=pl-0a1b2c3d4e5f67890",
+        ):
+            self.assertIn(token, self.script_text, token)
+
     def test_terraform_job_has_no_cloud_credentials_or_write_permissions(self) -> None:
         job_text = str(self.job)
         self.assertNotIn("secrets.", job_text)

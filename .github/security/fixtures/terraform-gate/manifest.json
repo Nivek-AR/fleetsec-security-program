@@ -708,6 +708,124 @@
         "SG_RULE_PREFIX_LIST_NOT_APPROVED"
       ],
       "note": "aws_vpc_security_group_ingress_rule prefix_list_id points to an interface endpoint instead of an approved gateway endpoint"
+    },
+    {
+      "name": "cloudfront-prefix-inline-allowed",
+      "expect": "pass",
+      "expected_rules": [
+      ],
+      "note": "inline aws_security_group ingress TCP/443 from the CloudFront prefix list on the ALB security group is allowed"
+    },
+    {
+      "name": "cloudfront-prefix-sg-rule-allowed",
+      "expect": "pass",
+      "expected_rules": [
+      ],
+      "note": "aws_security_group_rule ingress TCP/443 from the CloudFront prefix list on the ALB security group is allowed"
+    },
+    {
+      "name": "cloudfront-prefix-ingress-rule-allowed",
+      "expect": "pass",
+      "expected_rules": [
+      ],
+      "note": "aws_vpc_security_group_ingress_rule TCP/443 from the CloudFront prefix list on the ALB security group is allowed"
+    },
+    {
+      "name": "cloudfront-prefix-egress-rule-non-cloudfront-allowed",
+      "expect": "pass",
+      "expected_rules": [
+      ],
+      "note": "egress rule form stays valid for approved gateway prefix lists; only the CloudFront prefix list is restricted"
+    },
+    {
+      "name": "cloudfront-prefix-inline-misuse",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+      ],
+      "note": "inline aws_security_group uses the CloudFront prefix list outside the ALB security group"
+    },
+    {
+      "name": "cloudfront-prefix-sg-rule-misuse",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+      ],
+      "note": "aws_security_group_rule uses the CloudFront prefix list on the tasks security group instead of the ALB security group"
+    },
+    {
+      "name": "cloudfront-prefix-ingress-rule-misuse",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+      ],
+      "note": "aws_vpc_security_group_ingress_rule uses the CloudFront prefix list on a port other than TCP/443"
+    },
+    {
+      "name": "cloudfront-prefix-egress-rule-misuse",
+      "expect": "fail",
+      "expected_rules": [
+        "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+      ],
+      "note": "aws_vpc_security_group_egress_rule uses the CloudFront prefix list as egress"
+    },
+    {
+      "name": "sg-separate-rules-only-pass",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "security group with only separate rule resources and no inline ingress or egress"
+    },
+    {
+      "name": "sg-no-rules-pass",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "security group without rules and without inline ingress or egress"
+    },
+    {
+      "name": "sg-inline-empty-other-sg-pass",
+      "expect": "pass",
+      "expected_rules": [],
+      "note": "security group with inline empty ingress/egress whose separate rules belong to other security groups"
+    },
+    {
+      "name": "sg-separate-rule-inline-ingress-empty",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by a separate rule with inline ingress = []"
+    },
+    {
+      "name": "sg-separate-rule-inline-egress-empty",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by a separate rule with inline egress = []"
+    },
+    {
+      "name": "sg-separate-rule-inline-ingress-populated",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by a separate rule with populated inline ingress"
+    },
+    {
+      "name": "sg-separate-rule-inline-egress-populated",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by a separate rule with populated inline egress"
+    },
+    {
+      "name": "sg-rule-resource-inline-empty",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_INLINE_WITH_SEPARATE_RULES"
+      ],
+      "note": "security group referenced by aws_security_group_rule with inline empty ingress"
     }
   ],
   "hcl_root": {

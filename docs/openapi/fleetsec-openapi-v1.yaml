@@ -10,6 +10,13 @@ info:
 
     Autenticación: JWT HS256 en `Authorization: Bearer <token>` emitido por
     `POST /api/v1/auth/login` con un usuario semilla ficticio.
+
+    Límite de transporte (solo `FleetSec.Api.Secure`): política propia de Secure que rechaza con
+    `413` todo cuerpo de petición mayor a 8192 bytes. Está alineada con el valor por defecto de
+    8 KB de inspección del WAF del ALB (configurable por AWS hasta 64 KB, no un máximo fijo) y no
+    afirma que el WAF bloquee por sí solo cuerpos mayores. Es un cambio de compatibilidad de
+    Secure: antes no existía límite de tamaño de cuerpo; `FleetSec.Api.Vulnerable` no aplica este
+    límite.
 servers:
   - url: http://localhost:8081
     description: FleetSec.Api.Vulnerable (lab, vulnerable)
@@ -125,6 +132,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Cuerpo de la petición mayor a 8192 bytes (límite de transporte Kestrel; solo Secure)
         '429':
           description: Bloqueo temporal por intentos fallidos (solo Secure)
           headers:
@@ -342,6 +351,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Cuerpo de la petición mayor a 8192 bytes (límite de transporte Kestrel; solo Secure)
   /api/v1/users:
     post:
       tags: [users]
@@ -379,6 +390,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Cuerpo de la petición mayor a 8192 bytes (límite de transporte Kestrel; solo Secure)
   /api/v1/admin/users:
     get:
       tags: [admin]

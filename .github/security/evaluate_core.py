@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from common import PipelineError, normalize_path, sanitize_id, sanitize_text, validate_report
@@ -77,7 +78,16 @@ def validate_trusted_report(
     report: Any,
     commit: str,
     policy: dict[str, Any],
+    security_dir: Path | str,
 ) -> dict[str, Any]:
+    if security_dir is None or not str(security_dir).strip():
+        raise PipelineError("trusted security directory is required")
+    try:
+        trusted_dir = Path(security_dir)
+    except TypeError as exc:
+        raise PipelineError("trusted security directory is invalid") from exc
+    if not trusted_dir.is_dir():
+        raise PipelineError("trusted security directory does not exist")
     tool = str(job_policy["tool"])
     max_findings = int(policy["report"].get("max_findings", 2000))
     validate_report(report, expected_tool=tool, commit=commit, max_findings=max_findings)
@@ -134,6 +144,11 @@ def validate_trusted_report(
             raise PipelineError("checkov fixture report has failing cases")
     elif tool == "terraform-gate":
         metadata = report.get("metadata") or {}
+        trusted_has_gate_policy = (trusted_dir / "gate_policy.py").is_file()
+        if trusted_has_gate_policy and metadata.get("gate_policy_source") != "base":
+            raise PipelineError(
+                "terraform gate report gate_policy_source must be base while the trusted tree contains gate_policy.py"
+            )
         policy_source = metadata.get("policy_source")
         if policy_source not in ("base-trusted", "base-trusted-with-candidate-additions", "head-candidate"):
             raise PipelineError("terraform gate report has an unknown policy_source")

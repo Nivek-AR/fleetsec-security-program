@@ -2224,6 +2224,7 @@ class RealWatchdogRunFixtureTests(WatchdogTestCase):
                 "pull_request_review",
                 {"pull_request": {"number": BG5_PR}},
                 self.iso(self.clock.now),
+                security_dir=SECURITY_DIR,
             )
         self.assertEqual(plan["items"][0]["state"], "success")
         confirmations = publish_policy.dispatch_plan_confirmations(

@@ -54,7 +54,7 @@ def main() -> int:
             continue
         try:
             report = load_json(report_path, max_bytes=int(policy["report"]["max_bytes"]))
-            validate_trusted_report(job_policy, report, args.commit, policy)
+            validate_trusted_report(job_policy, report, args.commit, policy, security_dir=security_dir)
             validated_reports[name] = report
             for item in report.get("blocking", []):
                 blockers.add(str(item))
