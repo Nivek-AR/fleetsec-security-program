@@ -1,0 +1,12 @@
+checkov 3.4.17 block 4b-2a PR evidence
+run_id=52601021426
+head_sha=e5ad6f834a251d20043a08fe1f62c6c1f73e8ad8
+tested_code_sha=e5ad6f834a251d20043a08fe1f62c6c1f73e8ad8
+tested_code_run_id=52601021426
+evidence_commit_note=Evidence commit after tested code; final PR SHA and final-head CI run are recorded in PR #45 description
+complete=True errors=0
+fixtures_ok=True fixtures=5
+real_terraform_coverage=scanned:194
+real_status=clean resources=194 passed=471 failed=0 skipped=16
+inline_skips=[{"check_id": "CKV2_AWS_10", "resource": "aws_cloudtrail.main"}, {"check_id": "CKV2_AWS_10", "resource": "module.security_baseline.aws_cloudtrail.main"}, {"check_id": "CKV2_AWS_57", "resource": "aws_secretsmanager_secret.auth_account_hmac_key"}, {"check_id": "CKV2_AWS_57", "resource": "aws_secretsmanager_secret.jwt_signing_key"}, {"check_id": "CKV2_AWS_57", "resource": "module.security_baseline.aws_secretsmanager_secret.auth_account_hmac_key"}, {"check_id": "CKV2_AWS_57", "resource": "module.security_baseline.aws_secretsmanager_secret.jwt_signing_key"}, {"check_id": "CKV2_AWS_62", "resource": "aws_s3_bucket.logs"}, {"check_id": "CKV2_AWS_62", "resource": "module.security_baseline.aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_144", "resource": "aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_144", "resource": "module.security_baseline.aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_18", "resource": "aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_18", "resource": "module.security_baseline.aws_s3_bucket.logs"}, {"check_id": "CKV_AWS_252", "resource": "aws_cloudtrail.main"}, {"check_id": "CKV_AWS_252", "resource": "module.security_baseline.aws_cloudtrail.main"}, {"check_id": "CKV_AWS_91", "resource": "aws_lb.main"}, {"check_id": "CKV_AWS_91", "resource": "module.security_baseline.aws_lb.main"}]
+checkov_raw_sha256=7897d095e0b62a5a838d0047e417d557b4478b5317ae0ea7d566f686cf50a22e

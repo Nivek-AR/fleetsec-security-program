@@ -1,0 +1,10 @@
+# command: python poc/tests/regression_body_limit.py --json-output local/tools/final-body-limit.json
+# date_utc: 2026-12-29T19:53:52Z
+# commit: e5ad6f834a251d20043a08fe1f62c6c1f73e8ad8
+# exit_code: 0
+
+Caso                                        Resultado Detalle
+------------------------------------------------------------------------------
+normal request passes                       PASS      HTTP 200
+8193-byte body receives 413                 PASS      HTTP 413
+body_limit_exit=0
