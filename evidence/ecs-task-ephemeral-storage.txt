@@ -1,7 +1,12 @@
-# command: python poc/tests/ecs_task_ephemeral_storage.py
-# date_utc: 2026-12-29T05:22:25Z
-# commit: da8ff87
+# command: Security Scan CI job trivy-image: python poc/tests/ecs_task_ephemeral_storage.py --image "<built image ID>" --no-build
+# run_id: 52532356982
+# run_url: https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52532356982
+# head_sha: 3ae7abf053289e64c9fba27c78cfc0d1243a6d64
+# tested_code_sha: 3ae7abf053289e64c9fba27c78cfc0d1243a6d64
+# image_id: sha256:5c0009130fd1a392cf7c9fba9d723c42ca718433c2ee1279b1f56107e78c4256
+# scanned_by_trivy_image_id: sha256:5c0009130fd1a392cf7c9fba9d723c42ca718433c2ee1279b1f56107e78c4256
 # exit_code: 0
+# source_artifact: ecs-task-storage-evidence (run 52532356982)
 PASS image_architecture_matches_x86_64: architecture=amd64
 PASS image_declares_volumes: volumes=['/app/data', '/tmp']
 PASS image_user_is_non_root: user=1654

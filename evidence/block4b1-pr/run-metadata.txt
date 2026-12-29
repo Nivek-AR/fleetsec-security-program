@@ -1,24 +1,28 @@
-run_id=52455369276
-url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52455369276
-head_sha=da8ff87754b4d54cce3e1e6a77f89deabf850bd5
-tested_code_sha=da8ff87754b4d54cce3e1e6a77f89deabf850bd5
-tested_code_run_id=52455369276
-tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52455369276
-documentation_commit_sha=da8ff87
+run_id=52532356982
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52532356982
+head_sha=3ae7abf053289e64c9fba27c78cfc0d1243a6d64
+tested_code_sha=3ae7abf053289e64c9fba27c78cfc0d1243a6d64
+tested_code_run_id=52532356982
+tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52532356982
+python_tests=328
+python_tests_run_id=52532356982
+python_tests_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52532356982
+python_tests_source=build-and-test job log step "Run security pipeline unit tests"
+evidence_commit_note=Evidence commit after tested code; final PR SHA, tested-code-to-final difference and final-head CI run are recorded in PR #44 description
 conclusion=success
-started_at=2026-12-29T05:18:18Z
-updated_at=2026-12-29T05:20:13Z
+started_at=2026-12-29T13:37:28Z
+updated_at=2026-12-29T13:39:53Z
 jobs:
-  sbom	success	2026-12-29T05:18:39Z	2026-12-29T05:18:59Z
-  dast-zap	success	2026-12-29T05:18:38Z	2026-12-29T05:19:57Z
-  semgrep	success	2026-12-29T05:18:24Z	2026-12-29T05:18:46Z
-  image-pin-check	success	2026-12-29T05:18:35Z	2026-12-29T05:18:47Z
-  terraform	success	2026-12-29T05:18:24Z	2026-12-29T05:19:26Z
-  gitleaks	success	2026-12-29T05:18:26Z	2026-12-29T05:18:37Z
-  expected-detection	success	2026-12-29T05:18:25Z	2026-12-29T05:18:50Z
-  checkov	success	2026-12-29T05:18:24Z	2026-12-29T05:19:15Z
-  python-static	success	2026-12-29T05:18:24Z	2026-12-29T05:18:33Z
-  trivy-fs	success	2026-12-29T05:18:24Z	2026-12-29T05:18:40Z
-  trivy-image	success	2026-12-29T05:18:24Z	2026-12-29T05:19:08Z
-  build-and-test	success	2026-12-29T05:18:24Z	2026-12-29T05:19:08Z
-  policy-evaluator	success	2026-12-29T05:20:04Z	2026-12-29T05:20:13Z
+  terraform	success	2026-12-29T13:37:34Z	2026-12-29T13:38:39Z
+  expected-detection	success	2026-12-29T13:37:34Z	2026-12-29T13:37:55Z
+  image-pin-check	success	2026-12-29T13:37:34Z	2026-12-29T13:37:41Z
+  trivy-image	success	2026-12-29T13:37:34Z	2026-12-29T13:38:26Z
+  checkov	success	2026-12-29T13:37:42Z	2026-12-29T13:38:28Z
+  gitleaks	success	2026-12-29T13:37:36Z	2026-12-29T13:37:47Z
+  build-and-test	success	2026-12-29T13:37:48Z	2026-12-29T13:38:44Z
+  python-static	success	2026-12-29T13:37:49Z	2026-12-29T13:38:03Z
+  sbom	success	2026-12-29T13:37:34Z	2026-12-29T13:37:48Z
+  semgrep	success	2026-12-29T13:37:35Z	2026-12-29T13:38:00Z
+  dast-zap	success	2026-12-29T13:37:34Z	2026-12-29T13:39:19Z
+  trivy-fs	success	2026-12-29T13:37:34Z	2026-12-29T13:37:48Z
+  policy-evaluator	success	2026-12-29T13:39:37Z	2026-12-29T13:39:52Z

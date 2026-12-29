@@ -1,10 +1,10 @@
 {
   "blocking": [],
-  "commit": "da8ff87754b4d54cce3e1e6a77f89deabf850bd5",
+  "commit": "3ae7abf053289e64c9fba27c78cfc0d1243a6d64",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-29T05:19:21Z",
+  "generated_at": "2026-12-29T13:38:31Z",
   "metadata": {
     "checkov_port_variable": {
       "errors": [],
@@ -591,15 +591,17 @@
       },
       {
         "actual_rules": [
-          "FLOW_LOGS_TRUST_POLICY"
+          "FLOW_LOGS_TRUST_POLICY",
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
         ],
         "case": "flow-logs-trust-policy",
         "expect": "fail",
         "expected_rules": [
-          "FLOW_LOGS_TRUST_POLICY"
+          "FLOW_LOGS_TRUST_POLICY",
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
         ],
         "match": "exact",
-        "note": "Flow Logs trust policy with vpc-flow-log/* but without exact aws:SourceAccount",
+        "note": "Flow Logs trust policy without aws:SourceAccount: wildcard context and generic service-principal SourceAccount invariant both fail",
         "ok": true
       },
       {
@@ -1003,15 +1005,17 @@
       },
       {
         "actual_rules": [
-          "ECS_TRUST_POLICY"
+          "ECS_TRUST_POLICY",
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
         ],
         "case": "ecs-trust-other-account",
         "expect": "fail",
         "expected_rules": [
-          "ECS_TRUST_POLICY"
+          "ECS_TRUST_POLICY",
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
         ],
         "match": "exact",
-        "note": "ECS task trust policy with a different aws:SourceAccount",
+        "note": "ECS task trust policy with a different aws:SourceAccount: ECS context and generic service-principal SourceAccount invariant both fail",
         "ok": true
       },
       {
@@ -1042,6 +1046,136 @@
       },
       {
         "actual_rules": [
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+        ],
+        "case": "service-trust-missing-source-account",
+        "expect": "fail",
+        "expected_rules": [
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+        ],
+        "match": "exact",
+        "note": "service-principal trust policy without exact StringEquals aws:SourceAccount",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "case": "sg-rule-inline-cidr",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "inline aws_security_group ingress rule with a non-open CIDR instead of a security group or approved prefix list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "case": "sg-rule-inline-target-not-sg",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "inline aws_security_group rule security_groups references a gateway endpoint instead of a security group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "case": "sg-rule-inline-prefix-list-not-approved",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "inline aws_security_group rule prefix_list_ids references an interface endpoint instead of an approved gateway endpoint",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "case": "sg-rule-resource-cidr",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "aws_security_group_rule with a non-open CIDR instead of a security group or approved prefix list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "case": "sg-rule-resource-target-not-sg",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "aws_security_group_rule source_security_group_id references a gateway endpoint instead of a security group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "case": "sg-rule-resource-prefix-list-not-approved",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "aws_security_group_rule prefix_list_ids references an interface endpoint instead of an approved gateway endpoint",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "case": "sg-rule-ingress-cidr",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "aws_vpc_security_group_ingress_rule with a non-open CIDR instead of a security group or approved prefix list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "case": "sg-rule-ingress-target-not-sg",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "aws_vpc_security_group_ingress_rule referenced_security_group_id points to a gateway endpoint instead of a security group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "case": "sg-rule-ingress-prefix-list-not-approved",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "aws_vpc_security_group_ingress_rule prefix_list_id points to an interface endpoint instead of an approved gateway endpoint",
+        "ok": true
+      },
+      {
+        "actual_rules": [
           "CLOUDTRAIL_HARDENING",
           "DEFAULT_SG_MISSING",
           "FLOW_LOGS_MISSING",
@@ -1063,8 +1197,308 @@
         "ok": true
       }
     ],
+    "gate_policy_source": "head-bootstrap",
     "mode": "plan",
-    "policy_source": "base-trusted",
+    "policy_additions": {
+      "tolerated_unknowns": [
+        {
+          "address": "module.security_baseline.aws_cloudwatch_log_group.rds_postgresql",
+          "allow_reference": "aws_kms_key.logs.arn",
+          "fields": [
+            "kms_key_id"
+          ],
+          "reason": "CMK ARN is computed at apply; the RDS log group references aws_kms_key.logs.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_iam_role.rds_monitoring",
+          "fields": [
+            "managed_policy_arns"
+          ],
+          "reason": "No managed policies attached inline; the enhanced monitoring policy is attached by aws_iam_role_policy_attachment.rds_monitoring.",
+          "require_unset_arguments": [
+            "managed_policy_arns"
+          ]
+        },
+        {
+          "address": "module.security_baseline.aws_db_instance.main",
+          "allow_reference": "aws_kms_key.rds.arn",
+          "fields": [
+            "kms_key_id",
+            "performance_insights_kms_key_id",
+            "master_user_secret_kms_key_id"
+          ],
+          "reason": "CMK ARN is computed at apply; the DB instance references aws_kms_key.rds.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_db_instance.main",
+          "allow_reference": "aws_security_group.rds.id",
+          "fields": [
+            "vpc_security_group_ids"
+          ],
+          "reason": "Security group ID is computed at apply; the DB instance references aws_security_group.rds.id created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_db_instance.main",
+          "allow_reference": "aws_iam_role.rds_monitoring.arn",
+          "fields": [
+            "monitoring_role_arn"
+          ],
+          "reason": "Role ARN is computed at apply; the DB instance references aws_iam_role.rds_monitoring.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_db_subnet_group.data",
+          "allow_reference": "aws_subnet.data",
+          "fields": [
+            "subnet_ids"
+          ],
+          "reason": "Subnet IDs are computed at apply; the subnet group references aws_subnet.data created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_secretsmanager_secret_rotation.rds_master",
+          "allow_reference": "aws_db_instance.main.master_user_secret[0].secret_arn",
+          "fields": [
+            "secret_id"
+          ],
+          "reason": "The RDS-managed master user secret ARN is computed at apply; rotation references aws_db_instance.main.master_user_secret[0].secret_arn."
+        },
+        {
+          "address": "module.security_baseline.aws_secretsmanager_secret.jwt_signing_key",
+          "allow_reference": "aws_kms_key.secrets.arn",
+          "fields": [
+            "kms_key_id"
+          ],
+          "reason": "CMK ARN is computed at apply; the secret references aws_kms_key.secrets.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_secretsmanager_secret.auth_account_hmac_key",
+          "allow_reference": "aws_kms_key.secrets.arn",
+          "fields": [
+            "kms_key_id"
+          ],
+          "reason": "CMK ARN is computed at apply; the secret references aws_kms_key.secrets.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_ecr_repository.api",
+          "allow_reference": "aws_kms_key.ecr.arn",
+          "fields": [
+            "encryption_configuration"
+          ],
+          "reason": "kms_key is computed at apply; the repository encryption configuration references aws_kms_key.ecr.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_dynamodb_table.rate_limits",
+          "allow_reference": "aws_kms_key.dynamodb.arn",
+          "fields": [
+            "server_side_encryption"
+          ],
+          "reason": "kms_key_arn is computed at apply; the table encryption references aws_kms_key.dynamodb.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks",
+          "allow_reference": "aws_security_group.endpoints.id",
+          "fields": [
+            "security_group_id"
+          ],
+          "reason": "Security group ID is computed at apply; the rule references aws_security_group.endpoints.id created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks",
+          "allow_reference": "aws_security_group.tasks.id",
+          "fields": [
+            "referenced_security_group_id"
+          ],
+          "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_endpoints_https",
+          "allow_reference": "aws_security_group.tasks.id",
+          "fields": [
+            "security_group_id"
+          ],
+          "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_endpoints_https",
+          "allow_reference": "aws_security_group.endpoints.id",
+          "fields": [
+            "referenced_security_group_id"
+          ],
+          "reason": "Security group ID is computed at apply; the rule references aws_security_group.endpoints.id created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_s3_gateway",
+          "allow_reference": "aws_security_group.tasks.id",
+          "fields": [
+            "security_group_id"
+          ],
+          "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_s3_gateway",
+          "allow_reference": "aws_vpc_endpoint.s3.prefix_list_id",
+          "fields": [
+            "prefix_list_id"
+          ],
+          "reason": "Prefix list ID is computed at apply; the rule references aws_vpc_endpoint.s3.prefix_list_id of the approved S3 gateway endpoint."
+        },
+        {
+          "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway",
+          "allow_reference": "aws_security_group.tasks.id",
+          "fields": [
+            "security_group_id"
+          ],
+          "reason": "Security group ID is computed at apply; the rule references aws_security_group.tasks.id created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway",
+          "allow_reference": "aws_vpc_endpoint.dynamodb.prefix_list_id",
+          "fields": [
+            "prefix_list_id"
+          ],
+          "reason": "Prefix list ID is computed at apply; the rule references aws_vpc_endpoint.dynamodb.prefix_list_id of the approved DynamoDB gateway endpoint."
+        },
+        {
+          "address": "module.security_baseline.aws_iam_role.ecs_execution",
+          "fields": [
+            "managed_policy_arns"
+          ],
+          "reason": "No managed policies attached; inline policies are managed as aws_iam_role_policy resources.",
+          "require_unset_arguments": [
+            "managed_policy_arns"
+          ]
+        },
+        {
+          "address": "module.security_baseline.aws_iam_role.ecs_task",
+          "fields": [
+            "managed_policy_arns"
+          ],
+          "reason": "No managed policies attached; inline policies are managed as aws_iam_role_policy resources.",
+          "require_unset_arguments": [
+            "managed_policy_arns"
+          ]
+        },
+        {
+          "address": "module.security_baseline.aws_iam_role_policy.ecs_execution_secrets",
+          "allow_references": [
+            "aws_secretsmanager_secret.jwt_signing_key.arn",
+            "aws_secretsmanager_secret.auth_account_hmac_key.arn",
+            "aws_kms_key.secrets.arn"
+          ],
+          "fields": [
+            "policy"
+          ],
+          "reason": "Secret ARNs are computed at apply; the policy references aws_secretsmanager_secret.jwt_signing_key.arn created in the same plan. Secret ARNs are computed at apply; the policy references aws_secretsmanager_secret.auth_account_hmac_key.arn created in the same plan. CMK ARN is computed at apply; the policy references aws_kms_key.secrets.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_cloudwatch_log_group.ecs_app",
+          "allow_reference": "aws_kms_key.logs.arn",
+          "fields": [
+            "kms_key_id"
+          ],
+          "reason": "CMK ARN is computed at apply; the ECS task log group references aws_kms_key.logs.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_cloudwatch_log_group.ecs_exec",
+          "allow_reference": "aws_kms_key.logs.arn",
+          "fields": [
+            "kms_key_id"
+          ],
+          "reason": "CMK ARN is computed at apply; the ECS Exec log group references aws_kms_key.logs.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_ecs_task_definition.app",
+          "allow_reference": "aws_iam_role.ecs_execution.arn",
+          "fields": [
+            "execution_role_arn"
+          ],
+          "reason": "Role ARN is computed at apply; the task definition references aws_iam_role.ecs_execution.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_ecs_task_definition.app",
+          "allow_reference": "aws_iam_role.ecs_task.arn",
+          "fields": [
+            "task_role_arn"
+          ],
+          "reason": "Role ARN is computed at apply; the task definition references aws_iam_role.ecs_task.arn created in the same plan."
+        },
+        {
+          "address": "module.security_baseline.aws_ecs_task_definition.app",
+          "allow_references": [
+            "aws_secretsmanager_secret.jwt_signing_key.arn",
+            "aws_secretsmanager_secret.auth_account_hmac_key.arn"
+          ],
+          "fields": [
+            "container_definitions"
+          ],
+          "reason": "container_definitions embeds computed secret ARNs; the definition references aws_secretsmanager_secret.jwt_signing_key.arn created in the same plan. container_definitions embeds computed secret ARNs; the definition references aws_secretsmanager_secret.auth_account_hmac_key.arn created in the same plan."
+        }
+      ],
+      "wildcard_exceptions": [
+        {
+          "actions": [
+            "ecr:GetAuthorizationToken"
+          ],
+          "conditions": null,
+          "effect": "Allow",
+          "expected_uses": 1,
+          "id": "iam-ecs-ecr-authorization-token",
+          "policy_kind": "iam_policy",
+          "reason": "ecr:GetAuthorizationToken does not support resource-level permissions; AWS documents Resource \"*\" for the task execution role ECR pull permissions.",
+          "resource_type": "aws_iam_role_policy",
+          "resources": [
+            "*"
+          ],
+          "sid": "AllowEcrAuthorizationToken",
+          "source": {
+            "section": "Amazon ECR permissions",
+            "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html"
+          }
+        },
+        {
+          "actions": [
+            "logs:CreateLogStream",
+            "logs:PutLogEvents"
+          ],
+          "conditions": null,
+          "effect": "Allow",
+          "expected_uses": 1,
+          "id": "iam-ecs-log-streams",
+          "policy_kind": "iam_policy",
+          "reason": "awslogs writes log streams inside the task log group; the log-stream suffix wildcard is scoped to that exact log group.",
+          "resource_type": "aws_iam_role_policy",
+          "resources": [
+            "{ecs_task_log_group_arn}",
+            "{ecs_task_log_group_arn}:*"
+          ],
+          "sid": "AllowEcsTaskLogWrites",
+          "source": {
+            "section": "Amazon ECS task execution IAM role",
+            "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html"
+          }
+        },
+        {
+          "actions": [
+            "kms:*"
+          ],
+          "conditions": null,
+          "effect": "Allow",
+          "expected_uses": 5,
+          "id": "kms-key-administration-4b",
+          "policy_kind": "key_policy",
+          "reason": "Action kms:* for the block 4b-1 CMKs requires this exact exception. Resource \"*\" in the key policy is not a wildcard: AWS KMS Developer Guide, Key policies, states that in a key policy Resource \"*\" means this KMS key.",
+          "resource_type": "aws_kms_key",
+          "resources": [
+            "*"
+          ],
+          "sid": "KeyAdministration4b",
+          "source": {
+            "section": "Elements in a key policy",
+            "url": "https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements"
+          }
+        }
+      ]
+    },
+    "policy_source": "base-trusted-with-candidate-additions",
     "resources_by_type": {
       "aws_cloudtrail": 1,
       "aws_cloudwatch_log_group": 4,
