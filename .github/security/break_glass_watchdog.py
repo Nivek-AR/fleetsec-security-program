@@ -230,7 +230,14 @@ def _failure_is_retryable(description: str) -> bool:
     return any(marker.lower() in lowered for marker in RETRYABLE_FAILURE_MARKERS)
 
 
-def _evaluate_with_retries(client: GitHubClient, policy: dict, pr: dict, now_fn, sleep_fn) -> dict:
+def _evaluate_with_retries(
+    client: GitHubClient,
+    policy: dict,
+    pr: dict,
+    now_fn,
+    sleep_fn,
+    security_dir: Path | str,
+) -> dict:
     attempts = _int_attempts(policy, "verify_attempts", 3)
     delay = _delay_seconds(policy, "verify_delay_seconds", 2)
     last: dict | None = None
@@ -249,7 +256,13 @@ def _evaluate_with_retries(client: GitHubClient, policy: dict, pr: dict, now_fn,
             }
         try:
             state, description, target_url, meta = evaluate_pr_decision(
-                client, policy, pr, int(run["id"]), iso_now(), now=now_fn()
+                client,
+                policy,
+                pr,
+                int(run["id"]),
+                iso_now(),
+                now=now_fn(),
+                security_dir=security_dir,
             )
         except StaleRunError:
             if last_attempt:
@@ -306,6 +319,7 @@ def run_watch(
     now_fn,
     sleep_fn,
     current_run_id: int | None = None,
+    security_dir: Path | str = SECURITY_DIR,
 ) -> dict:
     duplicate = _active_duplicate(client, policy, inputs, current_run_id, sleep_fn=sleep_fn)
     if duplicate == "duplicate":
@@ -319,7 +333,7 @@ def run_watch(
     if status == "verification_failed" or pr is None:
         return _base_result(inputs, "publish_failure", "verification_failed")
 
-    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
+    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn, security_dir)
     if evaluation["state"] == "failure":
         return _base_result(inputs, "publish_failure", evaluation["description"] or "policy_failure")
     if evaluation["state"] != "success" or not isinstance(evaluation.get("meta"), dict):
@@ -361,7 +375,7 @@ def run_watch(
     if status == "verification_failed" or pr is None:
         return _base_result(inputs, "publish_failure", "verification_failed", slept_total)
 
-    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
+    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn, security_dir)
     if evaluation["state"] == "failure":
         return _base_result(inputs, "publish_failure", evaluation["description"] or "policy_failure", slept_total)
     if evaluation["state"] != "success" or not isinstance(evaluation.get("meta"), dict):
@@ -395,6 +409,7 @@ def run_publish(
     now_fn=None,
     sleep_fn=None,
     reason=None,
+    security_dir: Path | str = SECURITY_DIR,
 ) -> dict:
     now_fn = now_fn or utcnow
     sleep_fn = sleep_fn or time.sleep
@@ -423,7 +438,7 @@ def run_publish(
             "state": "failure",
             "description": description,
         }
-    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
+    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn, security_dir)
     if evaluation["state"] == "failure":
         state = "failure"
         description = evaluation["description"]
@@ -482,6 +497,7 @@ def run_finalize(
     watch_reason: str,
     now_fn=None,
     sleep_fn=None,
+    security_dir: Path | str = SECURITY_DIR,
 ) -> dict:
     if _safe_finalize_state(watch_result, publish_result, chain_result, watch_action, watch_reason):
         return {"action": "skipped", "reason": "safe_state"}
@@ -493,7 +509,15 @@ def run_finalize(
         reason = watch_reason or watch_action or "watchdog_interrupted"
     else:
         reason = f"watchdog_{watch_result or 'missing'}"
-    return run_publish(client, policy, inputs, now_fn=now_fn, sleep_fn=sleep_fn, reason=reason)
+    return run_publish(
+        client,
+        policy,
+        inputs,
+        now_fn=now_fn,
+        sleep_fn=sleep_fn,
+        reason=reason,
+        security_dir=security_dir,
+    )
 
 
 def _supervisor_fetch_exception(client: GitHubClient, policy: dict, pr: dict, sleep_fn) -> tuple[bool, object, list[str]]:
@@ -518,6 +542,7 @@ def run_supervise(
     event: dict,
     now_fn=None,
     sleep_fn=None,
+    security_dir: Path | str = SECURITY_DIR,
 ) -> dict:
     now_fn = now_fn or utcnow
     sleep_fn = sleep_fn or time.sleep
@@ -661,7 +686,7 @@ def run_supervise(
         "watchdog_key": correlation["watchdog_key"],
         "chunk": correlation["chunk"],
     }
-    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn)
+    evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn, security_dir)
     if evaluation["state"] == "failure":
         description = evaluation["description"]
         target_url = evaluation["target_url"]
@@ -750,7 +775,15 @@ def main(
 
     if args.mode == "supervise":
         event_name, event = load_event(active_env)
-        result = run_supervise(client, policy, event_name=event_name, event=event, now_fn=now_fn, sleep_fn=sleep_fn)
+        result = run_supervise(
+            client,
+            policy,
+            event_name=event_name,
+            event=event,
+            now_fn=now_fn,
+            sleep_fn=sleep_fn,
+            security_dir=security_dir,
+        )
         if args.output_path:
             atomic_write_json(Path(args.output_path), result)
         _write_github_output(active_env, result)
@@ -777,6 +810,7 @@ def main(
             now_fn=now_fn,
             sleep_fn=sleep_fn,
             current_run_id=current_run_id,
+            security_dir=security_dir,
         )
         return_code = 0
     elif args.mode == "publish":
@@ -787,6 +821,7 @@ def main(
             now_fn=now_fn,
             sleep_fn=sleep_fn,
             reason=str(active_env.get("WATCHDOG_REASON") or "") or None,
+            security_dir=security_dir,
         )
         return_code = 0
     elif args.mode == "dispatch":
@@ -823,6 +858,7 @@ def main(
             watch_reason=str(active_env.get("WATCHDOG_WATCH_REASON") or ""),
             now_fn=now_fn,
             sleep_fn=sleep_fn,
+            security_dir=security_dir,
         )
         return_code = 0
     if args.output_path:

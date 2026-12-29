@@ -356,7 +356,7 @@ class PipelineTests(unittest.TestCase):
         tampered["errors"] = []
         job_policy = next(j for j in self.policy["required_jobs"] if j["name"] == "trivy-fs")
         with self.assertRaises(common.PipelineError):
-            evaluate_core.validate_trusted_report(job_policy, tampered, "a" * 40, self.policy)
+            evaluate_core.validate_trusted_report(job_policy, tampered, "a" * 40, self.policy, security_dir=SECURITY_DIR)
 
     def test_sbom_failed_generation_partial_and_inventory_graph_blocks(self) -> None:
         lock = {
@@ -598,7 +598,11 @@ class CheckovRunnerTests(unittest.TestCase):
         job = {"tool": "checkov"}
         with self.assertRaises(common.PipelineError):
             evaluate_core.validate_trusted_report(
-                job, self.checkov_report({"real_terraform_coverage": "DEFERRED"}), "a" * 40, self.policy
+                job,
+                self.checkov_report({"real_terraform_coverage": "DEFERRED"}),
+                "a" * 40,
+                self.policy,
+                security_dir=SECURITY_DIR,
             )
         with self.assertRaises(common.PipelineError):
             evaluate_core.validate_trusted_report(
@@ -612,6 +616,7 @@ class CheckovRunnerTests(unittest.TestCase):
                 ),
                 "a" * 40,
                 self.policy,
+                security_dir=SECURITY_DIR,
             )
         with self.assertRaises(common.PipelineError):
             evaluate_core.validate_trusted_report(
@@ -625,6 +630,7 @@ class CheckovRunnerTests(unittest.TestCase):
                 ),
                 "a" * 40,
                 self.policy,
+                security_dir=SECURITY_DIR,
             )
         ok = self.checkov_report(
             {
@@ -633,7 +639,28 @@ class CheckovRunnerTests(unittest.TestCase):
                 "fixtures": [{"case": "safe.tf", "ok": True}],
             }
         )
-        self.assertIs(evaluate_core.validate_trusted_report(job, ok, "a" * 40, self.policy), ok)
+        self.assertIs(
+            evaluate_core.validate_trusted_report(
+                job, ok, "a" * 40, self.policy, security_dir=SECURITY_DIR
+            ),
+            ok,
+        )
+
+    def test_validate_trusted_report_rejects_missing_security_dir(self) -> None:
+        job = {"tool": "checkov"}
+        report = self.checkov_report(
+            {
+                "real_terraform_coverage": "scanned:40",
+                "real_terraform": {"status": "clean", "resources": 40, "inline_skips": []},
+                "fixtures": [{"case": "safe.tf", "ok": True}],
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing-security-dir"
+            with self.assertRaisesRegex(common.PipelineError, "trusted security directory"):
+                evaluate_core.validate_trusted_report(
+                    job, report, "a" * 40, self.policy, security_dir=missing
+                )
 
     def test_fixture_specs_requires_structured_policy_shape(self) -> None:
         legacy = {
@@ -682,9 +709,16 @@ class CheckovRunnerTests(unittest.TestCase):
             metadata={"status": "clean", "policy_source": "head-candidate"},
         )
         with self.assertRaises(common.PipelineError):
-            evaluate_core.validate_trusted_report(job, head_candidate, "a" * 40, self.policy)
+            evaluate_core.validate_trusted_report(
+                job, head_candidate, "a" * 40, self.policy, security_dir=SECURITY_DIR
+            )
         base_trusted = {**head_candidate, "metadata": {"status": "clean", "policy_source": "base-trusted", "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []}, "gate_policy_source": "base"}}
-        self.assertIs(evaluate_core.validate_trusted_report(job, base_trusted, "a" * 40, self.policy), base_trusted)
+        self.assertIs(
+            evaluate_core.validate_trusted_report(
+                job, base_trusted, "a" * 40, self.policy, security_dir=SECURITY_DIR
+            ),
+            base_trusted,
+        )
         with_additions = {
             **head_candidate,
             "metadata": {
@@ -713,14 +747,19 @@ class CheckovRunnerTests(unittest.TestCase):
             },
         }
         self.assertIs(
-            evaluate_core.validate_trusted_report(job, with_additions, "a" * 40, self.policy), with_additions
+            evaluate_core.validate_trusted_report(
+                job, with_additions, "a" * 40, self.policy, security_dir=SECURITY_DIR
+            ),
+            with_additions,
         )
         mislabelled = {
             **with_additions,
             "metadata": {**with_additions["metadata"], "policy_source": "base-trusted"},
         }
         with self.assertRaises(common.PipelineError):
-            evaluate_core.validate_trusted_report(job, mislabelled, "a" * 40, self.policy)
+            evaluate_core.validate_trusted_report(
+                job, mislabelled, "a" * 40, self.policy, security_dir=SECURITY_DIR
+            )
         empty_additions = {
             **with_additions,
             "metadata": {
@@ -729,12 +768,18 @@ class CheckovRunnerTests(unittest.TestCase):
             },
         }
         with self.assertRaises(common.PipelineError):
-            evaluate_core.validate_trusted_report(job, empty_additions, "a" * 40, self.policy)
+            evaluate_core.validate_trusted_report(
+                job, empty_additions, "a" * 40, self.policy, security_dir=SECURITY_DIR
+            )
         without_gate = dict(self.policy)
         without_gate.pop("terraform_gate")
-        self.assertIs(
-            evaluate_core.validate_trusted_report(job, head_candidate, "a" * 40, without_gate), head_candidate
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIs(
+                evaluate_core.validate_trusted_report(
+                    job, head_candidate, "a" * 40, without_gate, security_dir=Path(tmp)
+                ),
+                head_candidate,
+            )
 
     def test_terraform_gate_rejects_non_base_gate_policy_source_when_trusted_tree_has_gate_policy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -800,11 +845,22 @@ class CheckovRunnerTests(unittest.TestCase):
             },
         )
         self.assertIs(
-            evaluate_core.validate_trusted_report({"tool": "terraform-gate"}, report, "a" * 40, self.policy), report
+            evaluate_core.validate_trusted_report(
+                {"tool": "terraform-gate"},
+                report,
+                "a" * 40,
+                self.policy,
+                security_dir=SECURITY_DIR,
+            ),
+            report,
         )
         with self.assertRaises(common.PipelineError):
             evaluate_core.validate_trusted_report(
-                {"tool": "terraform-gate"}, {**report, "metadata": {}}, "a" * 40, self.policy
+                {"tool": "terraform-gate"},
+                {**report, "metadata": {}},
+                "a" * 40,
+                self.policy,
+                security_dir=SECURITY_DIR,
             )
         finding = common.make_finding(
             scanner="terraform-gate", rule="SG_OPEN_WORLD", severity="HIGH", path="plan.json", message="open SG"

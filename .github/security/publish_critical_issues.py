@@ -22,7 +22,13 @@ from publish_policy import (  # noqa: E402
 )
 
 
-def collect_blockers(client: GitHubClient, policy: dict, run_id: int, target_sha: str) -> list[dict]:
+def collect_blockers(
+    client: GitHubClient,
+    policy: dict,
+    run_id: int,
+    target_sha: str,
+    security_dir: Path | str,
+) -> list[dict]:
     from evaluate_core import validate_trusted_report
     from publish_policy import extract_report_from_artifact_zip_bytes, list_run_artifacts
 
@@ -43,7 +49,7 @@ def collect_blockers(client: GitHubClient, policy: dict, run_id: int, target_sha
         try:
             zip_bytes = client.download_artifact_zip(int(matches[0]["id"]))
             report = extract_report_from_artifact_zip_bytes(zip_bytes, "report.json")
-            validate_trusted_report(job_policy, report, target_sha, policy)
+            validate_trusted_report(job_policy, report, target_sha, policy, security_dir=security_dir)
         except Exception:  # noqa: BLE001
             continue
         blocker_ids = set(str(x) for x in report.get("blocking", []))
@@ -151,7 +157,12 @@ def publish_critical_issue(
         return {"action": "created", "number": int(created["number"]), "findings": len(finding_ids)}
 
 
-def process_critical_run(client: GitHubClient, policy: dict, run_id: int) -> dict:
+def process_critical_run(
+    client: GitHubClient,
+    policy: dict,
+    run_id: int,
+    security_dir: Path | str,
+) -> dict:
     run = verify_run(client, policy, run_id)
     if run.get("event") not in ("pull_request", "push"):
         return {"run": run_id, "publish": "unsupported_source_event_skipped"}
@@ -164,7 +175,7 @@ def process_critical_run(client: GitHubClient, policy: dict, run_id: int) -> dic
             return {"run": run_id, "publish": "stale_run_skipped"}
         pr_number = pr["number"]
         target_sha = pr["head"]["sha"]
-    blockers = collect_blockers(client, policy, run_id, target_sha)
+    blockers = collect_blockers(client, policy, run_id, target_sha, security_dir)
     if not blockers:
         return {"run": run_id, "publish": "no_blocking_findings"}
     try:
@@ -174,13 +185,17 @@ def process_critical_run(client: GitHubClient, policy: dict, run_id: int) -> dic
     return {"run": run_id, "result": result}
 
 
-def reconcile_critical_runs(client: GitHubClient, policy: dict) -> tuple[list[dict], list[str]]:
+def reconcile_critical_runs(
+    client: GitHubClient,
+    policy: dict,
+    security_dir: Path | str,
+) -> tuple[list[dict], list[str]]:
     results: list[dict] = []
     errors: list[str] = []
     for run in reconcile_candidate_scan_runs(client, policy):
         run_id = int(run.get("id") or 0)
         try:
-            results.append(process_critical_run(client, policy, run_id))
+            results.append(process_critical_run(client, policy, run_id, security_dir))
         except StaleRunError:
             results.append({"run": run_id, "publish": "stale_run_skipped"})
         except Exception as exc:  # noqa: BLE001
@@ -204,7 +219,7 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
         return 0
     try:
         if event_name == "schedule":
-            results, errors = reconcile_critical_runs(client, policy)
+            results, errors = reconcile_critical_runs(client, policy, security_dir)
             print(json.dumps({"event": event_name, "results": results, "errors": errors}, ensure_ascii=False))
             if errors:
                 for error in errors:
@@ -213,7 +228,7 @@ def main(argv: list[str] | None = None, client: GitHubClient | None = None) -> i
             return 0
         wf = event.get("workflow_run") or {}
         run_id = int(wf.get("id") or 0)
-        result = process_critical_run(client, policy, run_id)
+        result = process_critical_run(client, policy, run_id, security_dir)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except StaleRunError:

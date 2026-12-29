@@ -107,7 +107,7 @@ def evaluate_source_run(
     policy: dict,
     run_id: int,
     target_commit: str,
-    security_dir: Path | None = None,
+    security_dir: Path | str,
 ) -> dict:
     run = verify_run(client, policy, run_id)
     api_limits = policy.get("api_limits") if isinstance(policy.get("api_limits"), dict) else {}
@@ -1409,7 +1409,8 @@ def evaluate_pr_decision(
     run_id: int,
     evaluation_started_at: str,
     now=None,
-    security_dir: Path | None = None,
+    *,
+    security_dir: Path | str,
 ) -> tuple[str, str, str, dict | None]:
     """Return (state, description, target_url, meta)."""
     now = now or utcnow()
@@ -1476,7 +1477,7 @@ def evaluate_commit_decision(
     policy: dict,
     run_id: int,
     commit_sha: str,
-    security_dir: Path | None = None,
+    security_dir: Path | str,
 ) -> tuple[str, str, str]:
     try:
         run = verify_run(client, policy, run_id)
@@ -1560,7 +1561,7 @@ def _evaluate_pr_item(
     evaluation_started_at: str,
     *,
     only_if_changed: bool,
-    security_dir: Path | None = None,
+    security_dir: Path | str,
 ) -> dict:
     meta = None
     if run_id is None:
@@ -1584,7 +1585,7 @@ def build_plan(
     event_name: str,
     event: dict,
     evaluation_started_at: str,
-    security_dir: Path | None = None,
+    security_dir: Path | str,
 ) -> dict:
     plan: dict = {
         "schema": "fleetsec.policy-plan.v1",

@@ -857,6 +857,7 @@ class PublishPolicyMainTests(PublisherMainCase):
                         "pull_request_review",
                         {"pull_request": {"number": 17}},
                         common.iso_now(),
+                        security_dir=SECURITY_DIR,
                     )
                     confirmations = publish_policy.dispatch_plan_confirmations(
                         api, self.policy, plan, sleep_fn=lambda _seconds: None
@@ -960,7 +961,12 @@ class PublishPolicyMainTests(PublisherMainCase):
     def test_publish_without_confirmation_downgrades_break_glass_green_to_failure(self):
         self.add_valid_break_glass()
         plan = publish_policy.build_plan(
-            self.api, self.policy, "pull_request_review", {"pull_request": {"number": 17}}, common.iso_now()
+            self.api,
+            self.policy,
+            "pull_request_review",
+            {"pull_request": {"number": 17}},
+            common.iso_now(),
+            security_dir=SECURITY_DIR,
         )
         published = publish_policy.publish_plan(self.api, self.policy, plan, [])
         self.assertEqual(published["results"][0]["state"], "failure")
@@ -1135,7 +1141,12 @@ class PublishPolicyMainTests(PublisherMainCase):
             self.api = FakeGitHubAPI(self.policy)
             self.add_valid_break_glass()
             plan = publish_policy.build_plan(
-                self.api, self.policy, "pull_request_review", {"pull_request": {"number": 17}}, common.iso_now()
+                self.api,
+                self.policy,
+                "pull_request_review",
+                {"pull_request": {"number": 17}},
+                common.iso_now(),
+                security_dir=SECURITY_DIR,
             )
             confirmations = publish_policy.dispatch_plan_confirmations(self.api, self.policy, plan)
             self.assertTrue(confirmations[0]["confirmed"])
@@ -1147,7 +1158,12 @@ class PublishPolicyMainTests(PublisherMainCase):
             self.api = FakeGitHubAPI(self.policy)
             self.add_valid_break_glass()
             plan = publish_policy.build_plan(
-                self.api, self.policy, "pull_request_review", {"pull_request": {"number": 17}}, common.iso_now()
+                self.api,
+                self.policy,
+                "pull_request_review",
+                {"pull_request": {"number": 17}},
+                common.iso_now(),
+                security_dir=SECURITY_DIR,
             )
             confirmations = publish_policy.dispatch_plan_confirmations(self.api, self.policy, plan)
             self.api.pulls[17]["head"]["sha"] = OLD_HEAD

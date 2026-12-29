@@ -78,8 +78,16 @@ def validate_trusted_report(
     report: Any,
     commit: str,
     policy: dict[str, Any],
-    security_dir: Path | str | None = None,
+    security_dir: Path | str,
 ) -> dict[str, Any]:
+    if security_dir is None or not str(security_dir).strip():
+        raise PipelineError("trusted security directory is required")
+    try:
+        trusted_dir = Path(security_dir)
+    except TypeError as exc:
+        raise PipelineError("trusted security directory is invalid") from exc
+    if not trusted_dir.is_dir():
+        raise PipelineError("trusted security directory does not exist")
     tool = str(job_policy["tool"])
     max_findings = int(policy["report"].get("max_findings", 2000))
     validate_report(report, expected_tool=tool, commit=commit, max_findings=max_findings)
@@ -136,9 +144,7 @@ def validate_trusted_report(
             raise PipelineError("checkov fixture report has failing cases")
     elif tool == "terraform-gate":
         metadata = report.get("metadata") or {}
-        trusted_has_gate_policy = (
-            security_dir is not None and (Path(security_dir) / "gate_policy.py").is_file()
-        )
+        trusted_has_gate_policy = (trusted_dir / "gate_policy.py").is_file()
         if trusted_has_gate_policy and metadata.get("gate_policy_source") != "base":
             raise PipelineError(
                 "terraform gate report gate_policy_source must be base while the trusted tree contains gate_policy.py"

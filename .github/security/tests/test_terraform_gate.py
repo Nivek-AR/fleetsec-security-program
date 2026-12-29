@@ -315,7 +315,13 @@ class TerraformGateTests(unittest.TestCase):
             },
         )
         self.assertIs(
-            evaluate_core.validate_trusted_report({"tool": "terraform-gate"}, report, "a" * 40, self.policy),
+            evaluate_core.validate_trusted_report(
+                {"tool": "terraform-gate"},
+                report,
+                "a" * 40,
+                self.policy,
+                security_dir=SECURITY_DIR,
+            ),
             report,
         )
         self.assertTrue((REPO_ROOT / "modules/security-baseline/versions.tf").is_file())
