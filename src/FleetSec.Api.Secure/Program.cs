@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -54,7 +55,7 @@ if (forwardedHeadersConfig is not null)
     builder.Services.Configure<ForwardedHeadersOptions>(options => forwardedHeadersConfig.ApplyTo(options));
 }
 
-builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
+builder.WebHost.ConfigureKestrel(ApiTransportLimits.Configure);
 
 builder.Logging.ClearProviders();
 builder.Logging.SetMinimumLevel(LogLevel.Trace);
@@ -154,6 +155,13 @@ var reportFilePattern = new Regex(@"^[a-z0-9][a-z0-9-]*\.csv$", RegexOptions.Com
 // Unhandled errors return a generic JSON body: no stack traces, file paths or exception text.
 app.UseExceptionHandler(errorApp => errorApp.Run(async errorContext =>
 {
+    var exception = errorContext.Features.Get<IExceptionHandlerFeature>()?.Error;
+    if (exception is BadHttpRequestException badRequest)
+    {
+        errorContext.Response.StatusCode = badRequest.StatusCode;
+        return;
+    }
+
     errorContext.Response.StatusCode = StatusCodes.Status500InternalServerError;
     errorContext.Response.ContentType = "application/json";
     await errorContext.Response.WriteAsJsonAsync(new { error = "internal_error" });

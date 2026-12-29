@@ -10,6 +10,9 @@ info:
 
     Autenticación: JWT HS256 en `Authorization: Bearer <token>` emitido por
     `POST /api/v1/auth/login` con un usuario semilla ficticio.
+
+    Límite de transporte: todo cuerpo de petición mayor a 8192 bytes recibe `413`.
+    Es un cambio de compatibilidad: antes no existía límite de tamaño de cuerpo.
 servers:
   - url: http://localhost:8081
     description: FleetSec.Api.Vulnerable (lab, vulnerable)
@@ -125,6 +128,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Cuerpo de la petición mayor a 8192 bytes (límite de transporte Kestrel)
         '429':
           description: Bloqueo temporal por intentos fallidos (solo Secure)
           headers:
@@ -342,6 +347,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Cuerpo de la petición mayor a 8192 bytes (límite de transporte Kestrel)
   /api/v1/users:
     post:
       tags: [users]
@@ -379,6 +386,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Cuerpo de la petición mayor a 8192 bytes (límite de transporte Kestrel)
   /api/v1/admin/users:
     get:
       tags: [admin]
