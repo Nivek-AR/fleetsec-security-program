@@ -34,6 +34,8 @@ RDS_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{RDS_LOG_GROUP}"
 RDS_MONITORING_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{RDS_MONITORING_ROLE}"
 RDS_SERVICE_ENDPOINT = f"rds.{REGION}.amazonaws.com"
 SECRETS_ENDPOINT = f"secretsmanager.{REGION}.amazonaws.com"
+ECR_ENDPOINT = f"ecr.{REGION}.amazonaws.com"
+ECR_REPOSITORY = f"{PREFIX}-api"
 JWT_SECRET_NAME = f"{PREFIX}-jwt-signing-key"
 HMAC_SECRET_NAME = f"{PREFIX}-auth-account-hmac-key"
 KMS_SERVICE_ACTIONS = [
@@ -132,6 +134,38 @@ def rds_key_policy() -> dict[str, Any]:
                 ],
                 "Resource": "*",
                 "Condition": {"StringEquals": {"kms:ViaService": RDS_SERVICE_ENDPOINT}},
+            },
+        ],
+    }
+
+
+def ecr_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowEcrViaService",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": [
+                    "kms:CreateGrant",
+                    "kms:Decrypt",
+                    "kms:DescribeKey",
+                    "kms:GenerateDataKey",
+                    "kms:GenerateDataKeyWithoutPlaintext",
+                    "kms:ReEncryptFrom",
+                    "kms:ReEncryptTo",
+                    "kms:RetireGrant",
+                ],
+                "Resource": "*",
+                "Condition": {"StringEquals": {"kms:ViaService": ECR_ENDPOINT}},
             },
         ],
     }
@@ -766,6 +800,30 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         },
         {"arn": True, "id": True, "kms_key_id": True, "policy": True, "recovery_window_in_days": True, "tags_all": True},
         {"kms_key_id": {"references": ["aws_kms_key.secrets.arn", "aws_kms_key.secrets"]}},
+    )
+    add(
+        "aws_kms_key.ecr",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(ecr_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.ecr_key_policy"]}},
+    )
+    add(
+        "aws_ecr_repository.api",
+        "aws_ecr_repository",
+        {
+            "name": ECR_REPOSITORY,
+            "image_tag_mutability": "IMMUTABLE",
+            "force_delete": False,
+            "image_scanning_configuration": [{"scan_on_push": True}],
+            "tags": _tags(ECR_REPOSITORY),
+        },
+        {"arn": True, "id": True, "registry_id": True, "repository_url": True, "encryption_configuration": True},
+        {"encryption_configuration": {"references": ["aws_kms_key.ecr.arn", "aws_kms_key.ecr"]}},
     )
     add(
         "aws_cloudwatch_log_group.flow_logs",

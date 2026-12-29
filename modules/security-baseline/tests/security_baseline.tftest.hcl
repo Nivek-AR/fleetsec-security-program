@@ -17,6 +17,14 @@ override_resource {
 }
 
 override_resource {
+  target = aws_kms_key.ecr
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/55555555-5555-5555-5555-555555555555"
+    key_id = "55555555-5555-5555-5555-555555555555"
+  }
+}
+
+override_resource {
   target = aws_kms_key.secrets
   values = {
     arn    = "arn:aws:kms:us-east-1:111122223333:key/44444444-4444-4444-4444-444444444444"
@@ -265,6 +273,10 @@ run "kms_keys_rotate_annually" {
     condition     = aws_kms_key.secrets.enable_key_rotation == true
     error_message = "Secrets CMK must enable key rotation"
   }
+  assert {
+    condition     = aws_kms_key.ecr.enable_key_rotation == true
+    error_message = "ECR CMK must enable key rotation"
+  }
 }
 
 run "kms_key_policies_never_allow_aws_wildcard_principal" {
@@ -272,7 +284,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
 
   assert {
     condition = alltrue(flatten([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy)] : [
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy)] : [
         for s in key.Statement : (
           !can(s.Principal) ? true :
           try(s.Principal.AWS, null) == null ? true :
@@ -284,7 +296,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
   }
   assert {
     condition = alltrue([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy)] : alltrue([
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy)] : alltrue([
         for s in key.Statement : !(try(s.Principal == "*", false))
       ])
     ])
@@ -950,5 +962,55 @@ run "secrets_key_policy_conditions" {
       if s.Sid == "KeyAdministration"
     ]) == "arn:aws:iam::111122223333:root"
     error_message = "secrets CMK key administration must stay with the account root"
+  }
+}
+
+# ---- ECR repository --------------------------------------------------------------------------
+
+run "ecr_repository_controls" {
+  command = apply
+
+  assert {
+    condition     = aws_ecr_repository.api.name == "fleetsec-staging-api"
+    error_message = "ECR repository name mismatch"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.image_tag_mutability == "IMMUTABLE"
+    error_message = "ECR repository tags must be immutable"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.image_scanning_configuration[0].scan_on_push == true
+    error_message = "ECR repository must scan images on push"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.encryption_configuration[0].encryption_type == "KMS"
+    error_message = "ECR repository must use KMS encryption"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.encryption_configuration[0].kms_key == aws_kms_key.ecr.arn
+    error_message = "ECR repository must be encrypted with the ECR CMK"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.force_delete == false
+    error_message = "ECR repository must not force delete images"
+  }
+}
+
+run "ecr_key_policy_conditions" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Condition.StringEquals["kms:ViaService"]
+      if s.Sid == "AllowEcrViaService"
+    ]) == "ecr.us-east-1.amazonaws.com"
+    error_message = "ECR CMK key policy must restrict service use with kms:ViaService ecr"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Principal.AWS
+      if s.Sid == "KeyAdministration"
+    ]) == "arn:aws:iam::111122223333:root"
+    error_message = "ECR CMK key administration must stay with the account root"
   }
 }

@@ -227,6 +227,44 @@ locals {
       },
     ]
   })
+  # ECR customer managed key policy. Amazon ECR User Guide - Encryption at rest
+  # ("Required IAM permissions when using a customer managed key"): the key policy must
+  # allow all AWS KMS actions for the account root so the key stays manageable, and
+  # kms:ViaService with ecr.<region>.amazonaws.com restricts use to requests that
+  # originate in Amazon ECR. No Principal AWS "*".
+  ecr_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "AllowEcrViaService"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action = [
+          "kms:CreateGrant",
+          "kms:Decrypt",
+          "kms:DescribeKey",
+          "kms:GenerateDataKey",
+          "kms:GenerateDataKeyWithoutPlaintext",
+          "kms:ReEncryptFrom",
+          "kms:ReEncryptTo",
+          "kms:RetireGrant",
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = local.ecr_endpoint
+          }
+        }
+      },
+    ]
+  })
 }
 
 resource "aws_kms_key" "s3" {
@@ -279,4 +317,17 @@ resource "aws_kms_key" "secrets" {
 resource "aws_kms_alias" "secrets" {
   name          = "alias/${var.name_prefix}-secrets"
   target_key_id = aws_kms_key.secrets.key_id
+}
+
+resource "aws_kms_key" "ecr" {
+  description             = "${var.name_prefix} ECR repository CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.ecr_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-ecr" })
+}
+
+resource "aws_kms_alias" "ecr" {
+  name          = "alias/${var.name_prefix}-ecr"
+  target_key_id = aws_kms_key.ecr.key_id
 }

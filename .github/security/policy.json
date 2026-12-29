@@ -327,7 +327,7 @@
           "*"
         ],
         "conditions": null,
-        "expected_uses": 4,
+        "expected_uses": 5,
         "reason": "Action kms:* requires this exact exception. Resource \"*\" in the key policy is not a wildcard: AWS KMS Developer Guide, Key policies, states that in a key policy Resource \"*\" means this KMS key.",
         "source": {
           "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg",
@@ -590,6 +590,14 @@
         ],
         "allow_reference": "aws_kms_key.secrets.arn",
         "reason": "CMK ARN is computed at apply; the secret references aws_kms_key.secrets.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_ecr_repository.api",
+        "fields": [
+          "encryption_configuration"
+        ],
+        "allow_reference": "aws_kms_key.ecr.arn",
+        "reason": "kms_key is computed at apply; the repository encryption configuration references aws_kms_key.ecr.arn created in the same plan."
       }
     ]
   }

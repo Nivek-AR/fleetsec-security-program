@@ -210,6 +210,22 @@ Git. Sin versión los secretos no son utilizables; antes de un primer arranque r
 - Skip inline `CKV2_AWS_57` en los dos secretos, con razón, fecha, responsable y referencia
   (ver tabla de skips).
 
+## ECR (4b-1)
+
+`aws_ecr_repository.api` (`fleetsec-staging-api`): privado, `image_tag_mutability = "IMMUTABLE"`,
+`image_scanning_configuration.scan_on_push = true`, `encryption_configuration` con
+`encryption_type = "KMS"` y `kms_key = aws_kms_key.ecr.arn`, `force_delete = false`. Sin tag mutable
+`latest`: la task definition usa una etiqueta inmutable (`var.image_tag`, validada distinta de `latest`).
+
+- CMK `ecr` (creada en el commit de ECR, su primer consumidor): rotación anual y key policy con
+  `KeyAdministration` para la raíz de la cuenta y `AllowEcrViaService` con `Principal` raíz,
+  `StringEquals kms:ViaService = ecr.us-east-1.amazonaws.com` y las acciones que ECR requiere
+  (`kms:CreateGrant`, `kms:RetireGrant`, `kms:DescribeKey`, `kms:Decrypt`, `kms:GenerateDataKey*`),
+  sin `Principal AWS "*"`. Fuente: *Encryption at rest* de Amazon ECR, *Required IAM permissions when
+  using a customer managed key* (`https://docs.aws.amazon.com/AmazonECR/latest/userguide/encryption-at-rest.html#encryption-customer-managed-key`):
+  la key policy debe permitir todos los usos de KMS a la raíz de la cuenta y `kms:ViaService` con
+  `ecr.<region>.amazonaws.com` restringe las peticiones a ECR.
+
 ## Excepciones a wildcards (lista explícita en `.github/security/policy.json` → `terraform_gate.wildcard_exceptions`)
 
 Toda `Action` o `Resource` con `*`/`?` en una policy del plan debe coincidir con una entrada
