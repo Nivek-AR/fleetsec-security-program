@@ -78,6 +78,36 @@ override_resource {
 }
 
 override_resource {
+  target = aws_acm_certificate.viewer
+  values = {
+    arn = "arn:aws:acm:us-east-1:111122223333:certificate/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    domain_validation_options = [
+      {
+        domain_name           = "app.fleetsec.example.test"
+        resource_record_name  = "_1111111111111111.app.fleetsec.example.test."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_2222222222222222.acm-validations.aws."
+      }
+    ]
+  }
+}
+
+override_resource {
+  target = aws_acm_certificate.origin
+  values = {
+    arn = "arn:aws:acm:us-east-1:111122223333:certificate/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    domain_validation_options = [
+      {
+        domain_name           = "origin.fleetsec.example.test"
+        resource_record_name  = "_3333333333333333.origin.fleetsec.example.test."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_4444444444444444.acm-validations.aws."
+      }
+    ]
+  }
+}
+
+override_resource {
   target = aws_db_instance.main
   values = {
     arn = "arn:aws:rds:us-east-1:111122223333:db:fleetsec-staging-pg"
@@ -98,6 +128,10 @@ variables {
   az_ids                     = ["use1-az1", "use1-az4"]
   object_lock_retention_days = 365
   flow_log_retention_days    = 365
+  hosted_zone_id             = "Z0123456789ABCDEFGHIJ"
+  viewer_domain_name         = "app.fleetsec.example.test"
+  origin_domain_name         = "origin.fleetsec.example.test"
+  cloudfront_prefix_list_id  = "pl-0a1b2c3d4e5f67890"
 }
 
 # ---- IAM password policy (14 / 90 / 24) -------------------------------------------------------
@@ -1631,6 +1665,89 @@ run "ecs_container_definition_controls" {
     ])
     error_message = "container must log to the encrypted ECS task log group through awslogs"
   }
+}
+
+run "acm_certificates_dns_validation" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_acm_certificate.viewer.domain_name == "app.fleetsec.example.test" &&
+      aws_acm_certificate.viewer.validation_method == "DNS" &&
+      aws_acm_certificate.origin.domain_name == "origin.fleetsec.example.test" &&
+      aws_acm_certificate.origin.validation_method == "DNS"
+    )
+    error_message = "both viewer and origin certificates must be public ACM certificates with DNS validation"
+  }
+  assert {
+    condition = (
+      !strcontains(aws_acm_certificate.viewer.domain_name, "*") &&
+      !strcontains(aws_acm_certificate.origin.domain_name, "*")
+    )
+    error_message = "certificate domain names must not contain wildcards"
+  }
+  assert {
+    condition = (
+      aws_route53_record.viewer_validation.zone_id == "Z0123456789ABCDEFGHIJ" &&
+      aws_route53_record.viewer_validation.type == "CNAME" &&
+      aws_route53_record.viewer_validation.name == tolist(aws_acm_certificate.viewer.domain_validation_options)[0].resource_record_name &&
+      contains(aws_route53_record.viewer_validation.records, tolist(aws_acm_certificate.viewer.domain_validation_options)[0].resource_record_value) &&
+      aws_route53_record.origin_validation.zone_id == "Z0123456789ABCDEFGHIJ" &&
+      aws_route53_record.origin_validation.type == "CNAME" &&
+      aws_route53_record.origin_validation.name == tolist(aws_acm_certificate.origin.domain_validation_options)[0].resource_record_name &&
+      contains(aws_route53_record.origin_validation.records, tolist(aws_acm_certificate.origin.domain_validation_options)[0].resource_record_value)
+    )
+    error_message = "both DNS validation CNAME records must target the supplied hosted zone with the ACM validation values"
+  }
+  assert {
+    condition = (
+      aws_acm_certificate_validation.viewer.certificate_arn == aws_acm_certificate.viewer.arn &&
+      contains(aws_acm_certificate_validation.viewer.validation_record_fqdns, aws_route53_record.viewer_validation.fqdn) &&
+      aws_acm_certificate_validation.origin.certificate_arn == aws_acm_certificate.origin.arn &&
+      contains(aws_acm_certificate_validation.origin.validation_record_fqdns, aws_route53_record.origin_validation.fqdn)
+    )
+    error_message = "each certificate validation must reference its certificate ARN and its validation CNAME record"
+  }
+}
+
+run "rejects_invalid_hosted_zone_id" {
+  command = plan
+
+  variables {
+    hosted_zone_id = "not-a-zone-id"
+  }
+
+  expect_failures = [var.hosted_zone_id]
+}
+
+run "rejects_wildcard_viewer_domain" {
+  command = plan
+
+  variables {
+    viewer_domain_name = "*.example.test"
+  }
+
+  expect_failures = [var.viewer_domain_name]
+}
+
+run "rejects_wildcard_origin_domain" {
+  command = plan
+
+  variables {
+    origin_domain_name = "*.example.test"
+  }
+
+  expect_failures = [var.origin_domain_name]
+}
+
+run "rejects_invalid_cloudfront_prefix_list_id" {
+  command = plan
+
+  variables {
+    cloudfront_prefix_list_id = "not-a-prefix-list"
+  }
+
+  expect_failures = [var.cloudfront_prefix_list_id]
 }
 
 run "rejects_latest_image_tag" {
