@@ -635,19 +635,19 @@ class CheckovRunnerTests(unittest.TestCase):
         )
         self.assertIs(evaluate_core.validate_trusted_report(job, ok, "a" * 40, self.policy), ok)
 
-    def test_fixture_specs_supports_base_policy_shape(self) -> None:
+    def test_fixture_specs_requires_structured_policy_shape(self) -> None:
         legacy = {
             "unsafe_fixtures": ["unsafe-22.tf", "unsafe-3389-ipv6.tf"],
             "safe_fixtures": ["safe.tf"],
         }
-        self.assertEqual(
-            run_checkov.fixture_specs(legacy),
-            [
-                ("unsafe-22.tf", True, ["CKV_AWS_24"]),
-                ("unsafe-3389-ipv6.tf", True, ["CKV_AWS_25"]),
-                ("safe.tf", False, None),
-            ],
-        )
+        with self.assertRaises(common.PipelineError):
+            run_checkov.fixture_specs(legacy)
+        with self.assertRaises(common.PipelineError):
+            run_checkov.fixture_specs({"unsafe_fixtures": [{"file": "u.tf"}], "safe_fixtures": []})
+        with self.assertRaises(common.PipelineError):
+            run_checkov.fixture_specs({"unsafe_fixtures": [{"file": "u.tf", "expected_checks": []}], "safe_fixtures": []})
+        with self.assertRaises(common.PipelineError):
+            run_checkov.fixture_specs({"unsafe_fixtures": [], "safe_fixtures": [{"file": "safe.tf"}]})
         structured = {
             "unsafe_fixtures": [{"file": "u.tf", "expected_checks": ["CKV_AWS_25", "CKV_AWS_24"]}],
             "safe_fixtures": ["safe.tf"],
@@ -657,19 +657,17 @@ class CheckovRunnerTests(unittest.TestCase):
             [("u.tf", True, ["CKV_AWS_24", "CKV_AWS_25"]), ("safe.tf", False, None)],
         )
 
-    def test_resolve_real_roots_declared_and_legacy_discovery(self) -> None:
+    def test_resolve_real_roots_requires_declared_roots(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             (repo / "modules" / "m").mkdir(parents=True)
             (repo / "modules" / "m" / "main.tf").write_text("", encoding="utf-8")
-            (repo / ".github" / "security" / "fixtures" / "terraform").mkdir(parents=True)
-            (repo / ".github" / "security" / "fixtures" / "terraform" / "safe.tf").write_text("", encoding="utf-8")
-            (repo / "local" / "x").mkdir(parents=True)
-            (repo / "local" / "x" / "tmp.tf").write_text("", encoding="utf-8")
             self.assertEqual(
                 run_checkov.resolve_real_roots(repo, {"real_terraform_roots": ["modules/m"]}), ["modules/m"]
             )
-            self.assertEqual(run_checkov.resolve_real_roots(repo, {}), ["modules/m"])
+            for cfg in ({}, {"real_terraform_roots": []}, {"real_terraform_roots": "modules/m"}):
+                with self.assertRaises(common.PipelineError):
+                    run_checkov.resolve_real_roots(repo, cfg)
 
     def test_terraform_gate_tool_requires_classified_status_and_blocks_findings(self) -> None:
         report = common.make_report(
