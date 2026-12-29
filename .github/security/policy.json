@@ -327,7 +327,7 @@
           "*"
         ],
         "conditions": null,
-        "expected_uses": 3,
+        "expected_uses": 4,
         "reason": "Action kms:* requires this exact exception. Resource \"*\" in the key policy is not a wildcard: AWS KMS Developer Guide, Key policies, states that in a key policy Resource \"*\" means this KMS key.",
         "source": {
           "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg",
@@ -574,6 +574,22 @@
         ],
         "allow_reference": "aws_db_instance.main.master_user_secret[0].secret_arn",
         "reason": "The RDS-managed master user secret ARN is computed at apply; rotation references aws_db_instance.main.master_user_secret[0].secret_arn."
+      },
+      {
+        "address": "module.security_baseline.aws_secretsmanager_secret.jwt_signing_key",
+        "fields": [
+          "kms_key_id"
+        ],
+        "allow_reference": "aws_kms_key.secrets.arn",
+        "reason": "CMK ARN is computed at apply; the secret references aws_kms_key.secrets.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_secretsmanager_secret.auth_account_hmac_key",
+        "fields": [
+          "kms_key_id"
+        ],
+        "allow_reference": "aws_kms_key.secrets.arn",
+        "reason": "CMK ARN is computed at apply; the secret references aws_kms_key.secrets.arn created in the same plan."
       }
     ]
   }

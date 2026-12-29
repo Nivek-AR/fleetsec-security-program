@@ -81,6 +81,7 @@ SECURITY_FIELDS: dict[str, list[str]] = {
     ],
     "aws_db_subnet_group": ["subnet_ids"],
     "aws_secretsmanager_secret_rotation": ["secret_id", "rotation_lambda_arn"],
+    "aws_secretsmanager_secret": ["kms_key_id"],
 }
 
 POLICY_FIELDS: dict[str, list[tuple[str, str]]] = {

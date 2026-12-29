@@ -190,6 +190,43 @@ locals {
       },
     ]
   })
+  # Secrets Manager customer managed key policy. AWS Secrets Manager User Guide -
+  # Secret encryption and decryption ("Permissions for the KMS key"): Secrets Manager
+  # acts on behalf of the user; kms:ViaService with secretsmanager.<region>.amazonaws.com
+  # restricts key use to requests that originate in Secrets Manager. The account root
+  # keeps key administration so IAM policies can delegate the documented permissions.
+  secrets_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "AllowSecretsManagerViaService"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action = [
+          "kms:Decrypt",
+          "kms:DescribeKey",
+          "kms:Encrypt",
+          "kms:GenerateDataKey",
+          "kms:GenerateDataKeyWithoutPlaintext",
+          "kms:ReEncryptFrom",
+          "kms:ReEncryptTo",
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = local.secrets_endpoint
+          }
+        }
+      },
+    ]
+  })
 }
 
 resource "aws_kms_key" "s3" {
@@ -229,4 +266,17 @@ resource "aws_kms_key" "rds" {
 resource "aws_kms_alias" "rds" {
   name          = "alias/${var.name_prefix}-rds"
   target_key_id = aws_kms_key.rds.key_id
+}
+
+resource "aws_kms_key" "secrets" {
+  description             = "${var.name_prefix} application secrets CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.secrets_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-secrets" })
+}
+
+resource "aws_kms_alias" "secrets" {
+  name          = "alias/${var.name_prefix}-secrets"
+  target_key_id = aws_kms_key.secrets.key_id
 }

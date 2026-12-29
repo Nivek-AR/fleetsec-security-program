@@ -33,6 +33,9 @@ RDS_LOG_GROUP = f"/aws/rds/instance/{RDS_IDENTIFIER}/postgresql"
 RDS_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{RDS_LOG_GROUP}"
 RDS_MONITORING_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{RDS_MONITORING_ROLE}"
 RDS_SERVICE_ENDPOINT = f"rds.{REGION}.amazonaws.com"
+SECRETS_ENDPOINT = f"secretsmanager.{REGION}.amazonaws.com"
+JWT_SECRET_NAME = f"{PREFIX}-jwt-signing-key"
+HMAC_SECRET_NAME = f"{PREFIX}-auth-account-hmac-key"
 KMS_SERVICE_ACTIONS = [
     "kms:Encrypt",
     "kms:Decrypt",
@@ -129,6 +132,37 @@ def rds_key_policy() -> dict[str, Any]:
                 ],
                 "Resource": "*",
                 "Condition": {"StringEquals": {"kms:ViaService": RDS_SERVICE_ENDPOINT}},
+            },
+        ],
+    }
+
+
+def secrets_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowSecretsManagerViaService",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": [
+                    "kms:Decrypt",
+                    "kms:DescribeKey",
+                    "kms:Encrypt",
+                    "kms:GenerateDataKey",
+                    "kms:GenerateDataKeyWithoutPlaintext",
+                    "kms:ReEncryptFrom",
+                    "kms:ReEncryptTo",
+                ],
+                "Resource": "*",
+                "Condition": {"StringEquals": {"kms:ViaService": SECRETS_ENDPOINT}},
             },
         ],
     }
@@ -699,6 +733,39 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {"rotation_rules": [{"automatically_after_days": 30}]},
         {"id": True, "rotation_enabled": True, "secret_id": True, "external_secret_rotation_metadata": True},
         {"secret_id": {"references": ["aws_db_instance.main.master_user_secret[0].secret_arn", "aws_db_instance.main.master_user_secret[0]", "aws_db_instance.main.master_user_secret", "aws_db_instance.main"]}},
+    )
+    add(
+        "aws_kms_key.secrets",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(secrets_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.secrets_key_policy"]}},
+    )
+    add(
+        "aws_secretsmanager_secret.jwt_signing_key",
+        "aws_secretsmanager_secret",
+        {
+            "name": JWT_SECRET_NAME,
+            "description": "JWT signing key (JWT_SIGNING_KEY) for FleetSec API. Value loaded out of band; no version in Terraform.",
+            "tags": _tags(JWT_SECRET_NAME),
+        },
+        {"arn": True, "id": True, "kms_key_id": True, "policy": True, "recovery_window_in_days": True, "tags_all": True},
+        {"kms_key_id": {"references": ["aws_kms_key.secrets.arn", "aws_kms_key.secrets"]}},
+    )
+    add(
+        "aws_secretsmanager_secret.auth_account_hmac_key",
+        "aws_secretsmanager_secret",
+        {
+            "name": HMAC_SECRET_NAME,
+            "description": "Account HMAC key (AUTH_ACCOUNT_HMAC_KEY) for FleetSec API. Value loaded out of band; no version in Terraform.",
+            "tags": _tags(HMAC_SECRET_NAME),
+        },
+        {"arn": True, "id": True, "kms_key_id": True, "policy": True, "recovery_window_in_days": True, "tags_all": True},
+        {"kms_key_id": {"references": ["aws_kms_key.secrets.arn", "aws_kms_key.secrets"]}},
     )
     add(
         "aws_cloudwatch_log_group.flow_logs",

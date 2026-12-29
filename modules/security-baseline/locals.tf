@@ -10,6 +10,9 @@ locals {
   rds_monitoring_role_name = "${var.name_prefix}-rds-monitoring"
   rds_log_group_name       = "/aws/rds/instance/${local.rds_identifier}/postgresql"
 
+  jwt_secret_name  = "${var.name_prefix}-jwt-signing-key"
+  hmac_secret_name = "${var.name_prefix}-auth-account-hmac-key"
+
   # ARNs are built from validated inputs so policy documents are fully known at plan time.
   logs_bucket_arn    = "arn:aws:s3:::${local.logs_bucket_name}"
   flow_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.flow_log_group_name}"
@@ -26,6 +29,7 @@ locals {
   cloudtrail_context = local.trail_arn
   logs_endpoint      = "logs.${var.aws_region}.amazonaws.com"
   rds_endpoint       = "rds.${var.aws_region}.amazonaws.com"
+  secrets_endpoint   = "secretsmanager.${var.aws_region}.amazonaws.com"
   rds_log_group_arn  = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.rds_log_group_name}"
 
   subnet_count = length(var.az_ids)

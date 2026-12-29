@@ -17,6 +17,14 @@ override_resource {
 }
 
 override_resource {
+  target = aws_kms_key.secrets
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/44444444-4444-4444-4444-444444444444"
+    key_id = "44444444-4444-4444-4444-444444444444"
+  }
+}
+
+override_resource {
   target = aws_kms_key.rds
   values = {
     arn    = "arn:aws:kms:us-east-1:111122223333:key/33333333-3333-3333-3333-333333333333"
@@ -253,6 +261,10 @@ run "kms_keys_rotate_annually" {
     condition     = aws_kms_key.rds.enable_key_rotation == true
     error_message = "RDS CMK must enable key rotation"
   }
+  assert {
+    condition     = aws_kms_key.secrets.enable_key_rotation == true
+    error_message = "Secrets CMK must enable key rotation"
+  }
 }
 
 run "kms_key_policies_never_allow_aws_wildcard_principal" {
@@ -260,7 +272,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
 
   assert {
     condition = alltrue(flatten([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy)] : [
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy)] : [
         for s in key.Statement : (
           !can(s.Principal) ? true :
           try(s.Principal.AWS, null) == null ? true :
@@ -272,7 +284,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
   }
   assert {
     condition = alltrue([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy)] : alltrue([
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy)] : alltrue([
         for s in key.Statement : !(try(s.Principal == "*", false))
       ])
     ])
@@ -892,5 +904,51 @@ run "rds_key_policy_conditions" {
       if s.Sid == "KeyAdministration"
     ]) == "arn:aws:iam::111122223333:root"
     error_message = "RDS CMK key administration must stay with the account root"
+  }
+}
+
+# ---- Application secrets ---------------------------------------------------------------------
+
+run "app_secrets_model" {
+  command = apply
+
+  assert {
+    condition     = aws_secretsmanager_secret.jwt_signing_key.name == "fleetsec-staging-jwt-signing-key"
+    error_message = "JWT signing key secret name mismatch"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret.auth_account_hmac_key.name == "fleetsec-staging-auth-account-hmac-key"
+    error_message = "Account HMAC key secret name mismatch"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret.jwt_signing_key.kms_key_id == aws_kms_key.secrets.arn
+    error_message = "JWT signing key secret must be encrypted with the secrets CMK"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret.auth_account_hmac_key.kms_key_id == aws_kms_key.secrets.arn
+    error_message = "Account HMAC key secret must be encrypted with the secrets CMK"
+  }
+  assert {
+    condition     = strcontains(aws_secretsmanager_secret.jwt_signing_key.description, "Value loaded out of band") && strcontains(aws_secretsmanager_secret.auth_account_hmac_key.description, "Value loaded out of band")
+    error_message = "app secrets must document that the value is loaded out of band"
+  }
+}
+
+run "secrets_key_policy_conditions" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Condition.StringEquals["kms:ViaService"]
+      if s.Sid == "AllowSecretsManagerViaService"
+    ]) == "secretsmanager.us-east-1.amazonaws.com"
+    error_message = "secrets CMK key policy must restrict service use with kms:ViaService secretsmanager"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Principal.AWS
+      if s.Sid == "KeyAdministration"
+    ]) == "arn:aws:iam::111122223333:root"
+    error_message = "secrets CMK key administration must stay with the account root"
   }
 }

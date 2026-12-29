@@ -185,6 +185,31 @@ RDS (`aws_security_group.rds`) no tiene reglas de entrada ni de salida.
   `ArnEquals kms:EncryptionContext:aws:logs:arn` exacto de ese log group (una declaración por log group).
   Fuente: `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg`.
 
+## Secretos de la aplicación (4b-1)
+
+Terraform crea `aws_secretsmanager_secret.jwt_signing_key` y
+`aws_secretsmanager_secret.auth_account_hmac_key` (`fleetsec-staging-jwt-signing-key` y
+`fleetsec-staging-auth-account-hmac-key`) cifrados con la CMK `secrets`, **sin
+`aws_secretsmanager_secret_version`**: ningún valor existe en Terraform, en el plan, en el state ni en
+Git. Sin versión los secretos no son utilizables; antes de un primer arranque real los valores de
+`JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` se cargan fuera de banda con un procedimiento controlado
+(`docs/secrets-policy.md`) y nunca entran al repositorio.
+
+- CMK `secrets` (creada en el commit de los secretos, su primer consumidor): rotación anual y key
+  policy con `KeyAdministration` para la raíz de la cuenta y `AllowSecretsManagerViaService` con
+  `Principal` raíz y `StringEquals kms:ViaService = secretsmanager.us-east-1.amazonaws.com`, sin
+  `Principal AWS "*"`. Fuente: *Secret encryption and decryption in AWS Secrets Manager → Permissions for
+  the KMS key* (`https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-authz`):
+  Secrets Manager actúa en nombre del usuario y `kms:ViaService` restringe las peticiones a Secrets
+  Manager. El `kms:Decrypt` de la tarea ECS se concede en su política IAM con `kms:ViaService` y
+  `kms:EncryptionContext:SecretARN` exactos (ver sección IAM de 4b-1).
+- **Sin rotación automática (aceptación de riesgo documentada, no falso positivo):** rotar
+  `AUTH_ACCOUNT_HMAC_KEY` cambia los hashes de cuenta y rotar `JWT_SIGNING_KEY` invalida las sesiones
+  activas; la rotación automática requiere soporte de versiones de clave en la aplicación (pendiente en
+  backlog). Mientras tanto la rotación es manual, con el procedimiento de `docs/secrets-policy.md`.
+- Skip inline `CKV2_AWS_57` en los dos secretos, con razón, fecha, responsable y referencia
+  (ver tabla de skips).
+
 ## Excepciones a wildcards (lista explícita en `.github/security/policy.json` → `terraform_gate.wildcard_exceptions`)
 
 Toda `Action` o `Resource` con `*`/`?` en una policy del plan debe coincidir con una entrada
@@ -380,6 +405,8 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 | `CKV2_AWS_62` | `aws_s3_bucket.logs` | el bucket recibe entrega de CloudTrail y Flow Logs; las notificaciones de eventos S3 no son parte de 4a | fuera de 4a |
 | `CKV_AWS_252` | `aws_cloudtrail.main` | el topic SNS de CloudTrail es parte de las alarmas del 4c | 4c |
 | `CKV2_AWS_10` | `aws_cloudtrail.main` | integración CloudTrail → CloudWatch Logs y metric filters son del 4c | 4c |
+| `CKV2_AWS_57` | `aws_secretsmanager_secret.jwt_signing_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
+| `CKV2_AWS_57` | `aws_secretsmanager_secret.auth_account_hmac_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
 
 Nota de comportamiento verificado con Checkov 3.4.17: los comentarios `#checkov:skip` en Terraform
 sólo aplican cuando están **dentro** del bloque del recurso (antes del primer atributo); colocados
