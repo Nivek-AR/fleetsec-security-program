@@ -62,6 +62,12 @@ locals {
 
   subnet_count = length(var.az_ids)
 
+  # CIDR blocks of the app subnets in the same order the subnets are created. Used as
+  # TRUSTED_PROXY_NETWORKS so the app trusts only the ALB addresses inside the app subnets.
+  app_subnet_cidrs = join(",", [
+    for index in range(length(var.az_ids)) : cidrsubnet(var.vpc_cidr, 8, 10 + index)
+  ])
+
   common_tags = merge(
     {
       Project     = "fleetsec"

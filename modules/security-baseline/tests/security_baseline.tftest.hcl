@@ -1749,14 +1749,16 @@ run "ecs_container_definition_controls" {
   assert {
     condition = alltrue([
       for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : (
-        toset([for e in c.environment : e.name]) == toset(["RATE_LIMIT_STORE", "DYNAMODB_TABLE", "AWS_REGION", "FLEETSEC_DB"]) &&
+        toset([for e in c.environment : e.name]) == toset(["RATE_LIMIT_STORE", "DYNAMODB_TABLE", "AWS_REGION", "FLEETSEC_DB", "TRUSTED_PROXY_NETWORKS", "FORWARDED_HEADERS_LIMIT"]) &&
         anytrue([for e in c.environment : e.name == "RATE_LIMIT_STORE" && e.value == "dynamodb"]) &&
         anytrue([for e in c.environment : e.name == "DYNAMODB_TABLE" && e.value == "fleetsec-staging-rate-limits"]) &&
         anytrue([for e in c.environment : e.name == "AWS_REGION" && e.value == "us-east-1"]) &&
-        anytrue([for e in c.environment : e.name == "FLEETSEC_DB" && e.value == "/app/data/fleetsec.db"])
+        anytrue([for e in c.environment : e.name == "FLEETSEC_DB" && e.value == "/app/data/fleetsec.db"]) &&
+        anytrue([for e in c.environment : e.name == "TRUSTED_PROXY_NETWORKS" && e.value == join(",", aws_subnet.app[*].cidr_block)]) &&
+        anytrue([for e in c.environment : e.name == "FORWARDED_HEADERS_LIMIT" && e.value == "1"])
       )
     ])
-    error_message = "container environment must enable the DynamoDB rate limiter with real code variables only"
+    error_message = "container environment must enable the DynamoDB rate limiter, trust only the app subnet CIDRs and bound forwarded headers to 1"
   }
   assert {
     condition = alltrue([
@@ -1791,6 +1793,47 @@ run "ecs_container_definition_controls" {
       c.logConfiguration.options["awslogs-region"] == "us-east-1"
     ])
     error_message = "container must log to the encrypted ECS task log group through awslogs"
+  }
+}
+
+run "ecs_service_controls" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_ecs_service.app.name == "fleetsec-staging-api" &&
+      aws_ecs_service.app.desired_count == 1 &&
+      aws_ecs_service.app.launch_type == "FARGATE" &&
+      aws_ecs_service.app.platform_version == "LATEST" &&
+      aws_ecs_service.app.enable_execute_command == false &&
+      aws_ecs_service.app.deployment_maximum_percent == 100 &&
+      aws_ecs_service.app.deployment_minimum_healthy_percent == 0 &&
+      aws_ecs_service.app.health_check_grace_period_seconds == 60 &&
+      aws_ecs_service.app.cluster == aws_ecs_cluster.main.id &&
+      aws_ecs_service.app.task_definition == aws_ecs_task_definition.app.arn
+    )
+    error_message = "ECS service must be FARGATE LATEST, desired 1, ECS Exec disabled, deployment 100/0 and grace period 60"
+  }
+  assert {
+    condition = (
+      length(aws_ecs_service.app.network_configuration) == 1 &&
+      length(aws_ecs_service.app.network_configuration[0].subnets) == length(aws_subnet.app) &&
+      alltrue([for id in aws_ecs_service.app.network_configuration[0].subnets : contains(aws_subnet.app[*].id, id)]) &&
+      length(aws_ecs_service.app.network_configuration[0].security_groups) == 1 &&
+      contains(aws_ecs_service.app.network_configuration[0].security_groups, aws_security_group.tasks.id) &&
+      aws_ecs_service.app.network_configuration[0].assign_public_ip == false
+    )
+    error_message = "ECS service must run in app subnets without public IP using the tasks security group"
+  }
+  assert {
+    condition = (
+      length(aws_ecs_service.app.load_balancer) == 1 &&
+      length([
+        for lb in aws_ecs_service.app.load_balancer :
+        lb if lb.target_group_arn == aws_lb_target_group.app.arn && lb.container_name == "app" && lb.container_port == 8080
+      ]) == 1
+    )
+    error_message = "ECS service must be registered in the app target group on container port 8080"
   }
 }
 
