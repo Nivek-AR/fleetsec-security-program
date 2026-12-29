@@ -327,7 +327,7 @@
           "*"
         ],
         "conditions": null,
-        "expected_uses": 6,
+        "expected_uses": 7,
         "reason": "Action kms:* requires this exact exception. Resource \"*\" in the key policy is not a wildcard: AWS KMS Developer Guide, Key policies, states that in a key policy Resource \"*\" means this KMS key.",
         "source": {
           "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg",
@@ -756,6 +756,54 @@
         ],
         "allow_reference": "aws_kms_key.secrets.arn",
         "reason": "CMK ARN is computed at apply; the policy references aws_kms_key.secrets.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_cloudwatch_log_group.ecs_app",
+        "fields": [
+          "kms_key_id"
+        ],
+        "allow_reference": "aws_kms_key.logs.arn",
+        "reason": "CMK ARN is computed at apply; the ECS task log group references aws_kms_key.logs.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_cloudwatch_log_group.ecs_exec",
+        "fields": [
+          "kms_key_id"
+        ],
+        "allow_reference": "aws_kms_key.logs.arn",
+        "reason": "CMK ARN is computed at apply; the ECS Exec log group references aws_kms_key.logs.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_ecs_task_definition.app",
+        "fields": [
+          "execution_role_arn"
+        ],
+        "allow_reference": "aws_iam_role.ecs_execution.arn",
+        "reason": "Role ARN is computed at apply; the task definition references aws_iam_role.ecs_execution.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_ecs_task_definition.app",
+        "fields": [
+          "task_role_arn"
+        ],
+        "allow_reference": "aws_iam_role.ecs_task.arn",
+        "reason": "Role ARN is computed at apply; the task definition references aws_iam_role.ecs_task.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_ecs_task_definition.app",
+        "fields": [
+          "container_definitions"
+        ],
+        "allow_reference": "aws_secretsmanager_secret.jwt_signing_key.arn",
+        "reason": "container_definitions embeds computed secret ARNs; the definition references aws_secretsmanager_secret.jwt_signing_key.arn created in the same plan."
+      },
+      {
+        "address": "module.security_baseline.aws_ecs_task_definition.app",
+        "fields": [
+          "container_definitions"
+        ],
+        "allow_reference": "aws_secretsmanager_secret.auth_account_hmac_key.arn",
+        "reason": "container_definitions embeds computed secret ARNs; the definition references aws_secretsmanager_secret.auth_account_hmac_key.arn created in the same plan."
       }
     ]
   }

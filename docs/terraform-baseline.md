@@ -315,6 +315,63 @@ clústeres de la cuenta).
   `kms:ViaService = dynamodb.us-east-1.amazonaws.com` y `kms:EncryptionContext:aws:dynamodb:tableName`
   exacto de la tabla; fuente: AWS KMS Developer Guide, *Encryption context*).
 
+## ECS: clúster, task definition e imagen (4b-1, sin servicio)
+
+Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group, la entrada desde el ALB,
+`TRUSTED_PROXY_NETWORKS`/`FORWARDED_HEADERS_LIMIT` en la task definition y los logs de borde son del 4b-2.
+
+- **Clúster** `fleetsec-staging-cluster`: Container Insights `enabled` (`CKV_AWS_65`), ECS Exec con
+  `logging = "OVERRIDE"`, `kms_key_id = aws_kms_key.ecs.arn` y log group `/fleetsec-staging/ecs/exec`
+  cifrado con la CMK `logs` (`CKV_AWS_223`/`CKV_AWS_224` sin skip), y `managed_storage_configuration`
+  con `fargate_ephemeral_storage_kms_key_id = aws_kms_key.ecs.arn`.
+- **CMK `ecs`** (creada en este commit, primer consumidor el clúster/task definition): rotación anual y
+  key policy con `KeyAdministration` para la raíz de la cuenta y las dos declaraciones oficiales de
+  Fargate ephemeral storage (`fargate.amazonaws.com`, `kms:GenerateDataKeyWithoutPlaintext` y
+  `kms:CreateGrant` con `StringEquals kms:EncryptionContext:aws:ecs:clusterAccount = <cuenta>` y
+  `StringEquals kms:EncryptionContext:aws:ecs:clusterName = fleetsec-staging-cluster`, y
+  `ForAllValues:StringEquals kms:GrantOperations = ["Decrypt"]`), sin `Principal AWS "*"`. Fuente:
+  *Create an encryption key for Fargate ephemeral storage for Amazon ECS*
+  (`https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-create-storage-key.html`).
+- **Log groups** `/{prefix}/ecs/app` y `/{prefix}/ecs/exec` cifrados con la CMK `logs` y retención de
+  365 días. La key policy de `logs` agrega una declaración por log group con el contexto exacto
+  (`AllowCloudWatchLogsEcsApp`, `AllowCloudWatchLogsEcsExec`) y la declaración del rol de ejecución
+  (`AllowEcsExecutionRoleLogs`, `kms:ViaService = logs.us-east-1.amazonaws.com` + contexto exacto del
+  log group de la tarea).
+- **Task definition** `fleetsec-staging-api`: `requires_compatibilities = ["FARGATE"]`,
+  `network_mode = "awsvpc"`, `cpu = "512"`, `memory = "1024"`, `runtime_platform` LINUX/X86_64 (la
+  imagen que construye `docker/Dockerfile.secure` es linux/amd64), `execution_role_arn` y
+  `task_role_arn` separados, volúmenes efímeros Fargate `app-data` y `tmp`, y un contenedor `app`:
+  - `readonlyRootFilesystem = true`, `privileged = false`, sin `pidMode` host, puerto 8080;
+  - imagen `111122223333.dkr.ecr.us-east-1.amazonaws.com/fleetsec-staging-api:<var.image_tag>` con
+    `image_tag` validada distinta de `latest`;
+  - `environment`: solo variables reales del código para activar el rate limiter compartido
+    (`RATE_LIMIT_STORE=dynamodb`, `DYNAMODB_TABLE=fleetsec-staging-rate-limits`, `AWS_REGION=us-east-1`,
+    `FLEETSEC_DB=/app/data/fleetsec.db`); **ninguna** variable del laboratorio local
+    (`DYNAMODB_SERVICE_URL`, `*_URL`, `DIAG_ALLOWED_HOSTS`, hosts `*-sim`, etc.);
+  - `secrets`: `JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` con `valueFrom` al ARN del recurso
+    `aws_secretsmanager_secret.*.arn` (sin valores);
+  - `mountPoints`: `app-data` en `/app/data` (SQLite) y `tmp` en `/tmp` (temporales de .NET), ambos
+    escribibles;
+  - `logConfiguration` `awslogs` al log group cifrado `/{prefix}/ecs/app`.
+- **Dependencia del 4b-2:** el servicio ECS debe usar una plataforma Fargate compatible con la CMK de
+  almacenamiento efímero del clúster (Fargate ephemeral storage con customer managed key requiere
+  `platform_version` 1.4.0 o posterior; fuente:
+  `https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-storage.html` y
+  `fargate-create-storage-key.html`). El SG de tareas se adjunta ahí al `aws_ecs_service` y se retira el
+  skip `CKV2_AWS_5`.
+- **Imagen no root con volúmenes escribibles:** `docker/Dockerfile.secure` crea `/app/data` y `/tmp`
+  con `chown "$APP_UID"` y declara `VOLUME ["/app/data", "/tmp"]`. Sin un `VOLUME` que coincida con el
+  `containerPath`, ECS/Docker monta el volumen efímero como root 0755 y el usuario de la app no puede
+  escribir. La prueba `poc/tests/ecs_task_ephemeral_storage.py` ejecuta la imagen con las mismas
+  restricciones de la task definition (raíz de solo lectura, montajes en `/app/data` y `/tmp`, mismo
+  usuario no root): verifica `GET /api/v1/health/ready` 200, que SQLite crea la base, que una escritura
+  real por la API la reescribe, que el usuario crea/reescribe/borra los archivos auxiliares de SQLite
+  (`-journal`, `-wal`, `-shm`) y temporales de `/tmp`, que un reinicio borra y recrea la base, y que la
+  raíz es de solo lectura y la base se puede borrar. Evidencia: `evidence/ecs-task-ephemeral-storage.txt`.
+- **Limitación de SQLite:** una sola tarea prevista, sin persistencia compartida, datos de la app
+  efímeros (se pierden al reiniciar la tarea). La migración de la app a PostgreSQL (RDS ya creado sin
+  consumidor) queda en backlog junto con pgAudit y la rotación automática de secretos.
+
 ## Excepciones a wildcards (lista explícita en `.github/security/policy.json` → `terraform_gate.wildcard_exceptions`)
 
 Toda `Action` o `Resource` con `*`/`?` en una policy del plan debe coincidir con una entrada
@@ -437,10 +494,13 @@ sus secretos, log groups, repositorio ECR y tabla DynamoDB; `vpc_security_group_
 reglas de SG sueltas, `security_group_id`, `referenced_security_group_id` y `prefix_list_id` hacia el SG
 o el `prefix_list_id` exactos del gateway endpoint. `managed_policy_arns` ausente en los roles de
 monitoreo de RDS y de ECS (políticas adjuntas o inline por recursos propios). La política
-`ecs_execution_secrets` es desconocida en el plan porque contiene los ARN calculados de los dos
-secretos y de la CMK `secrets`, y solo se tolera con la referencia exacta a
+La política `ecs_execution_secrets` es desconocida en el plan porque contiene los ARN calculados de los
+dos secretos y de la CMK `secrets`, y solo se tolera con la referencia exacta a
 `aws_secretsmanager_secret.jwt_signing_key.arn`, `aws_secretsmanager_secret.auth_account_hmac_key.arn`
-y `aws_kms_key.secrets.arn`.
+y `aws_kms_key.secrets.arn`. En la task definition, `execution_role_arn`, `task_role_arn` y
+`container_definitions` se toleran con la referencia exacta a `aws_iam_role.ecs_execution.arn`,
+`aws_iam_role.ecs_task.arn` y los dos secretos de la app; los log groups de ECS con
+`aws_kms_key.logs.arn`.
 
 Cualquier otro valor de seguridad desconocido (`after_unknown`) falla con `UNKNOWN_SECURITY_VALUE`.
 

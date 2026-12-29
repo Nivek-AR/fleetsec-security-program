@@ -53,6 +53,8 @@ locals {
   dynamodb_table_arn     = "arn:aws:dynamodb:${var.aws_region}:${var.account_id}:table/${local.dynamodb_table_name}"
   ecs_task_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.ecs_task_log_group_name}"
   ecs_exec_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.ecs_exec_log_group_name}"
+  ecs_image_uri          = "${var.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com/${local.ecr_repository_name}:${var.image_tag}"
+  ecs_endpoint           = "ecs.${var.aws_region}.amazonaws.com"
   rds_log_group_arn      = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.rds_log_group_name}"
 
   subnet_count = length(var.az_ids)

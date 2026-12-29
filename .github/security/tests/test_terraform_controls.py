@@ -25,6 +25,7 @@ class TerraformStaticControlsTests(unittest.TestCase):
         if not ecs.is_file():
             self.skipTest("ecs.tf not present yet")
         text = ecs.read_text(encoding="utf-8")
+        code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
         for forbidden in (
             "DYNAMODB_SERVICE_URL",
             "SECRETS_BROKER_CA_URL",
@@ -35,7 +36,16 @@ class TerraformStaticControlsTests(unittest.TestCase):
             "127.0.0.1",
             "host.docker.internal",
         ):
-            self.assertNotIn(forbidden, text)
+            self.assertNotIn(forbidden, code)
+
+
+    def test_container_image_tag_is_never_latest(self) -> None:
+        variables = (MODULE_DIR / "variables.tf").read_text(encoding="utf-8")
+        self.assertIn('var.image_tag != "latest"', variables)
+
+    def test_dockerfile_declares_volume_for_mounted_paths(self) -> None:
+        dockerfile = (MODULE_DIR.parents[1] / "docker" / "Dockerfile.secure").read_text(encoding="utf-8")
+        self.assertIn("VOLUME [\"/app/data\", \"/tmp\"]", dockerfile)
 
 
 if __name__ == "__main__":

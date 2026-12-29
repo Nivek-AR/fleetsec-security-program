@@ -149,6 +149,50 @@ locals {
           }
         }
       },
+      {
+        # One statement per log group with the exact encryption context of the ECS task log group.
+        Sid       = "AllowCloudWatchLogsEcsApp"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.ecs_task_log_group_arn
+          }
+        }
+      },
+      {
+        # One statement per log group with the exact encryption context of the ECS Exec log group.
+        Sid       = "AllowCloudWatchLogsEcsExec"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.ecs_exec_log_group_arn
+          }
+        }
+      },
+      {
+        # CloudWatch Logs User Guide - permissions on the calling IAM principal: the ECS
+        # execution role that writes awslogs needs KMS use via logs.<region>.amazonaws.com,
+        # restricted to the exact ECS task log group encryption context.
+        Sid       = "AllowEcsExecutionRoleLogs"
+        Effect    = "Allow"
+        Principal = { AWS = local.ecs_execution_role_arn }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = local.logs_endpoint
+          }
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.ecs_task_log_group_arn
+          }
+        }
+      },
     ]
   })
 
@@ -324,6 +368,53 @@ locals {
       },
     ]
   })
+  # ECS Fargate ephemeral storage customer managed key policy. Amazon ECS Developer Guide -
+  # Create an encryption key for Fargate ephemeral storage (fargate-create-storage-key.html):
+  # fargate.amazonaws.com requires kms:GenerateDataKeyWithoutPlaintext and kms:CreateGrant,
+  # both restricted with the cluster encryption context (aws:ecs:clusterAccount and
+  # aws:ecs:clusterName) and the grant restricted to Decrypt with
+  # ForAllValues:StringEquals kms:GrantOperations. No Principal AWS "*".
+  ecs_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "AllowFargateGenerateDataKey"
+        Effect    = "Allow"
+        Principal = { Service = "fargate.amazonaws.com" }
+        Action    = ["kms:GenerateDataKeyWithoutPlaintext"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:EncryptionContext:aws:ecs:clusterAccount" = var.account_id
+            "kms:EncryptionContext:aws:ecs:clusterName"    = local.ecs_cluster_name
+          }
+        }
+      },
+      {
+        Sid       = "AllowFargateCreateGrant"
+        Effect    = "Allow"
+        Principal = { Service = "fargate.amazonaws.com" }
+        Action    = ["kms:CreateGrant"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:EncryptionContext:aws:ecs:clusterAccount" = var.account_id
+            "kms:EncryptionContext:aws:ecs:clusterName"    = local.ecs_cluster_name
+          }
+          "ForAllValues:StringEquals" = {
+            "kms:GrantOperations" = ["Decrypt"]
+          }
+        }
+      },
+    ]
+  })
 }
 
 resource "aws_kms_key" "s3" {
@@ -402,4 +493,17 @@ resource "aws_kms_key" "dynamodb" {
 resource "aws_kms_alias" "dynamodb" {
   name          = "alias/${var.name_prefix}-dynamodb"
   target_key_id = aws_kms_key.dynamodb.key_id
+}
+
+resource "aws_kms_key" "ecs" {
+  description             = "${var.name_prefix} ECS cluster and Fargate ephemeral storage CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.ecs_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-ecs" })
+}
+
+resource "aws_kms_alias" "ecs" {
+  name          = "alias/${var.name_prefix}-ecs"
+  target_key_id = aws_kms_key.ecs.key_id
 }

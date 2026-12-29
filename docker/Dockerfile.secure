@@ -15,9 +15,14 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:482bca7e7729e4a3231f67968b91a9a
 WORKDIR /app
 COPY --from=build /app ./
 COPY --chmod=0555 docker/healthcheck-secure.sh /usr/local/bin/healthcheck-secure.sh
-RUN mkdir -p /app/data && chown "$APP_UID" /app/data
+# Both paths are mounted as ephemeral volumes by the ECS task definition (/app/data for the
+# SQLite database and /tmp for the .NET runtime temporary files). Declaring them as VOLUME
+# makes Docker and ECS initialise the mounted volumes with the image directory ownership
+# instead of root 0755, so the non-root application user can write in every mounted path.
+RUN mkdir -p /app/data /tmp && chown "$APP_UID" /app/data /tmp && chmod 0755 /app/data /tmp
 ENV ASPNETCORE_URLS=http://0.0.0.0:8080 \
     FLEETSEC_DB=/app/data/fleetsec.db
+VOLUME ["/app/data", "/tmp"]
 EXPOSE 8080
 USER $APP_UID
 ENTRYPOINT ["dotnet", "FleetSec.Api.Secure.dll"]

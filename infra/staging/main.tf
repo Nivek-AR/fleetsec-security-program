@@ -7,4 +7,5 @@ module "security_baseline" {
   az_ids                     = var.az_ids
   object_lock_retention_days = var.object_lock_retention_days
   flow_log_retention_days    = var.flow_log_retention_days
+  image_tag                  = var.image_tag
 }

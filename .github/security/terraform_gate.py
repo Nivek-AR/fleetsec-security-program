@@ -102,6 +102,7 @@ SECURITY_FIELDS: dict[str, list[str]] = {
     "aws_secretsmanager_secret": ["kms_key_id"],
     "aws_ecr_repository": ["encryption_configuration"],
     "aws_dynamodb_table": ["server_side_encryption", "deletion_protection_enabled"],
+    "aws_ecs_task_definition": ["container_definitions", "execution_role_arn", "task_role_arn"],
 }
 
 POLICY_FIELDS: dict[str, list[tuple[str, str]]] = {

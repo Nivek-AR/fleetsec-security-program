@@ -48,6 +48,10 @@ DYNAMODB_TABLE_ARN = f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{DYNAMODB_TABLE
 ECS_TASK_LOG_GROUP = f"/{PREFIX}/ecs/app"
 ECS_TASK_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{ECS_TASK_LOG_GROUP}"
 ECS_SOURCE_ARN_SCOPE = f"arn:aws:ecs:{REGION}:{ACCOUNT}:*"
+ECS_CLUSTER = f"{PREFIX}-cluster"
+ECS_EXEC_LOG_GROUP = f"/{PREFIX}/ecs/exec"
+ECS_EXEC_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{ECS_EXEC_LOG_GROUP}"
+ECS_IMAGE_URI = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{ECR_REPOSITORY}:1.0.0"
 JWT_SECRET_NAME = f"{PREFIX}-jwt-signing-key"
 HMAC_SECRET_NAME = f"{PREFIX}-auth-account-hmac-key"
 KMS_SERVICE_ACTIONS = [
@@ -146,6 +150,48 @@ def rds_key_policy() -> dict[str, Any]:
                 ],
                 "Resource": "*",
                 "Condition": {"StringEquals": {"kms:ViaService": RDS_SERVICE_ENDPOINT}},
+            },
+        ],
+    }
+
+
+def ecs_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowFargateGenerateDataKey",
+                "Effect": "Allow",
+                "Principal": {"Service": "fargate.amazonaws.com"},
+                "Action": ["kms:GenerateDataKeyWithoutPlaintext"],
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {
+                        "kms:EncryptionContext:aws:ecs:clusterAccount": ACCOUNT,
+                        "kms:EncryptionContext:aws:ecs:clusterName": ECS_CLUSTER,
+                    }
+                },
+            },
+            {
+                "Sid": "AllowFargateCreateGrant",
+                "Effect": "Allow",
+                "Principal": {"Service": "fargate.amazonaws.com"},
+                "Action": ["kms:CreateGrant"],
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {
+                        "kms:EncryptionContext:aws:ecs:clusterAccount": ACCOUNT,
+                        "kms:EncryptionContext:aws:ecs:clusterName": ECS_CLUSTER,
+                    },
+                    "ForAllValues:StringEquals": {"kms:GrantOperations": ["Decrypt"]},
+                },
             },
         ],
     }
@@ -357,6 +403,33 @@ def logs_key_policy() -> dict[str, Any]:
                 "Action": KMS_SERVICE_ACTIONS,
                 "Resource": "*",
                 "Condition": {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": RDS_LOG_GROUP_ARN}},
+            },
+            {
+                "Sid": "AllowCloudWatchLogsEcsApp",
+                "Effect": "Allow",
+                "Principal": {"Service": f"logs.{REGION}.amazonaws.com"},
+                "Action": KMS_SERVICE_ACTIONS,
+                "Resource": "*",
+                "Condition": {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": ECS_TASK_LOG_GROUP_ARN}},
+            },
+            {
+                "Sid": "AllowCloudWatchLogsEcsExec",
+                "Effect": "Allow",
+                "Principal": {"Service": f"logs.{REGION}.amazonaws.com"},
+                "Action": KMS_SERVICE_ACTIONS,
+                "Resource": "*",
+                "Condition": {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": ECS_EXEC_LOG_GROUP_ARN}},
+            },
+            {
+                "Sid": "AllowEcsExecutionRoleLogs",
+                "Effect": "Allow",
+                "Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:role/{ECS_EXECUTION_ROLE}"},
+                "Action": KMS_SERVICE_ACTIONS,
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {"kms:ViaService": f"logs.{REGION}.amazonaws.com"},
+                    "ArnEquals": {"kms:EncryptionContext:aws:logs:arn": ECS_TASK_LOG_GROUP_ARN},
+                },
             },
         ],
     }
@@ -1274,6 +1347,91 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {
             "role": {"references": ["aws_iam_role.ecs_task.id", "aws_iam_role.ecs_task"]},
             "policy": {"references": ["local.ecs_task_role_policy"]},
+        },
+    )
+    add(
+        "aws_kms_key.ecs",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(ecs_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.ecs_key_policy"]}},
+    )
+    add(
+        "aws_cloudwatch_log_group.ecs_app",
+        "aws_cloudwatch_log_group",
+        {"name": ECS_TASK_LOG_GROUP, "retention_in_days": 365, "tags": _tags(ECS_TASK_LOG_GROUP)},
+        {"arn": True, "id": True, "kms_key_id": True, "deletion_protection_enabled": True, "log_group_class": True},
+        {"kms_key_id": {"references": ["aws_kms_key.logs.arn", "aws_kms_key.logs"]}},
+    )
+    add(
+        "aws_cloudwatch_log_group.ecs_exec",
+        "aws_cloudwatch_log_group",
+        {"name": ECS_EXEC_LOG_GROUP, "retention_in_days": 365, "tags": _tags(ECS_EXEC_LOG_GROUP)},
+        {"arn": True, "id": True, "kms_key_id": True, "deletion_protection_enabled": True, "log_group_class": True},
+        {"kms_key_id": {"references": ["aws_kms_key.logs.arn", "aws_kms_key.logs"]}},
+    )
+    add(
+        "aws_ecs_cluster.main",
+        "aws_ecs_cluster",
+        {
+            "name": ECS_CLUSTER,
+            "setting": [{"name": "containerInsights", "value": "enabled"}],
+            "configuration": [
+                {
+                    "execute_command_configuration": [
+                        {
+                            "logging": "OVERRIDE",
+                            "log_configuration": [
+                                {"cloud_watch_encryption_enabled": True, "cloud_watch_log_group_name": ECS_EXEC_LOG_GROUP}
+                            ],
+                        }
+                    ],
+                    "managed_storage_configuration": [{}],
+                }
+            ],
+            "tags": _tags(ECS_CLUSTER),
+        },
+        {"arn": True, "id": True},
+        {},
+    )
+    add(
+        "aws_ecs_task_definition.app",
+        "aws_ecs_task_definition",
+        {
+            "family": f"{PREFIX}-api",
+            "requires_compatibilities": ["FARGATE"],
+            "network_mode": "awsvpc",
+            "cpu": "512",
+            "memory": "1024",
+            "runtime_platform": [{"operating_system_family": "LINUX", "cpu_architecture": "X86_64"}],
+            "volume": [{"name": "app-data"}, {"name": "tmp"}],
+            "tags": _tags(f"{PREFIX}-api"),
+        },
+        {
+            "arn": True,
+            "arn_without_revision": True,
+            "id": True,
+            "revision": True,
+            "container_definitions": True,
+            "execution_role_arn": True,
+            "task_role_arn": True,
+            "enable_fault_injection": True,
+        },
+        {
+            "execution_role_arn": {"references": ["aws_iam_role.ecs_execution.arn", "aws_iam_role.ecs_execution"]},
+            "task_role_arn": {"references": ["aws_iam_role.ecs_task.arn", "aws_iam_role.ecs_task"]},
+            "container_definitions": {
+                "references": [
+                    "local.ecs_image_uri",
+                    "local.dynamodb_table_name",
+                    "aws_secretsmanager_secret.jwt_signing_key.arn",
+                    "aws_secretsmanager_secret.auth_account_hmac_key.arn",
+                ]
+            },
         },
     )
     add(

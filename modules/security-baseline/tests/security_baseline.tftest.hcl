@@ -17,6 +17,28 @@ override_resource {
 }
 
 override_resource {
+  target = aws_kms_key.ecs
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/77777777-7777-7777-7777-777777777777"
+    key_id = "77777777-7777-7777-7777-777777777777"
+  }
+}
+
+override_resource {
+  target = aws_iam_role.ecs_execution
+  values = {
+    arn = "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-execution"
+  }
+}
+
+override_resource {
+  target = aws_iam_role.ecs_task
+  values = {
+    arn = "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-task"
+  }
+}
+
+override_resource {
   target = aws_kms_key.dynamodb
   values = {
     arn    = "arn:aws:kms:us-east-1:111122223333:key/66666666-6666-6666-6666-666666666666"
@@ -289,6 +311,10 @@ run "kms_keys_rotate_annually" {
     condition     = aws_kms_key.dynamodb.enable_key_rotation == true
     error_message = "DynamoDB CMK must enable key rotation"
   }
+  assert {
+    condition     = aws_kms_key.ecs.enable_key_rotation == true
+    error_message = "ECS CMK must enable key rotation"
+  }
 }
 
 run "kms_key_policies_never_allow_aws_wildcard_principal" {
@@ -296,7 +322,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
 
   assert {
     condition = alltrue(flatten([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy)] : [
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy), jsondecode(aws_kms_key.ecs.policy)] : [
         for s in key.Statement : (
           !can(s.Principal) ? true :
           try(s.Principal.AWS, null) == null ? true :
@@ -308,7 +334,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
   }
   assert {
     condition = alltrue([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy)] : alltrue([
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy), jsondecode(aws_kms_key.ecs.policy)] : alltrue([
         for s in key.Statement : !(try(s.Principal == "*", false))
       ])
     ])
@@ -1357,4 +1383,240 @@ run "ecs_task_role_policy_dynamodb_only" {
     ]) == "fleetsec-staging-rate-limits"
     error_message = "DynamoDB CMK key policy must restrict decryption to the rate limit table"
   }
+}
+
+# ---- ECS cluster, task definition and log groups ---------------------------------------------
+
+run "ecs_log_groups_encrypted" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for lg in [aws_cloudwatch_log_group.ecs_app, aws_cloudwatch_log_group.ecs_exec] :
+      lg.kms_key_id == aws_kms_key.logs.arn && lg.retention_in_days == 365
+    ])
+    error_message = "ECS log groups must be encrypted with the logs CMK and retained 365 days"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.ecs_app.name == "/fleetsec-staging/ecs/app"
+    error_message = "ECS task log group name mismatch"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.ecs_exec.name == "/fleetsec-staging/ecs/exec"
+    error_message = "ECS Exec log group name mismatch"
+  }
+}
+
+run "ecs_cluster_configuration" {
+  command = apply
+
+  assert {
+    condition     = aws_ecs_cluster.main.name == "fleetsec-staging-cluster"
+    error_message = "ECS cluster name mismatch"
+  }
+  assert {
+    condition     = anytrue([for s in aws_ecs_cluster.main.setting : s.name == "containerInsights" && s.value == "enabled"])
+    error_message = "ECS cluster must enable Container Insights"
+  }
+  assert {
+    condition     = aws_ecs_cluster.main.configuration[0].managed_storage_configuration[0].fargate_ephemeral_storage_kms_key_id == aws_kms_key.ecs.arn
+    error_message = "ECS cluster must encrypt Fargate ephemeral storage with the ECS CMK"
+  }
+  assert {
+    condition = (
+      aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].logging == "OVERRIDE" &&
+      aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].kms_key_id == aws_kms_key.ecs.arn &&
+      aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].log_configuration[0].cloud_watch_encryption_enabled == true &&
+      aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].log_configuration[0].cloud_watch_log_group_name == aws_cloudwatch_log_group.ecs_exec.name
+    )
+    error_message = "ECS Exec logging must be enabled and encrypted with the ECS CMK"
+  }
+}
+
+run "ecs_key_policy_fargate_conditions" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.ecs.policy).Statement :
+      s.Principal.Service if s.Sid == "AllowFargateGenerateDataKey"
+    ]) == "fargate.amazonaws.com"
+    error_message = "ECS CMK key policy must allow fargate.amazonaws.com for GenerateDataKeyWithoutPlaintext"
+  }
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_kms_key.ecs.policy).Statement : s.Sid == "AllowFargateGenerateDataKey" ? (
+        s.Action[0] == "kms:GenerateDataKeyWithoutPlaintext" &&
+        s.Condition.StringEquals["kms:EncryptionContext:aws:ecs:clusterAccount"] == "111122223333" &&
+        s.Condition.StringEquals["kms:EncryptionContext:aws:ecs:clusterName"] == "fleetsec-staging-cluster"
+      ) : true
+    ])
+    error_message = "Fargate GenerateDataKeyWithoutPlaintext must be restricted to the cluster encryption context"
+  }
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_kms_key.ecs.policy).Statement : s.Sid == "AllowFargateCreateGrant" ? (
+        s.Action[0] == "kms:CreateGrant" &&
+        s.Condition.StringEquals["kms:EncryptionContext:aws:ecs:clusterAccount"] == "111122223333" &&
+        s.Condition.StringEquals["kms:EncryptionContext:aws:ecs:clusterName"] == "fleetsec-staging-cluster" &&
+        s.Condition["ForAllValues:StringEquals"]["kms:GrantOperations"] == ["Decrypt"]
+      ) : true
+    ])
+    error_message = "Fargate CreateGrant must be restricted to the cluster encryption context and Decrypt"
+  }
+}
+
+run "logs_key_policy_ecs_log_group_contexts" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for pair in [
+        { sid = "AllowCloudWatchLogsEcsApp", arn = "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/app" },
+        { sid = "AllowCloudWatchLogsEcsExec", arn = "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/exec" },
+        { sid = "AllowEcsExecutionRoleLogs", arn = "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/app" },
+        ] : length([
+          for s in jsondecode(aws_kms_key.logs.policy).Statement :
+          s.Sid if s.Sid == pair.sid && s.Condition.ArnEquals["kms:EncryptionContext:aws:logs:arn"] == pair.arn
+      ]) == 1
+    ])
+    error_message = "logs CMK must have one declaration per ECS log group with the exact encryption context"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.logs.policy).Statement :
+      s.Principal.AWS if s.Sid == "AllowEcsExecutionRoleLogs"
+    ]) == "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-execution"
+    error_message = "logs CMK must allow the ECS execution role for its log group"
+  }
+}
+
+run "ecs_task_definition_controls" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_ecs_task_definition.app.family == "fleetsec-staging-api" &&
+      contains(aws_ecs_task_definition.app.requires_compatibilities, "FARGATE") &&
+      aws_ecs_task_definition.app.network_mode == "awsvpc" &&
+      aws_ecs_task_definition.app.cpu == "512" &&
+      aws_ecs_task_definition.app.memory == "1024"
+    )
+    error_message = "ECS task definition must be Fargate awsvpc with cpu 512 and memory 1024"
+  }
+  assert {
+    condition = (
+      aws_ecs_task_definition.app.runtime_platform[0].operating_system_family == "LINUX" &&
+      aws_ecs_task_definition.app.runtime_platform[0].cpu_architecture == "X86_64"
+    )
+    error_message = "ECS task definition must use LINUX X86_64 matching the image built by the repo"
+  }
+  assert {
+    condition     = aws_ecs_task_definition.app.execution_role_arn != aws_ecs_task_definition.app.task_role_arn
+    error_message = "execution and task roles must be different"
+  }
+  assert {
+    condition     = toset([for v in aws_ecs_task_definition.app.volume : v.name]) == toset(["app-data", "tmp"])
+    error_message = "task definition must declare the app-data and tmp ephemeral volumes"
+  }
+  assert {
+    condition = toset([for v in aws_ecs_task_definition.app.volume : v.name]) == toset(["app-data", "tmp"]) && alltrue([
+      for v in aws_ecs_task_definition.app.volume : v.host_path == null && length(v.docker_volume_configuration) == 0 && length(v.efs_volume_configuration) == 0
+    ])
+    error_message = "task volumes must be ephemeral Fargate volumes"
+  }
+}
+
+run "ecs_container_definition_controls" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_ecs_task_definition.app.container_definitions)) == 1
+    error_message = "task definition must define exactly one container"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) :
+      c.name == "app" &&
+      c.image == "111122223333.dkr.ecr.us-east-1.amazonaws.com/fleetsec-staging-api:1.0.0" &&
+      c.essential == true &&
+      c.readonlyRootFilesystem == true &&
+      try(c.privileged, false) == false
+    ])
+    error_message = "container must be non-privileged with a read-only root filesystem and the immutable ECR image"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : anytrue([
+        for pm in c.portMappings : pm.containerPort == 8080
+      ])
+    ])
+    error_message = "container must expose port 8080"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : (
+        toset([for e in c.environment : e.name]) == toset(["RATE_LIMIT_STORE", "DYNAMODB_TABLE", "AWS_REGION", "FLEETSEC_DB"]) &&
+        anytrue([for e in c.environment : e.name == "RATE_LIMIT_STORE" && e.value == "dynamodb"]) &&
+        anytrue([for e in c.environment : e.name == "DYNAMODB_TABLE" && e.value == "fleetsec-staging-rate-limits"]) &&
+        anytrue([for e in c.environment : e.name == "AWS_REGION" && e.value == "us-east-1"]) &&
+        anytrue([for e in c.environment : e.name == "FLEETSEC_DB" && e.value == "/app/data/fleetsec.db"])
+      )
+    ])
+    error_message = "container environment must enable the DynamoDB rate limiter with real code variables only"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : alltrue([
+        for e in c.environment : !contains(["DYNAMODB_SERVICE_URL", "SECRETS_BROKER_CA_URL", "FLEETPAY_API_KEY_URL", "JWT_SIGNING_KEY_URL", "AUTH_ACCOUNT_HMAC_KEY_URL", "FLEETPAY_URL", "DIAG_ALLOWED_HOSTS", "CORS_ALLOWED_ORIGINS", "AUTH_IP_LIMIT"], e.name)
+      ])
+    ])
+    error_message = "task definition must not contain local lab variables"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) :
+      toset([for s in c.secrets : s.name]) == toset(["JWT_SIGNING_KEY", "AUTH_ACCOUNT_HMAC_KEY"]) &&
+      anytrue([for s in c.secrets : s.name == "JWT_SIGNING_KEY" && s.valueFrom == aws_secretsmanager_secret.jwt_signing_key.arn]) &&
+      anytrue([for s in c.secrets : s.name == "AUTH_ACCOUNT_HMAC_KEY" && s.valueFrom == aws_secretsmanager_secret.auth_account_hmac_key.arn])
+    ])
+    error_message = "container secrets must use valueFrom with the two application secret ARNs"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : toset([
+        for m in c.mountPoints : "${m.sourceVolume}:${m.containerPath}"
+      ]) == toset(["app-data:/app/data", "tmp:/tmp"])
+    ])
+    error_message = "container must mount /app/data and /tmp as writable ephemeral volumes"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) :
+      c.logConfiguration.logDriver == "awslogs" &&
+      c.logConfiguration.options["awslogs-group"] == "/fleetsec-staging/ecs/app" &&
+      c.logConfiguration.options["awslogs-region"] == "us-east-1"
+    ])
+    error_message = "container must log to the encrypted ECS task log group through awslogs"
+  }
+}
+
+run "rejects_latest_image_tag" {
+  command = plan
+
+  variables {
+    image_tag = "latest"
+  }
+
+  expect_failures = [var.image_tag]
+}
+
+run "rejects_invalid_image_tag" {
+  command = plan
+
+  variables {
+    image_tag = "not a tag"
+  }
+
+  expect_failures = [var.image_tag]
 }

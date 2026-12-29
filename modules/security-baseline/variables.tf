@@ -97,3 +97,14 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "image_tag" {
+  description = "Immutable ECR image tag referenced by the ECS task definition. Must not be latest."
+  type        = string
+  default     = "1.0.0"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", var.image_tag)) && var.image_tag != "latest"
+    error_message = "image_tag must be a non-empty immutable tag (letters, digits, '.', '_' or '-') and must not be latest."
+  }
+}

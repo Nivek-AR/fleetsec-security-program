@@ -1,0 +1,131 @@
+# ECS cluster and Fargate task definition WITHOUT a service: the ECS service (and its
+# platform_version, ALB target group, ingress from the ALB and TRUSTED_PROXY_NETWORKS /
+# FORWARDED_HEADERS_LIMIT) is block 4b-2. The service must use a Fargate platform version
+# compatible with the cluster ephemeral storage CMK (platform version 1.4.0 or later).
+#
+# SQLite limitation: the application keeps using SQLite inside the task with an ephemeral
+# volume at /app/data. One task is planned, there is no shared persistence between tasks and
+# the application data is lost when the task restarts. Migrating the app to PostgreSQL (RDS,
+# created without an application consumer) is tracked in the block 4 backlog.
+
+resource "aws_cloudwatch_log_group" "ecs_app" {
+  name              = local.ecs_task_log_group_name
+  retention_in_days = 365
+  kms_key_id        = aws_kms_key.logs.arn
+  tags              = merge(local.block4b_tags, { Name = local.ecs_task_log_group_name })
+}
+
+resource "aws_cloudwatch_log_group" "ecs_exec" {
+  name              = local.ecs_exec_log_group_name
+  retention_in_days = 365
+  kms_key_id        = aws_kms_key.logs.arn
+  tags              = merge(local.block4b_tags, { Name = local.ecs_exec_log_group_name })
+}
+
+resource "aws_ecs_cluster" "main" {
+  name = local.ecs_cluster_name
+
+  setting {
+    name  = "containerInsights"
+    value = "enabled"
+  }
+
+  # ECS Exec logging and channel encryption are configured to satisfy Checkov CKV_AWS_223
+  # and CKV_AWS_224 without skips. Managed storage encrypts Fargate ephemeral storage with
+  # the ECS CMK; its key policy allows fargate.amazonaws.com with the cluster encryption
+  # context (kms:EncryptionContext:aws:ecs:clusterAccount / clusterName).
+  configuration {
+    execute_command_configuration {
+      logging    = "OVERRIDE"
+      kms_key_id = aws_kms_key.ecs.arn
+
+      log_configuration {
+        cloud_watch_log_group_name     = aws_cloudwatch_log_group.ecs_exec.name
+        cloud_watch_encryption_enabled = true
+      }
+    }
+
+    managed_storage_configuration {
+      fargate_ephemeral_storage_kms_key_id = aws_kms_key.ecs.arn
+    }
+  }
+
+  tags = merge(local.block4b_tags, { Name = local.ecs_cluster_name })
+}
+
+resource "aws_ecs_task_definition" "app" {
+  family                   = "${var.name_prefix}-api"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = "512"
+  memory                   = "1024"
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+  task_role_arn            = aws_iam_role.ecs_task.arn
+
+  # The image built by docker/Dockerfile.secure is a linux/amd64 image (mcr.microsoft.com
+  # .NET 10 base images built on amd64 CI runners), so the runtime platform is X86_64.
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "X86_64"
+  }
+
+  # Ephemeral Fargate volumes: /app/data for the SQLite database and /tmp for the .NET
+  # runtime temporary files. The image declares both paths as VOLUME so the non-root app
+  # user owns the mounted volumes.
+  volume {
+    name = "app-data"
+  }
+
+  volume {
+    name = "tmp"
+  }
+
+  container_definitions = jsonencode([
+    {
+      name                   = "app"
+      image                  = local.ecs_image_uri
+      essential              = true
+      readonlyRootFilesystem = true
+      privileged             = false
+
+      portMappings = [
+        {
+          containerPort = 8080
+          hostPort      = 8080
+          protocol      = "tcp"
+        }
+      ]
+
+      # Real code environment variables that enable the shared DynamoDB rate limiter.
+      # No local lab variables (no DYNAMODB_SERVICE_URL, no broker URLs, no *-sim hosts).
+      environment = [
+        { name = "RATE_LIMIT_STORE", value = "dynamodb" },
+        { name = "DYNAMODB_TABLE", value = local.dynamodb_table_name },
+        { name = "AWS_REGION", value = var.aws_region },
+        { name = "FLEETSEC_DB", value = "/app/data/fleetsec.db" },
+      ]
+
+      secrets = [
+        { name = "JWT_SIGNING_KEY", valueFrom = aws_secretsmanager_secret.jwt_signing_key.arn },
+        { name = "AUTH_ACCOUNT_HMAC_KEY", valueFrom = aws_secretsmanager_secret.auth_account_hmac_key.arn },
+      ]
+
+      mountPoints = [
+        { sourceVolume = "app-data", containerPath = "/app/data", readOnly = false },
+        { sourceVolume = "tmp", containerPath = "/tmp", readOnly = false },
+      ]
+
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.ecs_app.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "app"
+        }
+      }
+    }
+  ])
+
+  tags       = merge(local.block4b_tags, { Name = "${var.name_prefix}-api" })
+  depends_on = [aws_cloudwatch_log_group.ecs_app]
+}
