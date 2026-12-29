@@ -1,0 +1,33 @@
+locals {
+  logs_bucket_name    = "${var.name_prefix}-logs"
+  flow_log_group_name = "/${var.name_prefix}/vpc-flow-logs"
+  trail_name          = "${var.name_prefix}-trail"
+  flow_logs_role_name = "${var.name_prefix}-vpc-flow-logs"
+
+  # ARNs are built from validated inputs so policy documents are fully known at plan time.
+  logs_bucket_arn    = "arn:aws:s3:::${local.logs_bucket_name}"
+  flow_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.flow_log_group_name}"
+  trail_arn          = "arn:aws:cloudtrail:${var.aws_region}:${var.account_id}:trail/${local.trail_name}"
+  flow_logs_role_arn = "arn:aws:iam::${var.account_id}:role/${local.flow_logs_role_name}"
+  account_root_arn   = "arn:aws:iam::${var.account_id}:root"
+  logs_service_arn   = "arn:aws:logs:${var.aws_region}:${var.account_id}:*"
+  flow_log_arn_scope = "arn:aws:ec2:${var.aws_region}:${var.account_id}:vpc-flow-log/*"
+  # Exact trail ARN for the CloudTrail encryption context. The two legitimate ARN
+  # wildcard patterns are the Flow Logs trust policy suffix (vpc-flow-log/*) and the
+  # vended log delivery source scope (arn:aws:logs:<region>:<account>:*); the key
+  # policy Resource "*" is KMS key semantics, not an ARN wildcard pattern.
+  cloudtrail_context = local.trail_arn
+  logs_endpoint      = "logs.${var.aws_region}.amazonaws.com"
+
+  subnet_count = length(var.az_ids)
+
+  common_tags = merge(
+    {
+      Project     = "fleetsec"
+      ManagedBy   = "terraform"
+      Environment = var.name_prefix
+      Block       = "4a"
+    },
+    var.tags
+  )
+}
