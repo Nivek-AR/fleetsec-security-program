@@ -34,9 +34,12 @@ class TerraformGateTests(unittest.TestCase):
         self.assertEqual(
             result["wildcard_exceptions_used"],
             {
+                "iam-ecs-ecr-authorization-token": 1,
+                "iam-ecs-log-streams": 1,
                 "iam-flow-logs-describe-groups": 1,
                 "iam-flow-logs-log-streams": 1,
                 "kms-key-administration": 2,
+                "kms-key-administration-4b": 5,
                 "s3-cloudtrail-write": 1,
                 "s3-deny-insecure-transport": 1,
                 "s3-vended-logs-delivery-write": 1,
@@ -282,7 +285,13 @@ class TerraformGateTests(unittest.TestCase):
             blocking=[],
             complete=True,
             errors=result["errors"],
-            metadata={"status": "clean", "resources_checked": result["resources_checked"]},
+            metadata={
+                "status": "clean",
+                "resources_checked": result["resources_checked"],
+                "policy_source": "base-trusted",
+                "gate_policy_source": "base",
+                "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []},
+            },
         )
         self.assertIs(
             evaluate_core.validate_trusted_report({"tool": "terraform-gate"}, report, "a" * 40, self.policy),

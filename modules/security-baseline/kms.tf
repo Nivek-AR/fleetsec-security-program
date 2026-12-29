@@ -135,6 +135,209 @@ locals {
           }
         }
       },
+      {
+        # Amazon CloudWatch Logs User Guide - Encrypt log data in CloudWatch Logs using AWS KMS
+        # (Condition: kms:EncryptionContext:aws:logs:arn restricted to the RDS PostgreSQL log group).
+        Sid       = "AllowCloudWatchLogsRds"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.rds_log_group_arn
+          }
+        }
+      },
+      {
+        # One statement per log group with the exact encryption context of the ECS task log group.
+        Sid       = "AllowCloudWatchLogsEcsApp"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.ecs_task_log_group_arn
+          }
+        }
+      },
+      {
+        # One statement per log group with the exact encryption context of the ECS Exec log group.
+        Sid       = "AllowCloudWatchLogsEcsExec"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.ecs_exec_log_group_arn
+          }
+        }
+      },
+      {
+        # CloudWatch Logs User Guide - permissions on the calling IAM principal: the ECS
+        # execution role that writes awslogs needs KMS use via logs.<region>.amazonaws.com,
+        # restricted to the exact ECS task log group encryption context.
+        Sid       = "AllowEcsExecutionRoleLogs"
+        Effect    = "Allow"
+        Principal = { AWS = local.ecs_execution_role_arn }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = local.logs_endpoint
+          }
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.ecs_task_log_group_arn
+          }
+        }
+      },
+    ]
+  })
+
+  # RDS customer managed key policy. AWS KMS Developer Guide - Default key policy:
+  # the account root principal with kms:* is the default policy statement that lets the
+  # account delegate key permissions through IAM policies; it does not itself restrict key
+  # use. No root-principal kms:ViaService statement is kept here because it would duplicate
+  # that kms:* administration. RDS' own guidance (Amazon RDS User Guide - AWS KMS key
+  # management) requires the calling user to hold kms:CreateGrant and kms:DescribeKey and
+  # lets IAM policies restrict them (for example with kms:ViaService rds.<region>.amazonaws.com).
+  # Effective restrictions therefore belong to the IAM policies of the principals that
+  # create or use RDS resources.
+  rds_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration4b"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+    ]
+  })
+  # Secrets Manager customer managed key policy. AWS KMS Developer Guide - Default key
+  # policy: the account root with kms:* delegates key permissions to IAM policies and adds
+  # no restriction by itself. Secrets Manager User Guide - Secret encryption and decryption
+  # (Permissions for the KMS key) notes that kms:ViaService and the SecretARN encryption
+  # context can be used in IAM or key policies; the effective restriction for this module
+  # is the ECS execution role IAM policy AllowDecryptAppSecretsCmk, which scopes
+  # kms:Decrypt to kms:ViaService secretsmanager.<region>.amazonaws.com and the two secret
+  # ARNs. No root-principal kms:ViaService statement is kept here because it would only
+  # duplicate the root kms:* administration.
+  secrets_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration4b"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+    ]
+  })
+  # ECR customer managed key policy. Amazon ECR User Guide - Encryption at rest
+  # (Required IAM permissions when using a customer managed key) states the key policy must
+  # allow all AWS KMS actions for the account root; it is the default root kms:* policy that
+  # delegates permissions to IAM policies. No root-principal kms:ViaService statement is kept
+  # here because it would duplicate the root kms:* administration; any effective restriction
+  # (for example kms:ViaService ecr.<region>.amazonaws.com) belongs to the IAM policy of the
+  # principal that pushes or pulls images.
+  ecr_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration4b"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+    ]
+  })
+  # DynamoDB customer managed key policy. AWS KMS Developer Guide - Default key policy:
+  # the account root with kms:* delegates key permissions to IAM policies; no root
+  # kms:ViaService statement is kept because it would only duplicate that administration.
+  # The effective restriction for the application is AllowTaskRoleTableUse, bound to the
+  # ECS task role only: DynamoDB accesses an encrypted table with kms:Decrypt on behalf of
+  # the calling principal (Amazon DynamoDB Developer Guide - DynamoDB encryption at rest
+  # usage notes, "Key policy for a customer managed key" and CloudTrail Decrypt event).
+  # DynamoDB sends aws:dynamodb:tableName and aws:dynamodb:subscriberId (account ID) as the
+  # encryption context ("DynamoDB encryption context") and kms:ViaService restricts the
+  # request to dynamodb.<region>.amazonaws.com.
+  dynamodb_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration4b"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "AllowTaskRoleTableUse"
+        Effect    = "Allow"
+        Principal = { AWS = local.ecs_task_role_arn }
+        Action    = ["kms:Decrypt"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:ViaService"                                  = local.dynamodb_endpoint
+            "kms:EncryptionContext:aws:dynamodb:tableName"    = local.dynamodb_table_name
+            "kms:EncryptionContext:aws:dynamodb:subscriberId" = var.account_id
+          }
+        }
+      },
+    ]
+  })
+  # ECS Fargate ephemeral storage customer managed key policy. Amazon ECS Developer Guide -
+  # Create an encryption key for Fargate ephemeral storage (fargate-create-storage-key.html):
+  # fargate.amazonaws.com requires kms:GenerateDataKeyWithoutPlaintext and kms:CreateGrant,
+  # both restricted with the cluster encryption context (aws:ecs:clusterAccount and
+  # aws:ecs:clusterName) and the grant restricted to Decrypt with
+  # ForAllValues:StringEquals kms:GrantOperations. No Principal AWS "*".
+  ecs_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration4b"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "AllowFargateGenerateDataKey"
+        Effect    = "Allow"
+        Principal = { Service = "fargate.amazonaws.com" }
+        Action    = ["kms:GenerateDataKeyWithoutPlaintext"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:EncryptionContext:aws:ecs:clusterAccount" = var.account_id
+            "kms:EncryptionContext:aws:ecs:clusterName"    = local.ecs_cluster_name
+          }
+        }
+      },
+      {
+        Sid       = "AllowFargateCreateGrant"
+        Effect    = "Allow"
+        Principal = { Service = "fargate.amazonaws.com" }
+        Action    = ["kms:CreateGrant"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:EncryptionContext:aws:ecs:clusterAccount" = var.account_id
+            "kms:EncryptionContext:aws:ecs:clusterName"    = local.ecs_cluster_name
+          }
+          "ForAllValues:StringEquals" = {
+            "kms:GrantOperations" = ["Decrypt"]
+          }
+        }
+      },
     ]
   })
 }
@@ -163,4 +366,69 @@ resource "aws_kms_key" "logs" {
 resource "aws_kms_alias" "logs" {
   name          = "alias/${var.name_prefix}-logs"
   target_key_id = aws_kms_key.logs.key_id
+}
+
+resource "aws_kms_key" "rds" {
+  description             = "${var.name_prefix} RDS PostgreSQL, master secret and Performance Insights CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.rds_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-rds" })
+}
+
+resource "aws_kms_alias" "rds" {
+  name          = "alias/${var.name_prefix}-rds"
+  target_key_id = aws_kms_key.rds.key_id
+}
+
+resource "aws_kms_key" "secrets" {
+  description             = "${var.name_prefix} application secrets CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.secrets_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-secrets" })
+}
+
+resource "aws_kms_alias" "secrets" {
+  name          = "alias/${var.name_prefix}-secrets"
+  target_key_id = aws_kms_key.secrets.key_id
+}
+
+resource "aws_kms_key" "ecr" {
+  description             = "${var.name_prefix} ECR repository CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.ecr_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-ecr" })
+}
+
+resource "aws_kms_alias" "ecr" {
+  name          = "alias/${var.name_prefix}-ecr"
+  target_key_id = aws_kms_key.ecr.key_id
+}
+
+resource "aws_kms_key" "dynamodb" {
+  description             = "${var.name_prefix} DynamoDB rate limit table CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.dynamodb_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-dynamodb" })
+}
+
+resource "aws_kms_alias" "dynamodb" {
+  name          = "alias/${var.name_prefix}-dynamodb"
+  target_key_id = aws_kms_key.dynamodb.key_id
+}
+
+resource "aws_kms_key" "ecs" {
+  description             = "${var.name_prefix} ECS cluster and Fargate ephemeral storage CMK (block 4b)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.ecs_key_policy
+  tags                    = merge(local.block4b_tags, { Name = "${var.name_prefix}-ecs" })
+}
+
+resource "aws_kms_alias" "ecs" {
+  name          = "alias/${var.name_prefix}-ecs"
+  target_key_id = aws_kms_key.ecs.key_id
 }

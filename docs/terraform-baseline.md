@@ -1,14 +1,18 @@
 # Base Terraform del bloque 4a — `modules/security-baseline`
 
-Estado: implementado en la rama del PR 4a (entregable 03, primera parte). **Sin cuenta ni credenciales
-AWS**: nada de este bloque se aplicó en AWS; todo lo que se verifica sin cuenta está listado al final.
+Estado: 4a implementado en el PR 4a y 4b-1 en la rama del PR 4b-1 (entregable 03, primera parte del 4b).
+**Sin cuenta ni credenciales AWS**: nada de este bloque se aplicó en AWS; todo lo que se verifica sin cuenta
+está listado al final.
 
 ## Alcance
 
 4a: KMS para los consumidores del 4a, política de contraseñas IAM, S3, VPC de 3 capas, NACL de data,
-Flow Logs, CloudTrail y el gate de CI. RDS, Secrets Manager, ECS, endpoints, ALB, CloudFront, WAF y
-DynamoDB son del 4b; metric filters/alarmas, Config, GuardDuty, Security Hub y tabla de cumplimiento
-son del 4c.
+Flow Logs, CloudTrail y el gate de CI. 4b-1 (PR 4b-1): RDS PostgreSQL con secreto maestro administrado
+y Database Insights Standard, secretos de la app, ECR, DynamoDB, endpoints privados, SG de endpoints y
+de tareas, IAM de ejecución y de tarea, clúster y task definition ECS sin servicio. 4b-2: ALB, target
+group, servicio ECS (incluido platform_version), CloudFront, WAF, logs de borde,
+TRUSTED_PROXY_NETWORKS/FORWARDED_HEADERS_LIMIT en la task definition, ADR-0002 y evidencia del PR #42.
+metric filters/alarmas, Config, GuardDuty, Security Hub y tabla de cumplimiento son del 4c.
 
 ## Versiones y fijado
 
@@ -35,7 +39,7 @@ Fijado: `required_version = "= 1.17.3"`, `version = "= 6.75.0"`, lockfiles commi
 | `modules/security-baseline/vpc.tf` | VPC, IGW, subredes public/app/data en las AZ de `az_ids`, route tables (sólo la pública tiene ruta a IGW), `aws_default_security_group.default` sin reglas, `aws_network_acl.data` sin reglas (deny all) |
 | `modules/security-baseline/flow_logs.tf` | `aws_cloudwatch_log_group.flow_logs` (CMK, retención), `aws_flow_log.cloudwatch` (rol), `aws_flow_log.s3` (sin rol) |
 | `modules/security-baseline/locals.tf` | ARNs determinísticos desde `account_id`, `aws_region` y `name_prefix` para que las policies queden conocidas en el plan |
-| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 24 pruebas con `mock_provider "aws"` (sin credenciales): cada control, la declaración DescribeKey de CloudTrail con `Resource: "*"` (semántica de key policy de KMS), asociaciones de capa, tablas app/data sin rutas, NACL de data exacta, SG por defecto sin reglas y cada validación variable |
+| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 52 pruebas con `mock_provider "aws"` (sin credenciales): cada control, la declaración DescribeKey de CloudTrail con `Resource: "*"` (semántica de key policy de KMS), asociaciones de capa, tablas app/data sin rutas, NACL de data exacta, SG por defecto sin reglas y cada validación variable |
 | `infra/staging/` | raíz de staging que llama al módulo; sin backend ni data sources |
 
 ## Matriz CMK → consumidores → condiciones
@@ -130,6 +134,296 @@ Decisiones asociadas:
   y `StringEquals aws:SourceArn` del trail; `terraform test` aserta la declaración describir y las
   secciones requeridas.
 
+## RDS PostgreSQL (4b-1)
+
+RDS se crea porque la ficha lo exige; la aplicación sigue en SQLite y **no hay consumidor de aplicación**:
+ninguna tarea ECS lee el secreto maestro de RDS. La NACL de data sigue sin reglas (deny all) y el SG de
+RDS (`aws_security_group.rds`) no tiene reglas de entrada ni de salida.
+
+- Motor `postgres`, versión `18.7`, grupo de parámetros `postgres18` con `rds.force_ssl=1`,
+  `log_connections=1` y `log_statement=ddl`. `log_statement=ddl` es registro mínimo de sentencias, **no**
+  auditoría de operaciones: la auditoría completa (`pgAudit`) y el hecho de que las sentencias DDL pueden
+  contener datos sensibles quedan como limitación en backlog.
+- Clase de instancia `db.m9g.large`: la tabla oficial *Supported DB engines for DB instance classes*
+  (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.DBInstanceClass.Support.html`)
+  lista `db.m9g.large` con *PostgreSQL 13.18 and higher, 14.17 and higher, 15.10 and higher, 16.6 and
+  higher, 17.2 and higher, 18.1 and higher* (18.7 incluida), y *Amazon RDS for PostgreSQL updates*
+  (`https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-versions.html`)
+  confirma *PostgreSQL version 18.7 on Amazon RDS*. Multi-AZ: *Multi-AZ DB instance deployments for
+  Amazon RDS* (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZSingleStandby.html`)
+  documenta PostgreSQL con la tecnología de failover de Amazon y no restringe la clase de instancia para
+  despliegues Multi-AZ DB instance (la restricción por clase documentada es para Multi-AZ DB clusters).
+- `multi_az = true`, `publicly_accessible = false`, `storage_encrypted = true` con la CMK `rds`,
+  `backup_retention_period = 7`, `deletion_protection = true`, `skip_final_snapshot = false` con snapshot
+  final `fleetsec-staging-pg-final`, grupo de subredes solo con las subredes data, `db_subnet_group_name`
+  y `parameter_group_name` referenciados por recurso.
+- Secreto maestro administrado: `manage_master_user_password = true` y
+  `master_user_secret_kms_key_id = aws_kms_key.rds.arn`; `aws_secretsmanager_secret_rotation.rds_master`
+  sobre `aws_db_instance.main.master_user_secret[0].secret_arn` con `automatically_after_days = 30` y sin
+  `rotation_lambda_arn`.
+- Database Insights en modo Standard: `database_insights_mode = "standard"`,
+  `performance_insights_enabled = true`, `performance_insights_kms_key_id = aws_kms_key.rds.arn` y
+  retención por defecto de 7 días (`performance_insights_retention_period = 7`). Fuente: *Turning on the
+  Standard mode of Database Insights for Amazon RDS*
+  (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_DatabaseInsights.TurningOnStandard.html`):
+  `--database-insights-mode standard` + Performance Insights con retención de al menos 7 días y KMS key
+  para cifrar los datos de Performance Insights. Verificado contra `hashicorp/aws = 6.75.0` (esquema del
+  provider) y con CKV_AWS_353 y CKV_AWS_354 pasando sin skip.
+- Resto de atributos que Checkov exige, corregidos sin skip: IAM database authentication
+  (`CKV_AWS_161`), exportación de logs `postgresql` (`CKV_AWS_129`), monitoreo mejorado con intervalo de
+  60 s y rol `fleetsec-staging-rds-monitoring` con `AmazonRDSEnhancedMonitoringRole` (`CKV_AWS_118`),
+  upgrades menores automáticos (`CKV_AWS_226`), CA `rds-ca-rsa2048-g1` (`CKV_AWS_211`), snapshot con tags
+  (`copy_tags_to_snapshot`). Log group `/aws/rds/instance/fleetsec-staging-pg/postgresql` con retención de
+  365 días y cifrado con la CMK `logs`.
+- Rol de monitoreo mejorado (`aws_iam_role.rds_monitoring`): trust policy con `Principal Service`
+  exactamente `monitoring.rds.amazonaws.com` (no `rds.amazonaws.com`), `Action sts:AssumeRole`,
+  `StringEquals aws:SourceAccount = <cuenta>` y `ArnEquals aws:SourceArn =
+  arn:aws:rds:us-east-1:<cuenta>:db:fleetsec-staging-pg` (ARN completo de la instancia, misma
+  cuenta). Fuente: *Amazon RDS User Guide — Setting up and enabling Enhanced Monitoring → Protecting
+  against the confused deputy problem*
+  (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Monitoring.OS.Enabling.html#USER_Monitoring.OS.confused-deputy`):
+  documenta el principal confiable `monitoring.rds.amazonaws.com` y recomienda `aws:SourceArn` con el
+  ARN completo del recurso (`arn:aws:rds:<region>:<cuenta>:db:<dbname>`) y `aws:SourceAccount` con
+  la misma cuenta. `rds_log_group_and_monitoring_role` en `security_baseline.tftest.hcl` aserta el
+  principal, los operadores `StringEquals`/`ArnEquals` y los valores exactos de ambas condiciones.
+- CMK `rds` (creada en el commit de RDS, su primer consumidor): rotación anual y key policy con una
+  sola declaración `KeyAdministration4b` (`Principal` raíz de la cuenta, `Action kms:*`, `Resource
+  "*"`, sin `Principal AWS "*"`). Es la política por defecto documentada por AWS KMS: la raíz con
+  `kms:*` **delega** la administración en políticas IAM y no restringe por sí sola el uso de la
+  clave. La restricción efectiva (`kms:ViaService rds.<region>.amazonaws.com`, `kms:CreateGrant` y
+  `kms:DescribeKey`) corresponde a las políticas IAM de los principales que crean o usan recursos
+  RDS; este módulo no crea un consumidor de aplicación para RDS. Fuentes: *AWS KMS Developer Guide —
+  Default key policy* (`https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html`)
+  y *Amazon RDS User Guide — AWS KMS key management*
+  (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html`). No se
+  mantiene una declaración raíz con `kms:ViaService`: duplicaba `kms:*` y no aplicaba una restricción
+  real.
+- Key policy de la CMK `logs`: declaración `AllowCloudWatchLogsRds` propia para el log group de RDS con
+  `ArnEquals kms:EncryptionContext:aws:logs:arn` exacto de ese log group (una declaración por log group).
+  Fuente: `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg`.
+
+## Secretos de la aplicación (4b-1)
+
+Terraform crea `aws_secretsmanager_secret.jwt_signing_key` y
+`aws_secretsmanager_secret.auth_account_hmac_key` (`fleetsec-staging-jwt-signing-key` y
+`fleetsec-staging-auth-account-hmac-key`) cifrados con la CMK `secrets`, **sin
+`aws_secretsmanager_secret_version`**: ningún valor existe en Terraform, en el plan, en el state ni en
+Git. Sin versión los secretos no son utilizables; antes de un primer arranque real los valores de
+`JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` se cargan fuera de banda con un procedimiento controlado
+(`docs/secrets-policy.md`) y nunca entran al repositorio.
+
+- CMK `secrets` (creada en el commit de los secretos, su primer consumidor): rotación anual y key
+  policy con una sola declaración `KeyAdministration4b` (`Principal` raíz, `Action kms:*`,
+  `Resource "*"`, sin `Principal AWS "*"`): política por defecto documentada por AWS KMS que delega
+  la administración en IAM y no restringe por sí sola el uso. La restricción efectiva está en la
+  política IAM del rol de ejecución ECS (`AllowDecryptAppSecretsCmk`): `kms:Decrypt` con
+  `StringEquals kms:ViaService = secretsmanager.us-east-1.amazonaws.com` y
+  `kms:EncryptionContext:SecretARN` exactamente los dos secretos de la app (ver sección IAM de
+  4b-1). Fuentes: *AWS KMS Developer Guide — Default key policy*
+  (`https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html`) y *Secret
+  encryption and decryption in AWS Secrets Manager → Permissions for the KMS key*
+  (`https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-authz`).
+  No se mantiene una declaración raíz con `kms:ViaService`: duplicaba `kms:*` y no aplicaba una
+  restricción real.
+- **Sin rotación automática (aceptación de riesgo documentada, no falso positivo):** rotar
+  `AUTH_ACCOUNT_HMAC_KEY` cambia los hashes de cuenta y rotar `JWT_SIGNING_KEY` invalida las sesiones
+  activas; la rotación automática requiere soporte de versiones de clave en la aplicación (pendiente en
+  backlog). Mientras tanto la rotación es manual, con el procedimiento de `docs/secrets-policy.md`.
+- Skip inline `CKV2_AWS_57` en los dos secretos, con razón, fecha, responsable y referencia
+  (ver tabla de skips).
+
+## ECR (4b-1)
+
+`aws_ecr_repository.api` (`fleetsec-staging-api`): privado, `image_tag_mutability = "IMMUTABLE"`,
+`image_scanning_configuration.scan_on_push = true`, `encryption_configuration` con
+`encryption_type = "KMS"` y `kms_key = aws_kms_key.ecr.arn`, `force_delete = false`. Sin tag mutable
+`latest`: la task definition usa una etiqueta inmutable (`var.image_tag`, validada distinta de `latest`).
+
+- CMK `ecr` (creada en el commit de ECR, su primer consumidor): rotación anual y key policy con una
+  sola declaración `KeyAdministration4b` (`Principal` raíz, `Action kms:*`, `Resource "*"`, sin
+  `Principal AWS "*"`): política por defecto documentada por AWS KMS que delega la administración en
+  IAM y no restringe por sí sola el uso de la clave. La restricción efectiva (`kms:ViaService
+  ecr.<region>.amazonaws.com` y las acciones necesarias) pertenece a las políticas IAM de los
+  principales que publican o descargan imágenes; este PR no crea ese principal. Fuentes: *AWS KMS
+  Developer Guide — Default key policy*
+  (`https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html`) y *Amazon ECR
+  User Guide — Encryption at rest → Required IAM permissions when using a customer managed key*
+  (`https://docs.aws.amazon.com/AmazonECR/latest/userguide/encryption-at-rest.html#encryption-customer-managed-key`).
+  No se mantiene una declaración raíz con `kms:ViaService`: duplicaba `kms:*` y no aplicaba una
+  restricción real.
+
+## DynamoDB (4b-1)
+
+`aws_dynamodb_table.rate_limits` (`fleetsec-staging-rate-limits`), tabla del rate limiter compartido de
+la API: `billing_mode = "PAY_PER_REQUEST"`, `hash_key = "pk"` con un único atributo `pk` tipo `S`,
+TTL en el atributo `ttl`, `point_in_time_recovery.enabled = true`,
+`deletion_protection_enabled = true` y `server_side_encryption` con `enabled = true` y
+`kms_key_arn = aws_kms_key.dynamodb.arn`. El código (`DynamoDbRateLimitStore`) sólo usa `GetItem`,
+`PutItem` y `DeleteItem`, incluidas las escrituras condicionales (`ConditionExpression`).
+
+- CMK `dynamodb` (creada en el commit de DynamoDB, su primer consumidor): rotación anual y key policy
+  con dos declaraciones, sin declaración raíz con `kms:ViaService` (habría duplicado `kms:*` sin
+  restricción efectiva):
+  - `KeyAdministration4b`: `Principal` raíz de la cuenta con `Action kms:*` y `Resource "*"`
+    (política por defecto de AWS KMS que delega la administración en IAM).
+  - `AllowTaskRoleTableUse`: `Principal` exclusivamente el rol de tarea
+    `arn:aws:iam::<cuenta>:role/fleetsec-staging-ecs-task`, `Action` únicamente `kms:Decrypt` (la
+    operación criptográfica que DynamoDB usa en nombre del principal que accede a la tabla; sin
+    `kms:*` ni permisos de aprovisionamiento o administración para el rol de tarea) y
+    `Condition.StringEquals` con `kms:ViaService = dynamodb.us-east-1.amazonaws.com`,
+    `kms:EncryptionContext:aws:dynamodb:tableName = fleetsec-staging-rate-limits` y
+    `kms:EncryptionContext:aws:dynamodb:subscriberId = <cuenta>`. Fuentes: *Amazon DynamoDB Developer
+    Guide — DynamoDB encryption at rest usage notes → Key policy for a customer managed key* y
+    *DynamoDB encryption context*
+    (`https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html#dynamodb-customer-cmk-policy`
+    y `https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html#dynamodb-encryption-context`:
+    los dos campos oficiales son `aws:dynamodb:tableName` con el nombre de la tabla y
+    `aws:dynamodb:subscriberId` con el ID de la cuenta; el evento `Decrypt` identifica al principal
+    que accede a la tabla), y *AWS KMS Developer Guide — Default key policy* y `kms:ViaService`
+    (`https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html`,
+    `https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-via-service`).
+
+## Endpoints privados y grupos de seguridad (4b-1)
+
+Sin NAT: los endpoints privados cubren la funcionalidad. La NACL de data sigue sin reglas (deny all)
+y las subredes app y public mantienen la NACL por defecto de la VPC; el control de acceso lo hacen
+los security groups (documentado, no se presenta la NACL por defecto como control).
+
+- **Endpoints de interfaz:** `ecr.api`, `ecr.dkr`, `logs` y `secretsmanager` (`com.amazonaws.us-east-1.*`),
+  `vpc_endpoint_type = "Interface"`, `private_dns_enabled = true`, `subnet_ids = aws_subnet.app[*].id`
+  y `security_group_ids = [aws_security_group.endpoints.id]`.
+- **Endpoints gateway:** `s3` y `dynamodb`, `vpc_endpoint_type = "Gateway"`, asociados **solo** a
+  `aws_route_table.app.id` (no a la tabla public ni a la data); sus prefix lists son los únicos
+  destinos de salida de prefijos admitidos en el SG de tareas.
+- **SG de endpoints (`fleetsec-staging-endpoints`):** sin reglas inline; única regla
+  `aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks`: TCP 443 con
+  `referenced_security_group_id = aws_security_group.tasks.id`. Sin salida.
+- **SG de tareas (`fleetsec-staging-tasks`):** sin reglas de entrada en este PR (la entrada desde el
+  ALB nace en el 4b-2). Salida **solo** a referencias a SG (`aws_vpc_security_group_egress_rule.tasks_to_endpoints_https`:
+  TCP 443 al SG de endpoints) y a los prefix lists de los gateway endpoints aprobados
+  (`tasks_to_s3_gateway` y `tasks_to_dynamodb_gateway`, `prefix_list_id = aws_vpc_endpoint.<s3|dynamodb>.prefix_list_id`,
+  TCP 443). Sin `0.0.0.0/0`, sin `::/0` y **sin regla de DNS**: AWS documenta que el tráfico hacia el
+  resolver de la VPC (Route 53 Resolver) *no* se puede filtrar con security groups ni network ACLs
+  (*Understanding Amazon DNS → Rules and considerations*,
+  `https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html`: *"You cannot filter
+  traffic to or from the Amazon DNS server using network ACLs or security groups."*). Por eso la
+  ausencia de regla de DNS no es un control contra exfiltración y así se documenta.
+- **SG de RDS (`fleetsec-staging-rds`):** sin reglas de entrada ni de salida (ver sección RDS).
+- **Skip temporal `CKV2_AWS_5` (aprobado, no falso positivo, por secuenciación 4b-1/4b-2):** inline
+  exclusivamente dentro de `aws_security_group.tasks`, con el texto exacto aprobado:
+  `#checkov:skip=CKV2_AWS_5: Temporary staged IaC exception. The task security group is intentionally unattached in PR 4b-1 because the ECS service is out of scope. PR 4b-2 must attach it through the ECS service network_configuration and remove this exception. Owner: Kevin Avilez. Approved: 2026-12-28.`
+  El SG no se adjunta artificialmente a ninguna ENI ni endpoint. **Condición de salida en 4b-2:**
+  asociar el SG a `aws_ecs_service` (`network_configuration`), eliminar el skip, `CKV2_AWS_5` pasando
+  sin skip y los mismos controles de entrada y salida; la evidencia de Checkov 3.4.17 debe mostrar el
+  recurso `SKIPPED` solo por esta excepción, sin ocultar ningún otro hallazgo.
+
+## IAM de ECS (4b-1)
+
+Roles separados `fleetsec-staging-ecs-execution` y `fleetsec-staging-ecs-task`. Ambos confían en
+`ecs-tasks.amazonaws.com` con `sts:AssumeRole` y prevención de confused deputy documentada por AWS
+(*Amazon ECS task IAM role* → trust policy:
+`https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html`):
+`StringEquals aws:SourceAccount = <cuenta>` y `ArnLike aws:SourceArn = arn:aws:ecs:us-east-1:<cuenta>:*`
+(AWS documenta que no se puede especificar un clúster concreto y se usa el comodín de todos los
+clústeres de la cuenta).
+
+- **Rol de ejecución** (`fleetsec-staging-ecs-execution`):
+  - `AllowEcrAuthorizationToken`: `ecr:GetAuthorizationToken` con `Resource "*"` como **única
+    excepción declarada** de wildcard de recurso en una política IAM de este rol (el permiso no admite
+    nivel de recurso; fuente:
+    `https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html`,
+    *Amazon ECR permissions*). Declarada en `wildcard_exceptions` con `expected_uses = 1`.
+  - `AllowEcrRepositoryPull`: `ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`,
+    `ecr:GetDownloadUrlForLayer` sobre el ARN del repositorio `fleetsec-staging-api`.
+  - `AllowEcsTaskLogWrites`: `logs:CreateLogStream`, `logs:PutLogEvents` sobre el log group de la tarea
+    y su sufijo de streams (`{ecs_task_log_group_arn}` y `{ecs_task_log_group_arn}:*`, excepción
+    `iam-ecs-log-streams` con `expected_uses = 1`).
+  - `AllowReadAppSecrets`: `secretsmanager:GetSecretValue` solo sobre los ARN de los dos secretos de la
+    app (por referencia a `aws_secretsmanager_secret.*.arn`).
+  - `AllowDecryptAppSecretsCmk`: `kms:Decrypt` sobre la CMK `secrets` con `StringEquals
+    kms:ViaService = secretsmanager.us-east-1.amazonaws.com` y
+    `kms:EncryptionContext:SecretARN` exactamente los ARN de los dos secretos de la app (fuente:
+    *Secret encryption and decryption in AWS Secrets Manager → Secrets Manager encryption context*,
+    `https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-encryption-context`).
+    Sin permisos sobre otras CMK ni otros secretos y **sin acceso al secreto maestro de RDS**.
+- **Rol de tarea** (`fleetsec-staging-ecs-task`): una sola declaración con `dynamodb:GetItem`,
+  `dynamodb:PutItem` y `dynamodb:DeleteItem` sobre el ARN de la tabla (las escrituras condicionales de
+  `DynamoDbRateLimitStore` usan `PutItem`/`DeleteItem` con `ConditionExpression`). Nada más: el uso de
+  la CMK `dynamodb` desde la tarea se concede en la key policy (`AllowTaskRoleTableUse`) solo al rol
+  de tarea, con `Action` exactamente `kms:Decrypt` y `StringEquals` con
+  `kms:ViaService = dynamodb.us-east-1.amazonaws.com`,
+  `kms:EncryptionContext:aws:dynamodb:tableName = fleetsec-staging-rate-limits` y
+  `kms:EncryptionContext:aws:dynamodb:subscriberId = <cuenta>`; sin `kms:*` ni permisos de
+  aprovisionamiento o administración para el rol de tarea. Fuente: DynamoDB Developer Guide,
+  *DynamoDB encryption at rest usage notes* → *Key policy for a customer managed key* y *DynamoDB
+  encryption context*
+  (`https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html#dynamodb-customer-cmk-policy`,
+  `#dynamodb-encryption-context`).
+
+## ECS: clúster, task definition e imagen (4b-1, sin servicio)
+
+Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group, la entrada desde el ALB,
+`TRUSTED_PROXY_NETWORKS`/`FORWARDED_HEADERS_LIMIT` en la task definition y los logs de borde son del 4b-2.
+
+- **Clúster** `fleetsec-staging-cluster`: Container Insights `enabled` (`CKV_AWS_65`),
+  `managed_storage_configuration` con `fargate_ephemeral_storage_kms_key_id = aws_kms_key.ecs.arn` y
+  bloque `execute_command_configuration` (`logging = "OVERRIDE"`, `kms_key_id = aws_kms_key.ecs.arn`,
+  log group `/fleetsec-staging/ecs/exec` cifrado con la CMK `logs`) que existe únicamente porque
+  Checkov `CKV_AWS_223`/`CKV_AWS_224` lo exigen sin skip. **ECS Exec queda deshabilitado** (no hay
+  servicio en 4b-1; 4b-2 debe crear el servicio con `enable_execute_command = false`, fila B4-12) y
+  no es compatible con `readonlyRootFilesystem`: AWS documenta que el agente SSM necesita un sistema
+  de archivos de contenedor escribible y que hacer el root filesystem de solo lectura con
+  `readonlyRootFilesystem` “isn't supported” (*Amazon ECS Developer Guide — Monitor Amazon ECS
+  containers with ECS Exec → Considerations*,
+  `https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-exec.html`).
+- **CMK `ecs`** (creada en este commit, primer consumidor el clúster/task definition): rotación anual y
+  key policy con `KeyAdministration4b` para la raíz de la cuenta y las dos declaraciones oficiales de
+  Fargate ephemeral storage (`fargate.amazonaws.com`, `kms:GenerateDataKeyWithoutPlaintext` y
+  `kms:CreateGrant` con `StringEquals kms:EncryptionContext:aws:ecs:clusterAccount = <cuenta>` y
+  `StringEquals kms:EncryptionContext:aws:ecs:clusterName = fleetsec-staging-cluster`, y
+  `ForAllValues:StringEquals kms:GrantOperations = ["Decrypt"]`), sin `Principal AWS "*"`. Fuente:
+  *Create an encryption key for Fargate ephemeral storage for Amazon ECS*
+  (`https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-create-storage-key.html`).
+- **Log groups** `/{prefix}/ecs/app` y `/{prefix}/ecs/exec` cifrados con la CMK `logs` y retención de
+  365 días. La key policy de `logs` agrega una declaración por log group con el contexto exacto
+  (`AllowCloudWatchLogsEcsApp`, `AllowCloudWatchLogsEcsExec`) y la declaración del rol de ejecución
+  (`AllowEcsExecutionRoleLogs`, `kms:ViaService = logs.us-east-1.amazonaws.com` + contexto exacto del
+  log group de la tarea).
+- **Task definition** `fleetsec-staging-api`: `requires_compatibilities = ["FARGATE"]`,
+  `network_mode = "awsvpc"`, `cpu = "512"`, `memory = "1024"`, `runtime_platform` LINUX/X86_64 (la
+  imagen que construye `docker/Dockerfile.secure` es linux/amd64), `execution_role_arn` y
+  `task_role_arn` separados, volúmenes efímeros Fargate `app-data` y `tmp`, y un contenedor `app`:
+  - `readonlyRootFilesystem = true`, `privileged = false`, sin `pidMode` host, puerto 8080;
+  - imagen `111122223333.dkr.ecr.us-east-1.amazonaws.com/fleetsec-staging-api:<var.image_tag>` con
+    `image_tag` validada distinta de `latest`;
+  - `environment`: solo variables reales del código para activar el rate limiter compartido
+    (`RATE_LIMIT_STORE=dynamodb`, `DYNAMODB_TABLE=fleetsec-staging-rate-limits`, `AWS_REGION=us-east-1`,
+    `FLEETSEC_DB=/app/data/fleetsec.db`); **ninguna** variable del laboratorio local
+    (`DYNAMODB_SERVICE_URL`, `*_URL`, `DIAG_ALLOWED_HOSTS`, hosts `*-sim`, etc.);
+  - `secrets`: `JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` con `valueFrom` al ARN del recurso
+    `aws_secretsmanager_secret.*.arn` (sin valores);
+  - `mountPoints`: `app-data` en `/app/data` (SQLite) y `tmp` en `/tmp` (temporales de .NET), ambos
+    escribibles;
+  - `logConfiguration` `awslogs` al log group cifrado `/{prefix}/ecs/app`.
+- **Dependencia del 4b-2:** el servicio ECS debe usar una plataforma Fargate compatible con la CMK de
+  almacenamiento efímero del clúster (Fargate ephemeral storage con customer managed key requiere
+  `platform_version` 1.4.0 o posterior; fuente:
+  `https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-storage.html` y
+  `fargate-create-storage-key.html`). El SG de tareas se adjunta ahí al `aws_ecs_service` y se retira el
+  skip `CKV2_AWS_5`.
+- **Imagen no root con volúmenes escribibles:** `docker/Dockerfile.secure` crea `/app/data` y `/tmp`
+  con `chown "$APP_UID"` y declara `VOLUME ["/app/data", "/tmp"]`. Sin un `VOLUME` que coincida con el
+  `containerPath`, ECS/Docker monta el volumen efímero como root 0755 y el usuario de la app no puede
+  escribir. La prueba `poc/tests/ecs_task_ephemeral_storage.py` ejecuta la imagen con las mismas
+  restricciones de la task definition (raíz de solo lectura, montajes en `/app/data` y `/tmp`, mismo
+  usuario no root): verifica `GET /api/v1/health/ready` 200, que SQLite crea la base, que una escritura
+  real por la API la reescribe, que el usuario crea/reescribe/borra los archivos auxiliares de SQLite
+  (`-journal`, `-wal`, `-shm`) y temporales de `/tmp`, que un reinicio borra y recrea la base, y que la
+  raíz es de solo lectura y la base se puede borrar. Evidencia: `evidence/ecs-task-ephemeral-storage.txt`.
+- **Limitación de SQLite:** una sola tarea prevista, sin persistencia compartida, datos de la app
+  efímeros (se pierden al reiniciar la tarea). La migración de la app a PostgreSQL (RDS ya creado sin
+  consumidor) queda en backlog junto con pgAudit y la rotación automática de secretos.
+
 ## Excepciones a wildcards (lista explícita en `.github/security/policy.json` → `terraform_gate.wildcard_exceptions`)
 
 Toda `Action` o `Resource` con `*`/`?` en una policy del plan debe coincidir con una entrada
@@ -152,15 +446,18 @@ IAM:
 
 | Id | Dónde | Wildcard admitido | Condiciones | Fuente |
 |---|---|---|---|---|
-| `kms-key-administration` | key policy, `Sid: KeyAdministration` | `Action: kms:*` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `encrypt-log-data-kms.html#cmk-permissions-lg` |
+| `kms-key-administration` | key policy, `Sid: KeyAdministration` (CMK `s3` y `logs` del 4a) | `Action: kms:*` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `encrypt-log-data-kms.html#cmk-permissions-lg` |
+| `kms-key-administration-4b` | key policy, `Sid: KeyAdministration4b` (CMK `rds`, `secrets`, `ecr`, `dynamodb`, `ecs` del 4b-1) | `Action: kms:*`, `expected_uses = 5` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `key-policy-overview.html#key-policy-elements` |
 | `s3-deny-insecure-transport` | bucket policy, `DenyInsecureTransport` (`Effect: Deny`) | `Action: s3:*` y recursos `bucket`/`bucket/*` | `Bool aws:SecureTransport = false` | `example-bucket-policies.html#example-bucket-policies-use-case-HTTP-HTTPS-1` |
 | `s3-cloudtrail-write` | bucket policy, `AWSCloudTrailWrite` | `Resource: arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*` | `s3:x-amz-acl`, `aws:SourceArn` | `create-s3-bucket-policy-for-cloudtrail.html` |
 | `s3-vended-logs-delivery-write` | bucket policy, `AWSLogDeliveryWrite` | `Resource: arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*` | `s3:x-amz-acl`, `aws:SourceAccount`, `ArnLike aws:SourceArn` | `flow-logs-s3-permissions.html` |
 | `iam-flow-logs-log-streams` | rol de Flow Logs, `AllowLogStreamWrites` | `Resource: <log-group>:*` | ninguna | `flow-logs-iam-role.html` |
 | `iam-flow-logs-describe-groups` | rol de Flow Logs, `AllowDescribeLogGroups` | `Resource: "*"` en política IAM | ninguna (`logs:DescribeLogGroups` no admite recurso) | `flow-logs-iam-role.html` |
+| `iam-ecs-ecr-authorization-token` | rol de ejecución ECS, `AllowEcrAuthorizationToken` | `Resource: "*"` en política IAM para `ecr:GetAuthorizationToken` | ninguna (`ecr:GetAuthorizationToken` no admite recurso) | `task_execution_IAM_role.html` |
+| `iam-ecs-log-streams` | rol de ejecución ECS, `AllowEcsTaskLogWrites` | `Resource: <log-group-ecs-app>:*` en política IAM | ninguna (streams del log group de la tarea) | `task_execution_IAM_role.html` |
 
 Además de `Resource: "*"` en key policies (semántica de KMS, documentada aparte y no un patrón de
-ARN), los únicos patrones de ARN con wildcard admitidos en condiciones son dos, y solo se aceptan si
+ARN), los únicos patrones de ARN con wildcard admitidos en condiciones son tres, y solo se aceptan si
 la **declaración completa** coincide con su contexto oficial (Effect, Principal, Action, Resource y
 Condition; el `Sid` es una etiqueta y no se valida). Las condiciones deben ser exactamente las
 documentadas: mismos operadores y claves, sin claves extra y con un solo valor en
@@ -171,7 +468,15 @@ documentadas: mismos operadores y claves, sin claves extra y con un solo valor e
    exactamente `sts:AssumeRole`, sin `Resource`, el patrón en `ArnLike aws:SourceArn` y
    `StringEquals aws:SourceAccount` = cuenta del plan. Fuente:
    `https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html`.
-2. **`arn:aws:logs:<región>:<cuenta>:*`** (región y cuenta del plan), solo en `ArnLike
+2. **`arn:aws:ecs:<región>:<cuenta>:*`** (región y cuenta del plan), solo en la trust policy de un
+   rol ECS (`aws_iam_role`, `policy_kind = trust_policy`), con `Effect: Allow`, `Principal Service`
+   exactamente `ecs-tasks.amazonaws.com`, `Action` exactamente `sts:AssumeRole`, sin `Resource`,
+   `StringEquals aws:SourceAccount` = cuenta del plan y `ArnLike aws:SourceArn` = ese patrón; se
+   valida en `validate_condition_arns` y cualquier principal, acción, cuenta o ARN distinto en la
+   trust policy de ECS falla con `ECS_TRUST_POLICY`. AWS documenta que no se puede usar un clúster
+   específico y se usa el comodín de todos los clústeres de la cuenta. Fuente:
+   `https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html`.
+3. **`arn:aws:logs:<región>:<cuenta>:*`** (región y cuenta del plan), solo en `ArnLike
    aws:SourceArn` de declaraciones `Allow` con `Principal Service` exactamente
    `delivery.logs.amazonaws.com` y `StringEquals aws:SourceAccount` = cuenta del plan, en dos
    contextos:
@@ -242,6 +547,22 @@ El `Deny` de TLS usa `Principal "*"` (no `NotPrincipal`), permitido por el gate 
 | `module.security_baseline.aws_network_acl.data` | `ingress`, `egress` | `ingress`/`egress` ausentes de la configuración | NACL de data sin reglas (deny all) |
 | `module.security_baseline.aws_iam_role.flow_logs` | `managed_policy_arns` | `managed_policy_arns` ausente de la configuración | sin políticas administradas adjuntas |
 
+Además de las tolerancias del 4a, el 4b-1 agrega solo valores desconocidos con referencia exacta al
+recurso que los produce (sin referencias abiertas): CMK `rds`/`secrets`/`ecr`/`dynamodb`/`logs` en RDS,
+sus secretos, log groups, repositorio ECR y tabla DynamoDB; `vpc_security_group_ids`,
+`monitoring_role_arn` y `subnet_ids` de RDS/db subnet group hacia sus recursos del mismo plan;
+`secret_id` de la rotación hacia `aws_db_instance.main.master_user_secret[0].secret_arn`; y, en las
+reglas de SG sueltas, `security_group_id`, `referenced_security_group_id` y `prefix_list_id` hacia el SG
+o el `prefix_list_id` exactos del gateway endpoint. `managed_policy_arns` ausente en los roles de
+monitoreo de RDS y de ECS (políticas adjuntas o inline por recursos propios). La política
+`ecs_execution_secrets` es desconocida en el plan porque contiene los ARN calculados de los
+dos secretos y de la CMK `secrets`, y solo se tolera con la referencia exacta a
+`aws_secretsmanager_secret.jwt_signing_key.arn`, `aws_secretsmanager_secret.auth_account_hmac_key.arn`
+y `aws_kms_key.secrets.arn`. En la task definition, `execution_role_arn`, `task_role_arn` y
+`container_definitions` se toleran con la referencia exacta a `aws_iam_role.ecs_execution.arn`,
+`aws_iam_role.ecs_task.arn` y los dos secretos de la app; los log groups de ECS con
+`aws_kms_key.logs.arn`.
+
 Cualquier otro valor de seguridad desconocido (`after_unknown`) falla con `UNKNOWN_SECURITY_VALUE`.
 
 ## Reglas del gate sobre `plan.json` (`terraform_gate.py`)
@@ -259,9 +580,40 @@ suelta), `DEFAULT_SG_HAS_RULES`, `DEFAULT_SG_MISSING`, `DEFAULT_SG_DUPLICATE`, `
 `PUBLIC_ACCESS_BLOCK_INCOMPLETE`, `KMS_ROTATION_DISABLED`, `S3_BUCKET_MISSING`,
 `S3_VERSIONING_MISSING`, `S3_SSE_MISSING`, `S3_OBJECT_LOCK_MISSING`, `S3_LIFECYCLE_MISSING`,
 `S3_TLS_DENY_MISSING`, `CLOUDTRAIL_HARDENING`, `CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING`,
-`FLOW_LOGS_MISSING`, `SUBNET_TIER_COVERAGE`.
+`FLOW_LOGS_MISSING`, `SUBNET_TIER_COVERAGE`, y en 4b-1: `SG_RULE_CIDR_NOT_ALLOWED` (reglas de SG solo
+hacia referencias a SG o prefix lists de los gateway endpoints aprobados; cualquier CIDR en una regla
+que no sea el 0.0.0.0/0 o ::/0 ya cubierto por `SG_OPEN_WORLD` falla), `SG_RULE_TARGET_NOT_APPROVED`
+(el origen/destino por SG debe resolver a un `aws_security_group`), `SG_RULE_PREFIX_LIST_NOT_APPROVED`
+(la prefix list debe resolver al `prefix_list_id` de un `aws_vpc_endpoint` tipo Gateway de servicio
+aprobado: `s3` o `dynamodb`), `NAT_NOT_ALLOWED` (prohibición de NAT: ningún `aws_nat_gateway`),
+`GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP` (endpoints gateway asociados solo a tablas de ruta Tier app),
+`RDS_SG_HAS_RULES` (el SG de RDS no tiene reglas inline ni recursos de regla sueltos),
+`ECS_TRUST_POLICY` (la trust policy de un rol ECS solo admite `Allow`, `Principal Service ecs-tasks.amazonaws.com`, `Action sts:AssumeRole`, `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn arn:aws:ecs:<region>:<cuenta>:*`; se valida en `validate_condition_arns` para el patrón documentado y rechaza principal, acción, cuenta o ARN distintos) y `SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT` (invariante genérica: toda declaración `Allow` de una trust policy de `aws_iam_role` con `Principal` de servicio exige `StringEquals aws:SourceAccount` exacto igual a la cuenta del plan; los roles de Flow Logs, ECS y monitoreo de RDS cumplen; fixture negativo exacto). Las tres reglas de SG cubren todas las formas de declarar reglas —`aws_security_group` inline, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y `aws_vpc_security_group_egress_rule`—, con un fixture negativo exacto por forma para cada regla.
 
-El gate resuelve cada instancia del plan contra su configuración base (incluidos `count`/`for_each`,
+En CI el job `terraform` prepara la configuración del gate con `gate_policy.py`, ejecutado desde la
+copia de la base `.security-config/.github/security/gate_policy.py` siempre que exista en la base;
+cuando no existe en la base (este PR) se ejecuta desde el head y el reporte registra
+`gate_policy_source=head-bootstrap`. La política de la base es autoritativa para el contenido de la
+política y las entradas nuevas del candidato solo se aceptan como **adiciones estrictas**
+(excepciones de wildcard con id e identidad nuevos, tolerancias para pares dirección/campos no
+cubiertos por la base, variantes nuevas de fixture o superconjunto de reglas esperadas en variantes
+de la base; nada de la base puede modificarse ni eliminarse). Toda excepción agregada exige razón y
+fuente oficial (`https://docs.aws.amazon.com/...` con sección), igual que las de la base.
+`check_base_rules` verifica además que el código candidato del gate reproduzca las reglas esperadas
+por los fixtures negativos de la base y ningún hallazgo en los positivos, pero es una regresión de
+fixtures, no una garantía de procedencia del código: `terraform_gate.py`, el workflow y
+`trusted_config.py` se ejecutan desde el PR (R-07; alcance en B4-05).
+
+El reporte distingue `gate_policy_source` (procedencia de la herramienta que preparó la política) de
+`policy_source` (procedencia de la política): `base-trusted` cuando no hubo adiciones,
+`base-trusted-with-candidate-additions` cuando el candidato agregó excepciones o tolerancias (nunca
+`base-trusted` en ese caso) y `head-candidate` solo si la base no tiene `terraform_gate`. Tanto el
+reporte (`metadata.policy_additions`) como el resumen del job (`GITHUB_STEP_SUMMARY`) listan cada
+adición con id, recurso, acciones y recursos, razón y fuente; las tolerancias listan dirección,
+campos, razón y fuente si existe. El evaluador acepta `base-trusted-with-candidate-additions` y
+rechaza `policy_source=head-candidate` cuando la política base contiene `terraform_gate` (única
+definición cerrada como B4-02). El gate resuelve cada instancia del plan contra su configuración base
+(incluidos `count`/`for_each`,
 índices `[0]`/`[1]`, claves, `count.index`, `each.key`, referencias indexadas y splats) y resuelve
 las referencias de configuración a instancias concretas; nunca empareja por nombre ni por `Tier`, y
 cualquier relación que no pueda resolverse de forma inequívoca falla con `RELATION_UNRESOLVED`. El
@@ -284,13 +636,15 @@ referencia al bucket; existe el public access block de cuenta con los 4 flags; e
 el recurso falta o si cualquier instancia lo incumple.
 
 Fixtures propios (`.github/security/fixtures/terraform-gate/manifest.json` +
-`.github/security/terraform_gate_fixtures.py`): 68 variantes (3 positivas: el plan real con
+`.github/security/terraform_gate_fixtures.py`): 88 variantes (3 positivas: el plan real con
 `Resource: "*"` en las key policies, una excepción con recursos y patrones en orden invertido y
-`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto; 65 negativas,
+`Deny` con `NotAction`/`NotResource`/`NotPrincipal` permitidos con `Statement` objeto; 85 negativas,
 con al menos una por cada regla definida en el gate y conjunto exacto de reglas esperadas, incluidas
-las de contexto exacto de los dos patrones de ARN, `NotAction`/`NotResource`/`NotPrincipal` y forma
-de `Statement`, construidas sobre las direcciones expandidas reales del módulo con dos AZ e
-instancias `[0]` y `[1]`), más la raíz HCL `port-variable` que el CI planea offline: Checkov 3.4.17
+las de contexto exacto de los dos patrones de ARN, `NotAction`/`NotResource`/`NotPrincipal`, forma
+de `Statement`, `SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT` y las tres reglas de SG en las cuatro formas
+de declaración —inline, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y
+`aws_vpc_security_group_egress_rule`—, construidas sobre las direcciones expandidas reales del
+módulo con dos AZ e instancias `[0]` y `[1]`), más la raíz HCL `port-variable` que el CI planea offline: Checkov 3.4.17
 **no** la detecta (0 hallazgos) y el gate la marca `SG_OPEN_WORLD` (el puerto se resuelve a 22 en el
 plan).
 Un test unitario recorre todas las reglas definidas en `terraform_gate.py` y falla si alguna no
@@ -300,6 +654,10 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 
 ## Checkov sobre el Terraform real
 
+- La política de Checkov tiene forma estructurada obligatoria: `unsafe_fixtures` con `file` y
+  `expected_checks`, `safe_fixtures` y `real_terraform_roots` declarado (sin descubrimiento legacy ni
+  compatibilidad transitoria; `run_checkov.py` falla si falta). El job `checkov` ejecuta el runner
+  desde `.security-config/.github/security` (código y política de la base).
 - El runner ejecuta Checkov con todos los checks de AWS (sin `--check`) sobre las raíces declaradas
   (`modules/security-baseline` e `infra/staging`), clasifica cada ejecución en hallazgos / sin
   hallazgos / error, y nunca convierte un error en verde (código de salida inesperado, JSON ausente
@@ -325,6 +683,9 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 | `CKV2_AWS_62` | `aws_s3_bucket.logs` | el bucket recibe entrega de CloudTrail y Flow Logs; las notificaciones de eventos S3 no son parte de 4a | fuera de 4a |
 | `CKV_AWS_252` | `aws_cloudtrail.main` | el topic SNS de CloudTrail es parte de las alarmas del 4c | 4c |
 | `CKV2_AWS_10` | `aws_cloudtrail.main` | integración CloudTrail → CloudWatch Logs y metric filters son del 4c | 4c |
+| `CKV2_AWS_57` | `aws_secretsmanager_secret.jwt_signing_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
+| `CKV2_AWS_57` | `aws_secretsmanager_secret.auth_account_hmac_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
+| `CKV2_AWS_5` | `aws_security_group.tasks` | excepción temporal por secuenciación 4b-1/4b-2 (no falso positivo): el SG de tareas queda sin adjuntar porque el servicio ECS está fuera de alcance; no se adjunta artificialmente a ENI ni endpoint. Responsable Kevin Avilez, aprobado 2026-12-28 | **4b-2:** adjuntar a `aws_ecs_service` (`network_configuration`), eliminar el skip y `CKV2_AWS_5` pasando sin skip con los mismos controles de entrada y salida |
 
 Nota de comportamiento verificado con Checkov 3.4.17: los comentarios `#checkov:skip` en Terraform
 sólo aplican cuando están **dentro** del bloque del recurso (antes del primer atributo); colocados

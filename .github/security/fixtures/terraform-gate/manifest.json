@@ -198,9 +198,10 @@
       "name": "route-nat-app",
       "expect": "fail",
       "expected_rules": [
+        "NAT_NOT_ALLOWED",
         "ROUTE_IN_PRIVATE_TABLE"
       ],
-      "note": "NAT route in an app route table"
+      "note": "route to a NAT gateway in the app route table: NAT is prohibited and private tables have no explicit routes"
     },
     {
       "name": "subnet-data-missing-association",
@@ -352,9 +353,10 @@
       "name": "flow-logs-trust-policy",
       "expect": "fail",
       "expected_rules": [
-        "FLOW_LOGS_TRUST_POLICY"
+        "FLOW_LOGS_TRUST_POLICY",
+        "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
       ],
-      "note": "Flow Logs trust policy with vpc-flow-log/* but without exact aws:SourceAccount"
+      "note": "Flow Logs trust policy without aws:SourceAccount: wildcard context and generic service-principal SourceAccount invariant both fail"
     },
     {
       "name": "default-sg-duplicate",
@@ -545,6 +547,167 @@
         "POLICY_UNPARSEABLE"
       ],
       "note": "Statement is a string instead of object or list of objects"
+    },
+    {
+      "name": "sg-rule-cidr",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_CIDR_NOT_ALLOWED"
+      ],
+      "note": "standalone SG rule with a non-open CIDR instead of a security group or approved prefix list"
+    },
+    {
+      "name": "sg-rule-target-not-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_TARGET_NOT_APPROVED"
+      ],
+      "note": "SG rule referenced_security_group_id points to a VPC endpoint instead of a security group"
+    },
+    {
+      "name": "sg-rule-prefix-list-not-approved",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+      ],
+      "note": "SG rule prefix_list_id points to an interface endpoint instead of an approved gateway endpoint"
+    },
+    {
+      "name": "nat-gateway",
+      "expect": "fail",
+      "expected_rules": [
+        "NAT_NOT_ALLOWED"
+      ],
+      "note": "NAT gateway present in the plan"
+    },
+    {
+      "name": "gateway-endpoint-public-route-table",
+      "expect": "fail",
+      "expected_rules": [
+        "GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP"
+      ],
+      "note": "gateway endpoint associated with the public route table instead of the app route table"
+    },
+    {
+      "name": "rds-sg-with-rules",
+      "expect": "fail",
+      "expected_rules": [
+        "RDS_SG_HAS_RULES"
+      ],
+      "note": "RDS security group with an ingress rule"
+    },
+    {
+      "name": "ecs-trust-other-principal",
+      "expect": "fail",
+      "expected_rules": [
+        "ECS_TRUST_POLICY"
+      ],
+      "note": "ECS task trust policy with a different service principal"
+    },
+    {
+      "name": "ecs-trust-other-account",
+      "expect": "fail",
+      "expected_rules": [
+        "ECS_TRUST_POLICY",
+        "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+      ],
+      "note": "ECS task trust policy with a different aws:SourceAccount: ECS context and generic service-principal SourceAccount invariant both fail"
+    },
+    {
+      "name": "ecs-trust-other-action",
+      "expect": "fail",
+      "expected_rules": [
+        "ECS_TRUST_POLICY"
+      ],
+      "note": "ECS task trust policy with a different action"
+    },
+    {
+      "name": "ecs-trust-other-arn",
+      "expect": "fail",
+      "expected_rules": [
+        "ECS_TRUST_POLICY"
+      ],
+      "note": "ECS task trust policy with a non-wildcard cluster ARN instead of the documented arn:aws:ecs:<region>:<account>:*"
+    },
+    {
+      "name": "service-trust-missing-source-account",
+      "expect": "fail",
+      "expected_rules": [
+        "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+      ],
+      "note": "service-principal trust policy without exact StringEquals aws:SourceAccount"
+    },
+    {
+      "name": "sg-rule-inline-cidr",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_CIDR_NOT_ALLOWED"
+      ],
+      "note": "inline aws_security_group ingress rule with a non-open CIDR instead of a security group or approved prefix list"
+    },
+    {
+      "name": "sg-rule-inline-target-not-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_TARGET_NOT_APPROVED"
+      ],
+      "note": "inline aws_security_group rule security_groups references a gateway endpoint instead of a security group"
+    },
+    {
+      "name": "sg-rule-inline-prefix-list-not-approved",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+      ],
+      "note": "inline aws_security_group rule prefix_list_ids references an interface endpoint instead of an approved gateway endpoint"
+    },
+    {
+      "name": "sg-rule-resource-cidr",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_CIDR_NOT_ALLOWED"
+      ],
+      "note": "aws_security_group_rule with a non-open CIDR instead of a security group or approved prefix list"
+    },
+    {
+      "name": "sg-rule-resource-target-not-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_TARGET_NOT_APPROVED"
+      ],
+      "note": "aws_security_group_rule source_security_group_id references a gateway endpoint instead of a security group"
+    },
+    {
+      "name": "sg-rule-resource-prefix-list-not-approved",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+      ],
+      "note": "aws_security_group_rule prefix_list_ids references an interface endpoint instead of an approved gateway endpoint"
+    },
+    {
+      "name": "sg-rule-ingress-cidr",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_CIDR_NOT_ALLOWED"
+      ],
+      "note": "aws_vpc_security_group_ingress_rule with a non-open CIDR instead of a security group or approved prefix list"
+    },
+    {
+      "name": "sg-rule-ingress-target-not-sg",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_TARGET_NOT_APPROVED"
+      ],
+      "note": "aws_vpc_security_group_ingress_rule referenced_security_group_id points to a gateway endpoint instead of a security group"
+    },
+    {
+      "name": "sg-rule-ingress-prefix-list-not-approved",
+      "expect": "fail",
+      "expected_rules": [
+        "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+      ],
+      "note": "aws_vpc_security_group_ingress_rule prefix_list_id points to an interface endpoint instead of an approved gateway endpoint"
     }
   ],
   "hcl_root": {

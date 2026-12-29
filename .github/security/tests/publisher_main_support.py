@@ -303,7 +303,13 @@ class FakeGitHubAPI:
                     "fixtures": [{"case": "safe.tf", "ok": True}],
                 }
             elif tool == "terraform-gate":
-                metadata = {"status": "clean", "resources_checked": 1}
+                metadata = {
+                    "status": "clean",
+                    "resources_checked": 1,
+                    "policy_source": "base-trusted",
+                    "gate_policy_source": "base",
+                    "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []},
+                }
             elif tool == "expected-detection":
                 metadata = {"cases": [{"ok": True}], "secret_value_printed": False}
             elif tool == "policy-evaluator":

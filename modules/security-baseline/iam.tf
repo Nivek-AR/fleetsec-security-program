@@ -73,3 +73,150 @@ resource "aws_iam_role_policy" "flow_logs" {
   role   = aws_iam_role.flow_logs.id
   policy = local.flow_logs_role_policy
 }
+
+locals {
+  # AWS ECS Developer Guide - Amazon ECS task IAM role / task execution IAM role:
+  # confused deputy prevention with exact aws:SourceAccount and the documented
+  # aws:SourceArn wildcard arn:aws:ecs:<region>:<account>:* (using a specific cluster
+  # is not supported by AWS; the wildcard covers all clusters of the account).
+  ecs_tasks_trust_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "EcsTasksAssumeRole"
+        Effect    = "Allow"
+        Principal = { Service = "ecs-tasks.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = var.account_id
+          }
+          ArnLike = {
+            "aws:SourceArn" = local.ecs_source_arn_scope
+          }
+        }
+      }
+    ]
+  })
+
+  # Base policy with values known at plan time so the gate can validate the single
+  # declared Resource "*" exception (ecr:GetAuthorizationToken) and the log-stream
+  # wildcard. AWS ECS Developer Guide - Task execution IAM role: ECR image pull and
+  # CloudWatch Logs permissions for the awslogs driver.
+  ecs_execution_base_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # ecr:GetAuthorizationToken does not support resource-level permissions: it is
+        # the only declared Resource "*" exception of this role.
+        Sid      = "AllowEcrAuthorizationToken"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = "*"
+      },
+      {
+        Sid    = "AllowEcrRepositoryPull"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:GetDownloadUrlForLayer",
+        ]
+        Resource = [local.ecr_repository_arn]
+      },
+      {
+        Sid      = "AllowEcsTaskLogWrites"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = [local.ecs_task_log_group_arn, "${local.ecs_task_log_group_arn}:*"]
+      },
+    ]
+  })
+
+  # Task role: only the DynamoDB data actions that DynamoDbRateLimitStore really uses
+  # (GetItem, PutItem, DeleteItem, including the conditional PutItem/DeleteItem writes)
+  # on the table ARN. Nothing else; KMS use for the encrypted table is granted in the
+  # DynamoDB CMK key policy (AllowTaskRoleTableUse) with only kms:Decrypt for the task
+  # role and the exact kms:ViaService/aws:dynamodb:tableName/aws:dynamodb:subscriberId
+  # conditions.
+  ecs_task_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "AllowRateLimitTableDataOperations"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:DeleteItem",
+        ]
+        Resource = [local.dynamodb_table_arn]
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role" "ecs_execution" {
+  name               = local.ecs_execution_role_name
+  assume_role_policy = local.ecs_tasks_trust_policy
+  tags               = merge(local.block4b_tags, { Name = local.ecs_execution_role_name })
+}
+
+resource "aws_iam_role_policy" "ecs_execution_base" {
+  name   = "${local.ecs_execution_role_name}-base"
+  role   = aws_iam_role.ecs_execution.id
+  policy = local.ecs_execution_base_policy
+}
+
+resource "aws_iam_role_policy" "ecs_execution_secrets" {
+  name = "${local.ecs_execution_role_name}-secrets"
+  role = aws_iam_role.ecs_execution.id
+
+  # App secrets and CMK decryption. Secret ARNs and the CMK ARN are computed at apply,
+  # so this policy is unknown at plan time; the gate tolerates it only with the exact
+  # references to the two secrets and the secrets CMK. Secrets Manager User Guide -
+  # Secret encryption and decryption: Secrets Manager acts on behalf of the caller;
+  # kms:ViaService restricts use to Secrets Manager and kms:EncryptionContext:SecretARN
+  # restricts decryption to the two application secrets.
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "AllowReadAppSecrets"
+        Effect = "Allow"
+        Action = ["secretsmanager:GetSecretValue"]
+        Resource = [
+          aws_secretsmanager_secret.jwt_signing_key.arn,
+          aws_secretsmanager_secret.auth_account_hmac_key.arn,
+        ]
+      },
+      {
+        Sid      = "AllowDecryptAppSecretsCmk"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = [aws_kms_key.secrets.arn]
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = local.secrets_endpoint
+            "kms:EncryptionContext:SecretARN" = [
+              aws_secretsmanager_secret.jwt_signing_key.arn,
+              aws_secretsmanager_secret.auth_account_hmac_key.arn,
+            ]
+          }
+        }
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role" "ecs_task" {
+  name               = local.ecs_task_role_name
+  assume_role_policy = local.ecs_tasks_trust_policy
+  tags               = merge(local.block4b_tags, { Name = local.ecs_task_role_name })
+}
+
+resource "aws_iam_role_policy" "ecs_task" {
+  name   = "${local.ecs_task_role_name}-policy"
+  role   = aws_iam_role.ecs_task.id
+  policy = local.ecs_task_role_policy
+}

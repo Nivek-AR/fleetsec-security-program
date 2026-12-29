@@ -16,6 +16,81 @@ override_resource {
   }
 }
 
+override_resource {
+  target = aws_kms_key.ecs
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/77777777-7777-7777-7777-777777777777"
+    key_id = "77777777-7777-7777-7777-777777777777"
+  }
+}
+
+override_resource {
+  target = aws_iam_role.ecs_execution
+  values = {
+    arn = "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-execution"
+  }
+}
+
+override_resource {
+  target = aws_iam_role.ecs_task
+  values = {
+    arn = "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-task"
+  }
+}
+
+override_resource {
+  target = aws_kms_key.dynamodb
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/66666666-6666-6666-6666-666666666666"
+    key_id = "66666666-6666-6666-6666-666666666666"
+  }
+}
+
+override_resource {
+  target = aws_kms_key.ecr
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/55555555-5555-5555-5555-555555555555"
+    key_id = "55555555-5555-5555-5555-555555555555"
+  }
+}
+
+override_resource {
+  target = aws_kms_key.secrets
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/44444444-4444-4444-4444-444444444444"
+    key_id = "44444444-4444-4444-4444-444444444444"
+  }
+}
+
+override_resource {
+  target = aws_kms_key.rds
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/33333333-3333-3333-3333-333333333333"
+    key_id = "33333333-3333-3333-3333-333333333333"
+  }
+}
+
+override_resource {
+  target = aws_iam_role.rds_monitoring
+  values = {
+    arn = "arn:aws:iam::111122223333:role/fleetsec-staging-rds-monitoring"
+  }
+}
+
+override_resource {
+  target = aws_db_instance.main
+  values = {
+    arn = "arn:aws:rds:us-east-1:111122223333:db:fleetsec-staging-pg"
+    master_user_secret = [
+      {
+        kms_key_id    = "arn:aws:kms:us-east-1:111122223333:key/33333333-3333-3333-3333-333333333333"
+        secret_arn    = "arn:aws:secretsmanager:us-east-1:111122223333:secret:fleetsec-staging-pg-master-AbCdEf"
+        secret_status = "active"
+      }
+    ]
+  }
+}
+
 variables {
   aws_region                 = "us-east-1"
   account_id                 = "111122223333"
@@ -220,6 +295,26 @@ run "kms_keys_rotate_annually" {
     condition     = aws_kms_key.logs.enable_key_rotation == true
     error_message = "Logs CMK must enable key rotation"
   }
+  assert {
+    condition     = aws_kms_key.rds.enable_key_rotation == true
+    error_message = "RDS CMK must enable key rotation"
+  }
+  assert {
+    condition     = aws_kms_key.secrets.enable_key_rotation == true
+    error_message = "Secrets CMK must enable key rotation"
+  }
+  assert {
+    condition     = aws_kms_key.ecr.enable_key_rotation == true
+    error_message = "ECR CMK must enable key rotation"
+  }
+  assert {
+    condition     = aws_kms_key.dynamodb.enable_key_rotation == true
+    error_message = "DynamoDB CMK must enable key rotation"
+  }
+  assert {
+    condition     = aws_kms_key.ecs.enable_key_rotation == true
+    error_message = "ECS CMK must enable key rotation"
+  }
 }
 
 run "kms_key_policies_never_allow_aws_wildcard_principal" {
@@ -227,7 +322,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
 
   assert {
     condition = alltrue(flatten([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy)] : [
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy), jsondecode(aws_kms_key.ecs.policy)] : [
         for s in key.Statement : (
           !can(s.Principal) ? true :
           try(s.Principal.AWS, null) == null ? true :
@@ -239,7 +334,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
   }
   assert {
     condition = alltrue([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy)] : alltrue([
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy), jsondecode(aws_kms_key.ecs.policy)] : alltrue([
         for s in key.Statement : !(try(s.Principal == "*", false))
       ])
     ])
@@ -644,4 +739,916 @@ run "rejects_invalid_flow_log_retention" {
   }
 
   expect_failures = [var.flow_log_retention_days]
+}
+
+# ---- RDS PostgreSQL, master secret rotation and Database Insights -----------------------------
+
+run "rds_parameter_group_postgres18" {
+  command = apply
+
+  assert {
+    condition     = aws_db_parameter_group.postgres18.family == "postgres18"
+    error_message = "RDS parameter group must use the postgres18 family"
+  }
+  assert {
+    condition = alltrue([
+      for p in [
+        { name = "rds.force_ssl", value = "1" },
+        { name = "log_connections", value = "1" },
+        { name = "log_statement", value = "ddl" },
+        ] : anytrue([
+          for actual in aws_db_parameter_group.postgres18.parameter : actual.name == p.name && actual.value == p.value
+      ])
+    ])
+    error_message = "parameter group must set rds.force_ssl=1, log_connections=1 and log_statement=ddl"
+  }
+  assert {
+    condition     = length(aws_db_parameter_group.postgres18.parameter) == 3
+    error_message = "parameter group must declare exactly the three required parameters"
+  }
+}
+
+run "rds_subnet_group_uses_only_data_subnets" {
+  command = apply
+
+  assert {
+    condition = (
+      length(aws_db_subnet_group.data.subnet_ids) == length(aws_subnet.data) &&
+      alltrue([for id in aws_db_subnet_group.data.subnet_ids : contains(aws_subnet.data[*].id, id)])
+    )
+    error_message = "RDS subnet group must contain only the data tier subnets"
+  }
+}
+
+run "rds_security_group_has_no_rules" {
+  command = apply
+
+  assert {
+    condition     = length(aws_security_group.rds.ingress) == 0
+    error_message = "RDS security group must have no ingress rules"
+  }
+  assert {
+    condition     = length(aws_security_group.rds.egress) == 0
+    error_message = "RDS security group must have no egress rules"
+  }
+}
+
+run "rds_instance_controls" {
+  command = apply
+
+  assert {
+    condition     = aws_db_instance.main.engine == "postgres" && aws_db_instance.main.engine_version == "18.7"
+    error_message = "RDS engine must be PostgreSQL 18.7"
+  }
+  assert {
+    condition     = aws_db_instance.main.instance_class == "db.m9g.large"
+    error_message = "RDS instance class must be db.m9g.large (documented for PostgreSQL 18 and Multi-AZ)"
+  }
+  assert {
+    condition     = aws_db_instance.main.multi_az == true
+    error_message = "RDS must be Multi-AZ"
+  }
+  assert {
+    condition     = aws_db_instance.main.publicly_accessible == false
+    error_message = "RDS must not be publicly accessible"
+  }
+  assert {
+    condition     = aws_db_instance.main.storage_encrypted == true && aws_db_instance.main.kms_key_id == aws_kms_key.rds.arn
+    error_message = "RDS storage must be encrypted with the RDS CMK"
+  }
+  assert {
+    condition     = aws_db_instance.main.backup_retention_period == 7
+    error_message = "RDS backups must be retained for 7 days"
+  }
+  assert {
+    condition     = aws_db_instance.main.deletion_protection == true && aws_db_instance.main.skip_final_snapshot == false
+    error_message = "RDS must enable deletion protection and take a final snapshot"
+  }
+  assert {
+    condition     = aws_db_instance.main.final_snapshot_identifier == "fleetsec-staging-pg-final"
+    error_message = "RDS final snapshot identifier mismatch"
+  }
+  assert {
+    condition     = aws_db_instance.main.manage_master_user_password == true && aws_db_instance.main.master_user_secret_kms_key_id == aws_kms_key.rds.arn
+    error_message = "RDS must manage the master user password with the RDS CMK"
+  }
+  assert {
+    condition     = aws_db_instance.main.db_subnet_group_name == aws_db_subnet_group.data.name
+    error_message = "RDS must use the data subnet group"
+  }
+  assert {
+    condition     = aws_db_instance.main.parameter_group_name == aws_db_parameter_group.postgres18.name
+    error_message = "RDS must use the postgres18 parameter group"
+  }
+  assert {
+    condition = (
+      length(aws_db_instance.main.vpc_security_group_ids) == 1 &&
+      contains(aws_db_instance.main.vpc_security_group_ids, aws_security_group.rds.id)
+    )
+    error_message = "RDS must use only the RDS security group"
+  }
+  assert {
+    condition = (
+      aws_db_instance.main.database_insights_mode == "standard" &&
+      aws_db_instance.main.performance_insights_enabled == true &&
+      aws_db_instance.main.performance_insights_kms_key_id == aws_kms_key.rds.arn &&
+      aws_db_instance.main.performance_insights_retention_period == 7
+    )
+    error_message = "RDS Database Insights Standard requires Performance Insights enabled, encrypted with the RDS CMK, 7-day retention"
+  }
+  assert {
+    condition     = aws_db_instance.main.iam_database_authentication_enabled == true
+    error_message = "RDS IAM database authentication must be enabled (Checkov CKV_AWS_161)"
+  }
+  assert {
+    condition     = contains(aws_db_instance.main.enabled_cloudwatch_logs_exports, "postgresql")
+    error_message = "RDS must export the postgresql logs"
+  }
+  assert {
+    condition     = aws_db_instance.main.monitoring_interval == 60 && aws_db_instance.main.monitoring_role_arn == aws_iam_role.rds_monitoring.arn
+    error_message = "RDS enhanced monitoring must be enabled with the monitoring role"
+  }
+  assert {
+    condition     = aws_db_instance.main.auto_minor_version_upgrade == true
+    error_message = "RDS must enable automatic minor version upgrades"
+  }
+  assert {
+    condition     = aws_db_instance.main.ca_cert_identifier == "rds-ca-rsa2048-g1"
+    error_message = "RDS must use a modern CA certificate"
+  }
+}
+
+run "rds_master_secret_rotation" {
+  command = apply
+
+  assert {
+    condition     = aws_secretsmanager_secret_rotation.rds_master.rotation_rules[0].automatically_after_days == 30
+    error_message = "RDS master secret rotation must be 30 days"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret_rotation.rds_master.rotation_lambda_arn == null
+    error_message = "RDS master secret rotation must not use a rotation Lambda"
+  }
+}
+
+run "rds_log_group_and_monitoring_role" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_group.rds_postgresql.name == "/aws/rds/instance/fleetsec-staging-pg/postgresql"
+    error_message = "RDS log group name mismatch"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.rds_postgresql.kms_key_id == aws_kms_key.logs.arn
+    error_message = "RDS log group must be encrypted with the logs CMK"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.rds_postgresql.retention_in_days == 365
+    error_message = "RDS log group retention must be 365 days"
+  }
+  assert {
+    condition     = length(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement) == 1
+    error_message = "RDS monitoring role trust policy must contain exactly one statement"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Effect == "Allow" &&
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Action == "sts:AssumeRole" &&
+      toset(keys(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Principal)) == toset(["Service"]) &&
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Principal.Service == "monitoring.rds.amazonaws.com"
+    )
+    error_message = "RDS monitoring role must trust only the monitoring.rds.amazonaws.com service principal for sts:AssumeRole"
+  }
+  assert {
+    condition = (
+      toset(keys(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition)) == toset(["ArnEquals", "StringEquals"]) &&
+      toset(keys(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition.StringEquals)) == toset(["aws:SourceAccount"]) &&
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceAccount"] == "111122223333" &&
+      toset(keys(jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition.ArnEquals)) == toset(["aws:SourceArn"]) &&
+      jsondecode(aws_iam_role.rds_monitoring.assume_role_policy).Statement[0].Condition.ArnEquals["aws:SourceArn"] == "arn:aws:rds:us-east-1:111122223333:db:fleetsec-staging-pg"
+    )
+    error_message = "RDS monitoring trust must use StringEquals aws:SourceAccount and ArnEquals aws:SourceArn with the exact account and full DB instance ARN"
+  }
+  assert {
+    condition     = aws_iam_role_policy_attachment.rds_monitoring.policy_arn == "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"
+    error_message = "RDS monitoring role must attach AmazonRDSEnhancedMonitoringRole"
+  }
+}
+
+run "logs_key_policy_rds_log_group_context" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Condition.ArnEquals["kms:EncryptionContext:aws:logs:arn"]
+      if s.Sid == "AllowCloudWatchLogsRds"
+    ]) == "arn:aws:logs:us-east-1:111122223333:log-group:/aws/rds/instance/fleetsec-staging-pg/postgresql"
+    error_message = "logs CMK must allow the RDS log group encryption context only"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Principal.Service
+      if s.Sid == "AllowCloudWatchLogsRds"
+    ]) == "logs.us-east-1.amazonaws.com"
+    error_message = "RDS log group statement must use the CloudWatch Logs service principal"
+  }
+}
+
+run "rds_key_policy_conditions" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_kms_key.rds.policy).Statement) == 1
+    error_message = "RDS CMK key policy must only contain the root administration statement that delegates to IAM"
+  }
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Sid if s.Sid == "KeyAdministration4b"]) == "KeyAdministration4b" &&
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Principal.AWS if s.Sid == "KeyAdministration4b"]) == "arn:aws:iam::111122223333:root" &&
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Action if s.Sid == "KeyAdministration4b"]) == "kms:*" &&
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Resource if s.Sid == "KeyAdministration4b"]) == "*" &&
+      one([for s in jsondecode(aws_kms_key.rds.policy).Statement : s.Effect if s.Sid == "KeyAdministration4b"]) == "Allow"
+    )
+    error_message = "RDS CMK key administration must stay with the account root kms:* default delegation"
+  }
+}
+
+# ---- Application secrets ---------------------------------------------------------------------
+
+run "app_secrets_model" {
+  command = apply
+
+  assert {
+    condition     = aws_secretsmanager_secret.jwt_signing_key.name == "fleetsec-staging-jwt-signing-key"
+    error_message = "JWT signing key secret name mismatch"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret.auth_account_hmac_key.name == "fleetsec-staging-auth-account-hmac-key"
+    error_message = "Account HMAC key secret name mismatch"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret.jwt_signing_key.kms_key_id == aws_kms_key.secrets.arn
+    error_message = "JWT signing key secret must be encrypted with the secrets CMK"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret.auth_account_hmac_key.kms_key_id == aws_kms_key.secrets.arn
+    error_message = "Account HMAC key secret must be encrypted with the secrets CMK"
+  }
+  assert {
+    condition     = strcontains(aws_secretsmanager_secret.jwt_signing_key.description, "Value loaded out of band") && strcontains(aws_secretsmanager_secret.auth_account_hmac_key.description, "Value loaded out of band")
+    error_message = "app secrets must document that the value is loaded out of band"
+  }
+}
+
+run "secrets_key_policy_conditions" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_kms_key.secrets.policy).Statement) == 1
+    error_message = "secrets CMK key policy must only contain the root administration statement that delegates to IAM"
+  }
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Sid if s.Sid == "KeyAdministration4b"]) == "KeyAdministration4b" &&
+      one([for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Principal.AWS if s.Sid == "KeyAdministration4b"]) == "arn:aws:iam::111122223333:root" &&
+      one([for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Action if s.Sid == "KeyAdministration4b"]) == "kms:*" &&
+      one([for s in jsondecode(aws_kms_key.secrets.policy).Statement : s.Resource if s.Sid == "KeyAdministration4b"]) == "*"
+    )
+    error_message = "secrets CMK key administration must stay with the account root kms:* default delegation"
+  }
+}
+
+# ---- ECR repository --------------------------------------------------------------------------
+
+run "ecr_repository_controls" {
+  command = apply
+
+  assert {
+    condition     = aws_ecr_repository.api.name == "fleetsec-staging-api"
+    error_message = "ECR repository name mismatch"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.image_tag_mutability == "IMMUTABLE"
+    error_message = "ECR repository tags must be immutable"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.image_scanning_configuration[0].scan_on_push == true
+    error_message = "ECR repository must scan images on push"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.encryption_configuration[0].encryption_type == "KMS"
+    error_message = "ECR repository must use KMS encryption"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.encryption_configuration[0].kms_key == aws_kms_key.ecr.arn
+    error_message = "ECR repository must be encrypted with the ECR CMK"
+  }
+  assert {
+    condition     = aws_ecr_repository.api.force_delete == false
+    error_message = "ECR repository must not force delete images"
+  }
+}
+
+run "ecr_key_policy_conditions" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_kms_key.ecr.policy).Statement) == 1
+    error_message = "ECR CMK key policy must only contain the root administration statement that delegates to IAM"
+  }
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Sid if s.Sid == "KeyAdministration4b"]) == "KeyAdministration4b" &&
+      one([for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Principal.AWS if s.Sid == "KeyAdministration4b"]) == "arn:aws:iam::111122223333:root" &&
+      one([for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Action if s.Sid == "KeyAdministration4b"]) == "kms:*" &&
+      one([for s in jsondecode(aws_kms_key.ecr.policy).Statement : s.Resource if s.Sid == "KeyAdministration4b"]) == "*"
+    )
+    error_message = "ECR CMK key administration must stay with the account root kms:* default delegation"
+  }
+}
+
+# ---- DynamoDB rate limit table ---------------------------------------------------------------
+
+run "dynamodb_rate_limit_table" {
+  command = apply
+
+  assert {
+    condition     = aws_dynamodb_table.rate_limits.name == "fleetsec-staging-rate-limits"
+    error_message = "DynamoDB table name mismatch"
+  }
+  assert {
+    condition     = aws_dynamodb_table.rate_limits.billing_mode == "PAY_PER_REQUEST"
+    error_message = "DynamoDB table must use PAY_PER_REQUEST"
+  }
+  assert {
+    condition     = aws_dynamodb_table.rate_limits.hash_key == "pk"
+    error_message = "DynamoDB table hash key must be pk"
+  }
+  assert {
+    condition = (
+      length(aws_dynamodb_table.rate_limits.attribute) == 1 &&
+      alltrue([
+        for a in aws_dynamodb_table.rate_limits.attribute : a.name == "pk" && a.type == "S"
+      ])
+    )
+    error_message = "DynamoDB table must declare only the pk String attribute"
+  }
+  assert {
+    condition = alltrue([
+      for t in aws_dynamodb_table.rate_limits.ttl : t.attribute_name == "ttl" && t.enabled == true
+    ])
+    error_message = "DynamoDB table must enable TTL on the ttl attribute"
+  }
+  assert {
+    condition = alltrue([
+      for p in aws_dynamodb_table.rate_limits.point_in_time_recovery : p.enabled == true
+    ])
+    error_message = "DynamoDB table must enable point-in-time recovery"
+  }
+  assert {
+    condition = alltrue([
+      for e in aws_dynamodb_table.rate_limits.server_side_encryption :
+      e.enabled == true && e.kms_key_arn == aws_kms_key.dynamodb.arn
+    ])
+    error_message = "DynamoDB table must be encrypted with the DynamoDB CMK"
+  }
+  assert {
+    condition     = aws_dynamodb_table.rate_limits.deletion_protection_enabled == true
+    error_message = "DynamoDB table must enable deletion protection"
+  }
+}
+
+run "dynamodb_key_policy_conditions" {
+  command = apply
+
+  assert {
+    condition     = toset([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Sid]) == toset(["KeyAdministration4b", "AllowTaskRoleTableUse"])
+    error_message = "DynamoDB CMK key policy must contain only root administration and the task role table-use statement"
+  }
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Principal.AWS if s.Sid == "KeyAdministration4b"]) == "arn:aws:iam::111122223333:root" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Action if s.Sid == "KeyAdministration4b"]) == "kms:*" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Resource if s.Sid == "KeyAdministration4b"]) == "*"
+    )
+    error_message = "DynamoDB CMK key administration must stay with the account root kms:* default delegation"
+  }
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Effect if s.Sid == "AllowTaskRoleTableUse"]) == "Allow" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Principal.AWS if s.Sid == "AllowTaskRoleTableUse"]) == "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-task" &&
+      toset(keys(one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Principal if s.Sid == "AllowTaskRoleTableUse"]))) == toset(["AWS"]) &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Action if s.Sid == "AllowTaskRoleTableUse"]) == ["kms:Decrypt"] &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Resource if s.Sid == "AllowTaskRoleTableUse"]) == "*"
+    )
+    error_message = "DynamoDB CMK AllowTaskRoleTableUse must be restricted to the task role with only kms:Decrypt"
+  }
+  assert {
+    condition = (
+      toset(keys(one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition if s.Sid == "AllowTaskRoleTableUse"]))) == toset(["StringEquals"]) &&
+      toset(keys(one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals if s.Sid == "AllowTaskRoleTableUse"]))) == toset(["kms:ViaService", "kms:EncryptionContext:aws:dynamodb:tableName", "kms:EncryptionContext:aws:dynamodb:subscriberId"]) &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals["kms:ViaService"] if s.Sid == "AllowTaskRoleTableUse"]) == "dynamodb.us-east-1.amazonaws.com" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals["kms:EncryptionContext:aws:dynamodb:tableName"] if s.Sid == "AllowTaskRoleTableUse"]) == "fleetsec-staging-rate-limits" &&
+      one([for s in jsondecode(aws_kms_key.dynamodb.policy).Statement : s.Condition.StringEquals["kms:EncryptionContext:aws:dynamodb:subscriberId"] if s.Sid == "AllowTaskRoleTableUse"]) == "111122223333"
+    )
+    error_message = "DynamoDB CMK AllowTaskRoleTableUse must use StringEquals with kms:ViaService dynamodb and the exact tableName and subscriberId encryption context"
+  }
+}
+
+# ---- Private VPC endpoints and security group rules -----------------------------------------
+
+run "vpc_interface_endpoints" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for ep in [
+        aws_vpc_endpoint.ecr_api,
+        aws_vpc_endpoint.ecr_dkr,
+        aws_vpc_endpoint.logs,
+        aws_vpc_endpoint.secretsmanager,
+      ] :
+      ep.vpc_endpoint_type == "Interface" &&
+      ep.private_dns_enabled == true &&
+      length(ep.subnet_ids) == length(aws_subnet.app) &&
+      alltrue([for id in ep.subnet_ids : contains(aws_subnet.app[*].id, id)]) &&
+      length(ep.security_group_ids) == 1 &&
+      contains(ep.security_group_ids, aws_security_group.endpoints.id)
+    ])
+    error_message = "interface endpoints must use private DNS, app subnets and the endpoints security group"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.ecr_api.service_name == "com.amazonaws.us-east-1.ecr.api"
+    error_message = "ecr.api endpoint service name mismatch"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.ecr_dkr.service_name == "com.amazonaws.us-east-1.ecr.dkr"
+    error_message = "ecr.dkr endpoint service name mismatch"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.logs.service_name == "com.amazonaws.us-east-1.logs"
+    error_message = "logs endpoint service name mismatch"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.secretsmanager.service_name == "com.amazonaws.us-east-1.secretsmanager"
+    error_message = "secretsmanager endpoint service name mismatch"
+  }
+}
+
+run "vpc_gateway_endpoints_app_tables_only" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for ep in [aws_vpc_endpoint.s3, aws_vpc_endpoint.dynamodb] :
+      ep.vpc_endpoint_type == "Gateway" &&
+      length(ep.route_table_ids) == 1 &&
+      contains(ep.route_table_ids, aws_route_table.app.id) &&
+      !contains(ep.route_table_ids, aws_route_table.public.id) &&
+      !contains(ep.route_table_ids, aws_route_table.data.id)
+    ])
+    error_message = "gateway endpoints must be associated only with the app route table"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.s3.service_name == "com.amazonaws.us-east-1.s3"
+    error_message = "s3 gateway endpoint service name mismatch"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.dynamodb.service_name == "com.amazonaws.us-east-1.dynamodb"
+    error_message = "dynamodb gateway endpoint service name mismatch"
+  }
+}
+
+run "security_group_rules_scoped_to_sg_and_gateway_prefix_lists" {
+  command = apply
+
+  assert {
+    condition     = length(aws_security_group.endpoints.ingress) == 0 && length(aws_security_group.endpoints.egress) == 0
+    error_message = "endpoints security group must not declare inline rules"
+  }
+  assert {
+    condition     = length(aws_security_group.tasks.ingress) == 0 && length(aws_security_group.tasks.egress) == 0
+    error_message = "tasks security group must not declare inline rules (no ingress until 4b-2)"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.security_group_id == aws_security_group.endpoints.id &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.referenced_security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.from_port == 443 &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.to_port == 443 &&
+      aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks.ip_protocol == "tcp"
+    )
+    error_message = "endpoints security group must accept 443 only from the tasks security group"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.referenced_security_group_id == aws_security_group.endpoints.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.to_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_endpoints_https.ip_protocol == "tcp"
+    )
+    error_message = "tasks security group must reach the interface endpoints on 443 through the endpoints security group"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.prefix_list_id == aws_vpc_endpoint.s3.prefix_list_id &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_s3_gateway.to_port == 443
+    )
+    error_message = "tasks security group must reach the S3 gateway endpoint prefix list on 443"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.security_group_id == aws_security_group.tasks.id &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.prefix_list_id == aws_vpc_endpoint.dynamodb.prefix_list_id &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway.to_port == 443
+    )
+    error_message = "tasks security group must reach the DynamoDB gateway endpoint prefix list on 443"
+  }
+  assert {
+    condition = alltrue([
+      for rule in [
+        aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks,
+        aws_vpc_security_group_egress_rule.tasks_to_endpoints_https,
+        aws_vpc_security_group_egress_rule.tasks_to_s3_gateway,
+        aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway,
+      ] : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null
+    ])
+    error_message = "no security group rule may declare a CIDR (no 0.0.0.0/0 and no DNS rule)"
+  }
+}
+
+# ---- ECS IAM roles and policies --------------------------------------------------------------
+
+run "ecs_iam_roles_and_trust" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for role in [aws_iam_role.ecs_execution, aws_iam_role.ecs_task] : alltrue([
+        for st in jsondecode(role.assume_role_policy).Statement :
+        st.Effect == "Allow" &&
+        st.Principal.Service == "ecs-tasks.amazonaws.com" &&
+        st.Action == "sts:AssumeRole" &&
+        st.Condition.StringEquals["aws:SourceAccount"] == "111122223333" &&
+        st.Condition.ArnLike["aws:SourceArn"] == "arn:aws:ecs:us-east-1:111122223333:*"
+      ])
+    ])
+    error_message = "both ECS roles must trust ecs-tasks.amazonaws.com with exact SourceAccount and the documented SourceArn wildcard"
+  }
+  assert {
+    condition     = aws_iam_role.ecs_execution.name == "fleetsec-staging-ecs-execution" && aws_iam_role.ecs_task.name == "fleetsec-staging-ecs-task"
+    error_message = "execution and task roles must be separate roles"
+  }
+}
+
+run "ecs_execution_role_policies" {
+  command = apply
+
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_base.policy).Statement :
+      st.Resource if st.Sid == "AllowEcrAuthorizationToken"
+    ]) == "*"
+    error_message = "ecr:GetAuthorizationToken must keep the declared Resource \"*\" exception"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_base.policy).Statement :
+      st.Action if st.Sid == "AllowEcrAuthorizationToken"
+    ])[0] == "ecr:GetAuthorizationToken"
+    error_message = "AllowEcrAuthorizationToken must only allow ecr:GetAuthorizationToken"
+  }
+  assert {
+    condition = toset(one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_base.policy).Statement :
+      st.Resource if st.Sid == "AllowEcrRepositoryPull"
+    ])) == toset(["arn:aws:ecr:us-east-1:111122223333:repository/fleetsec-staging-api"])
+    error_message = "ECR pull permissions must be scoped to the repository ARN"
+  }
+  assert {
+    condition = toset(one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_base.policy).Statement :
+      st.Resource if st.Sid == "AllowEcsTaskLogWrites"
+      ])) == toset([
+      "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/app",
+      "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/app:*",
+    ])
+    error_message = "logs permissions must be scoped to the ECS task log group"
+  }
+  assert {
+    condition = toset(one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Resource if st.Sid == "AllowReadAppSecrets"
+      ])) == toset([
+      aws_secretsmanager_secret.jwt_signing_key.arn,
+      aws_secretsmanager_secret.auth_account_hmac_key.arn,
+    ])
+    error_message = "GetSecretValue must be scoped only to the two application secrets"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Resource if st.Sid == "AllowDecryptAppSecretsCmk"
+    ])[0] == aws_kms_key.secrets.arn
+    error_message = "kms:Decrypt must be scoped to the secrets CMK"
+  }
+  assert {
+    condition = alltrue([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Sid != "AllowDecryptAppSecretsCmk" ? true : (
+        toset(st.Condition.StringEquals["kms:EncryptionContext:SecretARN"]) == toset([
+          aws_secretsmanager_secret.jwt_signing_key.arn,
+          aws_secretsmanager_secret.auth_account_hmac_key.arn,
+        ]) &&
+        st.Condition.StringEquals["kms:ViaService"] == "secretsmanager.us-east-1.amazonaws.com"
+      )
+    ])
+    error_message = "kms:Decrypt must be restricted to Secrets Manager and the two app secrets"
+  }
+  assert {
+    condition = (
+      !strcontains(aws_iam_role_policy.ecs_execution_secrets.policy, "master") &&
+      !strcontains(aws_iam_role_policy.ecs_execution_secrets.policy, aws_db_instance.main.master_user_secret[0].secret_arn) &&
+      !strcontains(aws_iam_role_policy.ecs_execution_base.policy, "master") &&
+      !strcontains(aws_iam_role_policy.ecs_execution_base.policy, aws_db_instance.main.master_user_secret[0].secret_arn)
+    )
+    error_message = "ECS execution role must not have access to the RDS master user secret"
+  }
+}
+
+run "ecs_task_role_policy_dynamodb_only" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_iam_role_policy.ecs_task.policy).Statement) == 1
+    error_message = "task role policy must contain a single statement"
+  }
+  assert {
+    condition = toset(one([
+      for st in jsondecode(aws_iam_role_policy.ecs_task.policy).Statement :
+      st.Action if st.Sid == "AllowRateLimitTableDataOperations"
+    ])) == toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"])
+    error_message = "task role must allow only the DynamoDB actions the code uses"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_task.policy).Statement :
+      st.Resource if st.Sid == "AllowRateLimitTableDataOperations"
+    ])[0] == "arn:aws:dynamodb:us-east-1:111122223333:table/fleetsec-staging-rate-limits"
+    error_message = "task role DynamoDB actions must be scoped to the rate limit table ARN"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_kms_key.dynamodb.policy).Statement :
+      st.Principal.AWS if st.Sid == "AllowTaskRoleTableUse"
+    ]) == "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-task"
+    error_message = "DynamoDB CMK key policy must grant table use to the task role only"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_kms_key.dynamodb.policy).Statement :
+      st.Condition.StringEquals["kms:EncryptionContext:aws:dynamodb:tableName"] if st.Sid == "AllowTaskRoleTableUse"
+    ]) == "fleetsec-staging-rate-limits"
+    error_message = "DynamoDB CMK key policy must restrict decryption to the rate limit table"
+  }
+}
+
+# ---- ECS cluster, task definition and log groups ---------------------------------------------
+
+run "ecs_log_groups_encrypted" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for lg in [aws_cloudwatch_log_group.ecs_app, aws_cloudwatch_log_group.ecs_exec] :
+      lg.kms_key_id == aws_kms_key.logs.arn && lg.retention_in_days == 365
+    ])
+    error_message = "ECS log groups must be encrypted with the logs CMK and retained 365 days"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.ecs_app.name == "/fleetsec-staging/ecs/app"
+    error_message = "ECS task log group name mismatch"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.ecs_exec.name == "/fleetsec-staging/ecs/exec"
+    error_message = "ECS Exec log group name mismatch"
+  }
+}
+
+run "ecs_cluster_configuration" {
+  command = apply
+
+  assert {
+    condition     = aws_ecs_cluster.main.name == "fleetsec-staging-cluster"
+    error_message = "ECS cluster name mismatch"
+  }
+  assert {
+    condition     = anytrue([for s in aws_ecs_cluster.main.setting : s.name == "containerInsights" && s.value == "enabled"])
+    error_message = "ECS cluster must enable Container Insights"
+  }
+  assert {
+    condition     = aws_ecs_cluster.main.configuration[0].managed_storage_configuration[0].fargate_ephemeral_storage_kms_key_id == aws_kms_key.ecs.arn
+    error_message = "ECS cluster must encrypt Fargate ephemeral storage with the ECS CMK"
+  }
+  assert {
+    condition = (
+      aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].logging == "OVERRIDE" &&
+      aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].kms_key_id == aws_kms_key.ecs.arn &&
+      aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].log_configuration[0].cloud_watch_encryption_enabled == true &&
+      aws_ecs_cluster.main.configuration[0].execute_command_configuration[0].log_configuration[0].cloud_watch_log_group_name == aws_cloudwatch_log_group.ecs_exec.name
+    )
+    error_message = "The ECS Exec cluster configuration required by CKV_AWS_223/224 must specify OVERRIDE logging encrypted with the ECS CMK"
+  }
+}
+
+run "ecs_key_policy_fargate_conditions" {
+  command = apply
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.ecs.policy).Statement :
+      s.Principal.Service if s.Sid == "AllowFargateGenerateDataKey"
+    ]) == "fargate.amazonaws.com"
+    error_message = "ECS CMK key policy must allow fargate.amazonaws.com for GenerateDataKeyWithoutPlaintext"
+  }
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_kms_key.ecs.policy).Statement : s.Sid == "AllowFargateGenerateDataKey" ? (
+        s.Action[0] == "kms:GenerateDataKeyWithoutPlaintext" &&
+        s.Condition.StringEquals["kms:EncryptionContext:aws:ecs:clusterAccount"] == "111122223333" &&
+        s.Condition.StringEquals["kms:EncryptionContext:aws:ecs:clusterName"] == "fleetsec-staging-cluster"
+      ) : true
+    ])
+    error_message = "Fargate GenerateDataKeyWithoutPlaintext must be restricted to the cluster encryption context"
+  }
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_kms_key.ecs.policy).Statement : s.Sid == "AllowFargateCreateGrant" ? (
+        s.Action[0] == "kms:CreateGrant" &&
+        s.Condition.StringEquals["kms:EncryptionContext:aws:ecs:clusterAccount"] == "111122223333" &&
+        s.Condition.StringEquals["kms:EncryptionContext:aws:ecs:clusterName"] == "fleetsec-staging-cluster" &&
+        s.Condition["ForAllValues:StringEquals"]["kms:GrantOperations"] == ["Decrypt"]
+      ) : true
+    ])
+    error_message = "Fargate CreateGrant must be restricted to the cluster encryption context and Decrypt"
+  }
+}
+
+run "logs_key_policy_ecs_log_group_contexts" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for pair in [
+        { sid = "AllowCloudWatchLogsEcsApp", arn = "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/app" },
+        { sid = "AllowCloudWatchLogsEcsExec", arn = "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/exec" },
+        { sid = "AllowEcsExecutionRoleLogs", arn = "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/ecs/app" },
+        ] : length([
+          for s in jsondecode(aws_kms_key.logs.policy).Statement :
+          s.Sid if s.Sid == pair.sid && s.Condition.ArnEquals["kms:EncryptionContext:aws:logs:arn"] == pair.arn
+      ]) == 1
+    ])
+    error_message = "logs CMK must have one declaration per ECS log group with the exact encryption context"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.logs.policy).Statement :
+      s.Principal.AWS if s.Sid == "AllowEcsExecutionRoleLogs"
+    ]) == "arn:aws:iam::111122223333:role/fleetsec-staging-ecs-execution"
+    error_message = "logs CMK must allow the ECS execution role for its log group"
+  }
+}
+
+run "ecs_task_definition_controls" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_ecs_task_definition.app.family == "fleetsec-staging-api" &&
+      contains(aws_ecs_task_definition.app.requires_compatibilities, "FARGATE") &&
+      aws_ecs_task_definition.app.network_mode == "awsvpc" &&
+      aws_ecs_task_definition.app.cpu == "512" &&
+      aws_ecs_task_definition.app.memory == "1024"
+    )
+    error_message = "ECS task definition must be Fargate awsvpc with cpu 512 and memory 1024"
+  }
+  assert {
+    condition = (
+      aws_ecs_task_definition.app.runtime_platform[0].operating_system_family == "LINUX" &&
+      aws_ecs_task_definition.app.runtime_platform[0].cpu_architecture == "X86_64"
+    )
+    error_message = "ECS task definition must use LINUX X86_64 matching the image built by the repo"
+  }
+  assert {
+    condition     = aws_ecs_task_definition.app.execution_role_arn != aws_ecs_task_definition.app.task_role_arn
+    error_message = "execution and task roles must be different"
+  }
+  assert {
+    condition     = toset([for v in aws_ecs_task_definition.app.volume : v.name]) == toset(["app-data", "tmp"])
+    error_message = "task definition must declare the app-data and tmp ephemeral volumes"
+  }
+  assert {
+    condition = toset([for v in aws_ecs_task_definition.app.volume : v.name]) == toset(["app-data", "tmp"]) && alltrue([
+      for v in aws_ecs_task_definition.app.volume : v.host_path == null && length(v.docker_volume_configuration) == 0 && length(v.efs_volume_configuration) == 0
+    ])
+    error_message = "task volumes must be ephemeral Fargate volumes"
+  }
+}
+
+run "ecs_container_definition_controls" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_ecs_task_definition.app.container_definitions)) == 1
+    error_message = "task definition must define exactly one container"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) :
+      c.name == "app" &&
+      c.image == "111122223333.dkr.ecr.us-east-1.amazonaws.com/fleetsec-staging-api:1.0.0" &&
+      c.essential == true &&
+      c.readonlyRootFilesystem == true &&
+      try(c.privileged, false) == false
+    ])
+    error_message = "container must be non-privileged with a read-only root filesystem and the immutable ECR image"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : anytrue([
+        for pm in c.portMappings : pm.containerPort == 8080
+      ])
+    ])
+    error_message = "container must expose port 8080"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : (
+        toset([for e in c.environment : e.name]) == toset(["RATE_LIMIT_STORE", "DYNAMODB_TABLE", "AWS_REGION", "FLEETSEC_DB"]) &&
+        anytrue([for e in c.environment : e.name == "RATE_LIMIT_STORE" && e.value == "dynamodb"]) &&
+        anytrue([for e in c.environment : e.name == "DYNAMODB_TABLE" && e.value == "fleetsec-staging-rate-limits"]) &&
+        anytrue([for e in c.environment : e.name == "AWS_REGION" && e.value == "us-east-1"]) &&
+        anytrue([for e in c.environment : e.name == "FLEETSEC_DB" && e.value == "/app/data/fleetsec.db"])
+      )
+    ])
+    error_message = "container environment must enable the DynamoDB rate limiter with real code variables only"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : alltrue([
+        for e in c.environment : !contains(["DYNAMODB_SERVICE_URL", "SECRETS_BROKER_CA_URL", "FLEETPAY_API_KEY_URL", "JWT_SIGNING_KEY_URL", "AUTH_ACCOUNT_HMAC_KEY_URL", "FLEETPAY_URL", "DIAG_ALLOWED_HOSTS", "CORS_ALLOWED_ORIGINS", "AUTH_IP_LIMIT"], e.name)
+      ])
+    ])
+    error_message = "task definition must not contain local lab variables"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) :
+      toset([for s in c.secrets : s.name]) == toset(["JWT_SIGNING_KEY", "AUTH_ACCOUNT_HMAC_KEY"]) &&
+      anytrue([for s in c.secrets : s.name == "JWT_SIGNING_KEY" && s.valueFrom == aws_secretsmanager_secret.jwt_signing_key.arn]) &&
+      anytrue([for s in c.secrets : s.name == "AUTH_ACCOUNT_HMAC_KEY" && s.valueFrom == aws_secretsmanager_secret.auth_account_hmac_key.arn])
+    ])
+    error_message = "container secrets must use valueFrom with the two application secret ARNs"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) : toset([
+        for m in c.mountPoints : "${m.sourceVolume}:${m.containerPath}"
+      ]) == toset(["app-data:/app/data", "tmp:/tmp"])
+    ])
+    error_message = "container must mount /app/data and /tmp as writable ephemeral volumes"
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) :
+      c.logConfiguration.logDriver == "awslogs" &&
+      c.logConfiguration.options["awslogs-group"] == "/fleetsec-staging/ecs/app" &&
+      c.logConfiguration.options["awslogs-region"] == "us-east-1"
+    ])
+    error_message = "container must log to the encrypted ECS task log group through awslogs"
+  }
+}
+
+run "rejects_latest_image_tag" {
+  command = plan
+
+  variables {
+    image_tag = "latest"
+  }
+
+  expect_failures = [var.image_tag]
+}
+
+run "rejects_invalid_image_tag" {
+  command = plan
+
+  variables {
+    image_tag = "not a tag"
+  }
+
+  expect_failures = [var.image_tag]
 }

@@ -635,19 +635,19 @@ class CheckovRunnerTests(unittest.TestCase):
         )
         self.assertIs(evaluate_core.validate_trusted_report(job, ok, "a" * 40, self.policy), ok)
 
-    def test_fixture_specs_supports_base_policy_shape(self) -> None:
+    def test_fixture_specs_requires_structured_policy_shape(self) -> None:
         legacy = {
             "unsafe_fixtures": ["unsafe-22.tf", "unsafe-3389-ipv6.tf"],
             "safe_fixtures": ["safe.tf"],
         }
-        self.assertEqual(
-            run_checkov.fixture_specs(legacy),
-            [
-                ("unsafe-22.tf", True, ["CKV_AWS_24"]),
-                ("unsafe-3389-ipv6.tf", True, ["CKV_AWS_25"]),
-                ("safe.tf", False, None),
-            ],
-        )
+        with self.assertRaises(common.PipelineError):
+            run_checkov.fixture_specs(legacy)
+        with self.assertRaises(common.PipelineError):
+            run_checkov.fixture_specs({"unsafe_fixtures": [{"file": "u.tf"}], "safe_fixtures": []})
+        with self.assertRaises(common.PipelineError):
+            run_checkov.fixture_specs({"unsafe_fixtures": [{"file": "u.tf", "expected_checks": []}], "safe_fixtures": []})
+        with self.assertRaises(common.PipelineError):
+            run_checkov.fixture_specs({"unsafe_fixtures": [], "safe_fixtures": [{"file": "safe.tf"}]})
         structured = {
             "unsafe_fixtures": [{"file": "u.tf", "expected_checks": ["CKV_AWS_25", "CKV_AWS_24"]}],
             "safe_fixtures": ["safe.tf"],
@@ -657,19 +657,84 @@ class CheckovRunnerTests(unittest.TestCase):
             [("u.tf", True, ["CKV_AWS_24", "CKV_AWS_25"]), ("safe.tf", False, None)],
         )
 
-    def test_resolve_real_roots_declared_and_legacy_discovery(self) -> None:
+    def test_resolve_real_roots_requires_declared_roots(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             (repo / "modules" / "m").mkdir(parents=True)
             (repo / "modules" / "m" / "main.tf").write_text("", encoding="utf-8")
-            (repo / ".github" / "security" / "fixtures" / "terraform").mkdir(parents=True)
-            (repo / ".github" / "security" / "fixtures" / "terraform" / "safe.tf").write_text("", encoding="utf-8")
-            (repo / "local" / "x").mkdir(parents=True)
-            (repo / "local" / "x" / "tmp.tf").write_text("", encoding="utf-8")
             self.assertEqual(
                 run_checkov.resolve_real_roots(repo, {"real_terraform_roots": ["modules/m"]}), ["modules/m"]
             )
-            self.assertEqual(run_checkov.resolve_real_roots(repo, {}), ["modules/m"])
+            for cfg in ({}, {"real_terraform_roots": []}, {"real_terraform_roots": "modules/m"}):
+                with self.assertRaises(common.PipelineError):
+                    run_checkov.resolve_real_roots(repo, cfg)
+
+    def test_terraform_gate_report_rejects_head_candidate_policy_when_base_has_gate(self) -> None:
+        job = {"tool": "terraform-gate"}
+        head_candidate = common.make_report(
+            tool="terraform-gate",
+            tool_version="terraform-gate-1",
+            commit="a" * 40,
+            findings=[],
+            blocking=[],
+            complete=True,
+            errors=[],
+            metadata={"status": "clean", "policy_source": "head-candidate"},
+        )
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(job, head_candidate, "a" * 40, self.policy)
+        base_trusted = {**head_candidate, "metadata": {"status": "clean", "policy_source": "base-trusted", "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []}, "gate_policy_source": "base"}}
+        self.assertIs(evaluate_core.validate_trusted_report(job, base_trusted, "a" * 40, self.policy), base_trusted)
+        with_additions = {
+            **head_candidate,
+            "metadata": {
+                "status": "clean",
+                "policy_source": "base-trusted-with-candidate-additions",
+                "gate_policy_source": "base",
+                "policy_additions": {
+                    "wildcard_exceptions": [
+                        {
+                            "id": "added-exception",
+                            "resource_type": "aws_iam_role_policy",
+                            "policy_kind": "iam_policy",
+                            "sid": "AllowEcrAuthorizationToken",
+                            "effect": "Allow",
+                            "actions": ["ecr:GetAuthorizationToken"],
+                            "resources": ["*"],
+                            "reason": "documented",
+                            "source": {
+                                "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+                                "section": "Amazon ECR permissions",
+                            },
+                        }
+                    ],
+                    "tolerated_unknowns": [],
+                },
+            },
+        }
+        self.assertIs(
+            evaluate_core.validate_trusted_report(job, with_additions, "a" * 40, self.policy), with_additions
+        )
+        mislabelled = {
+            **with_additions,
+            "metadata": {**with_additions["metadata"], "policy_source": "base-trusted"},
+        }
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(job, mislabelled, "a" * 40, self.policy)
+        empty_additions = {
+            **with_additions,
+            "metadata": {
+                **with_additions["metadata"],
+                "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []},
+            },
+        }
+        with self.assertRaises(common.PipelineError):
+            evaluate_core.validate_trusted_report(job, empty_additions, "a" * 40, self.policy)
+        without_gate = dict(self.policy)
+        without_gate.pop("terraform_gate")
+        self.assertIs(
+            evaluate_core.validate_trusted_report(job, head_candidate, "a" * 40, without_gate), head_candidate
+        )
 
     def test_terraform_gate_tool_requires_classified_status_and_blocks_findings(self) -> None:
         report = common.make_report(
@@ -680,7 +745,12 @@ class CheckovRunnerTests(unittest.TestCase):
             blocking=[],
             complete=True,
             errors=[],
-            metadata={"status": "clean"},
+            metadata={
+                "status": "clean",
+                "policy_source": "base-trusted",
+                "gate_policy_source": "base",
+                "policy_additions": {"wildcard_exceptions": [], "tolerated_unknowns": []},
+            },
         )
         self.assertIs(
             evaluate_core.validate_trusted_report({"tool": "terraform-gate"}, report, "a" * 40, self.policy), report

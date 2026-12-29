@@ -25,6 +25,36 @@ ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{ROLE}"
 ROOT_ARN = f"arn:aws:iam::{ACCOUNT}:root"
 LOGS_SERVICE_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:*"
 FLOW_LOG_ARN = f"arn:aws:ec2:{REGION}:{ACCOUNT}:vpc-flow-log/*"
+RDS_IDENTIFIER = f"{PREFIX}-pg"
+RDS_PARAM_GROUP = f"{PREFIX}-postgres18"
+RDS_SUBNET_GROUP = f"{PREFIX}-data"
+RDS_MONITORING_ROLE = f"{PREFIX}-rds-monitoring"
+RDS_LOG_GROUP = f"/aws/rds/instance/{RDS_IDENTIFIER}/postgresql"
+RDS_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{RDS_LOG_GROUP}"
+RDS_MONITORING_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{RDS_MONITORING_ROLE}"
+RDS_INSTANCE_ARN = f"arn:aws:rds:{REGION}:{ACCOUNT}:db:{RDS_IDENTIFIER}"
+RDS_SERVICE_ENDPOINT = f"rds.{REGION}.amazonaws.com"
+SECRETS_ENDPOINT = f"secretsmanager.{REGION}.amazonaws.com"
+ECR_ENDPOINT = f"ecr.{REGION}.amazonaws.com"
+ECR_REPOSITORY = f"{PREFIX}-api"
+DYNAMODB_ENDPOINT = f"dynamodb.{REGION}.amazonaws.com"
+DYNAMODB_TABLE = f"{PREFIX}-rate-limits"
+ENDPOINTS_SG = f"{PREFIX}-endpoints"
+TASKS_SG = f"{PREFIX}-tasks"
+ECS_EXECUTION_ROLE = f"{PREFIX}-ecs-execution"
+ECS_TASK_ROLE = f"{PREFIX}-ecs-task"
+ECS_TASK_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{ECS_TASK_ROLE}"
+ECR_REPOSITORY_ARN = f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/{ECR_REPOSITORY}"
+DYNAMODB_TABLE_ARN = f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{DYNAMODB_TABLE}"
+ECS_TASK_LOG_GROUP = f"/{PREFIX}/ecs/app"
+ECS_TASK_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{ECS_TASK_LOG_GROUP}"
+ECS_SOURCE_ARN_SCOPE = f"arn:aws:ecs:{REGION}:{ACCOUNT}:*"
+ECS_CLUSTER = f"{PREFIX}-cluster"
+ECS_EXEC_LOG_GROUP = f"/{PREFIX}/ecs/exec"
+ECS_EXEC_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{ECS_EXEC_LOG_GROUP}"
+ECS_IMAGE_URI = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{ECR_REPOSITORY}:1.0.0"
+JWT_SECRET_NAME = f"{PREFIX}-jwt-signing-key"
+HMAC_SECRET_NAME = f"{PREFIX}-auth-account-hmac-key"
 KMS_SERVICE_ACTIONS = [
     "kms:Encrypt",
     "kms:Decrypt",
@@ -95,6 +125,184 @@ def s3_key_policy(include_describe: bool = True) -> dict[str, Any]:
     return {"Version": "2012-10-17", "Statement": statements}
 
 
+def rds_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration4b",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+        ],
+    }
+
+
+def ecs_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration4b",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowFargateGenerateDataKey",
+                "Effect": "Allow",
+                "Principal": {"Service": "fargate.amazonaws.com"},
+                "Action": ["kms:GenerateDataKeyWithoutPlaintext"],
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {
+                        "kms:EncryptionContext:aws:ecs:clusterAccount": ACCOUNT,
+                        "kms:EncryptionContext:aws:ecs:clusterName": ECS_CLUSTER,
+                    }
+                },
+            },
+            {
+                "Sid": "AllowFargateCreateGrant",
+                "Effect": "Allow",
+                "Principal": {"Service": "fargate.amazonaws.com"},
+                "Action": ["kms:CreateGrant"],
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {
+                        "kms:EncryptionContext:aws:ecs:clusterAccount": ACCOUNT,
+                        "kms:EncryptionContext:aws:ecs:clusterName": ECS_CLUSTER,
+                    },
+                    "ForAllValues:StringEquals": {"kms:GrantOperations": ["Decrypt"]},
+                },
+            },
+        ],
+    }
+
+
+def dynamodb_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration4b",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowTaskRoleTableUse",
+                "Effect": "Allow",
+                "Principal": {"AWS": ECS_TASK_ROLE_ARN},
+                "Action": ["kms:Decrypt"],
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {
+                        "kms:ViaService": DYNAMODB_ENDPOINT,
+                        "kms:EncryptionContext:aws:dynamodb:tableName": DYNAMODB_TABLE,
+                        "kms:EncryptionContext:aws:dynamodb:subscriberId": ACCOUNT,
+                    }
+                },
+            },
+        ],
+    }
+
+
+def ecs_tasks_trust_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "EcsTasksAssumeRole",
+                "Effect": "Allow",
+                "Principal": {"Service": "ecs-tasks.amazonaws.com"},
+                "Action": "sts:AssumeRole",
+                "Condition": {
+                    "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                    "ArnLike": {"aws:SourceArn": ECS_SOURCE_ARN_SCOPE},
+                },
+            }
+        ],
+    }
+
+
+def ecs_execution_base_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "AllowEcrAuthorizationToken",
+                "Effect": "Allow",
+                "Action": ["ecr:GetAuthorizationToken"],
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowEcrRepositoryPull",
+                "Effect": "Allow",
+                "Action": [
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer",
+                ],
+                "Resource": [ECR_REPOSITORY_ARN],
+            },
+            {
+                "Sid": "AllowEcsTaskLogWrites",
+                "Effect": "Allow",
+                "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                "Resource": [ECS_TASK_LOG_GROUP_ARN, f"{ECS_TASK_LOG_GROUP_ARN}:*"],
+            },
+        ],
+    }
+
+
+def ecs_task_role_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "AllowRateLimitTableDataOperations",
+                "Effect": "Allow",
+                "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
+                "Resource": [DYNAMODB_TABLE_ARN],
+            }
+        ],
+    }
+
+
+def ecr_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration4b",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+        ],
+    }
+
+
+def secrets_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration4b",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+        ],
+    }
+
+
 def logs_key_policy() -> dict[str, Any]:
     return {
         "Version": "2012-10-17",
@@ -123,6 +331,41 @@ def logs_key_policy() -> dict[str, Any]:
                 "Condition": {
                     "StringEquals": {"kms:ViaService": f"logs.{REGION}.amazonaws.com"},
                     "ArnEquals": {"kms:EncryptionContext:aws:logs:arn": LOG_GROUP_ARN},
+                },
+            },
+            {
+                "Sid": "AllowCloudWatchLogsRds",
+                "Effect": "Allow",
+                "Principal": {"Service": f"logs.{REGION}.amazonaws.com"},
+                "Action": KMS_SERVICE_ACTIONS,
+                "Resource": "*",
+                "Condition": {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": RDS_LOG_GROUP_ARN}},
+            },
+            {
+                "Sid": "AllowCloudWatchLogsEcsApp",
+                "Effect": "Allow",
+                "Principal": {"Service": f"logs.{REGION}.amazonaws.com"},
+                "Action": KMS_SERVICE_ACTIONS,
+                "Resource": "*",
+                "Condition": {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": ECS_TASK_LOG_GROUP_ARN}},
+            },
+            {
+                "Sid": "AllowCloudWatchLogsEcsExec",
+                "Effect": "Allow",
+                "Principal": {"Service": f"logs.{REGION}.amazonaws.com"},
+                "Action": KMS_SERVICE_ACTIONS,
+                "Resource": "*",
+                "Condition": {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": ECS_EXEC_LOG_GROUP_ARN}},
+            },
+            {
+                "Sid": "AllowEcsExecutionRoleLogs",
+                "Effect": "Allow",
+                "Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:role/{ECS_EXECUTION_ROLE}"},
+                "Action": KMS_SERVICE_ACTIONS,
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {"kms:ViaService": f"logs.{REGION}.amazonaws.com"},
+                    "ArnEquals": {"kms:EncryptionContext:aws:logs:arn": ECS_TASK_LOG_GROUP_ARN},
                 },
             },
         ],
@@ -495,6 +738,253 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         },
     )
     add(
+        "aws_kms_key.rds",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(rds_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.rds_key_policy"]}},
+    )
+    add(
+        "aws_db_parameter_group.postgres18",
+        "aws_db_parameter_group",
+        {
+            "name": RDS_PARAM_GROUP,
+            "family": "postgres18",
+            "description": f"{PREFIX} PostgreSQL 18 parameters",
+            "parameter": [
+                {"name": "rds.force_ssl", "value": "1"},
+                {"name": "log_connections", "value": "1"},
+                {"name": "log_statement", "value": "ddl"},
+            ],
+            "tags": _tags(RDS_PARAM_GROUP),
+        },
+        {"arn": True, "id": True},
+    )
+    add(
+        "aws_db_subnet_group.data",
+        "aws_db_subnet_group",
+        {"name": RDS_SUBNET_GROUP, "tags": _tags(RDS_SUBNET_GROUP, "data")},
+        {"arn": True, "id": True, "vpc_id": True, "subnet_ids": True, "description": True},
+        {"subnet_ids": {"references": ["aws_subnet.data"]}},
+    )
+    add(
+        "aws_security_group.rds",
+        "aws_security_group",
+        {
+            "name": f"{PREFIX}-rds",
+            "description": f"{PREFIX} RDS security group with no ingress or egress rules",
+            "ingress": [],
+            "egress": [],
+            "tags": _tags(f"{PREFIX}-rds", "data"),
+        },
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True},
+        {
+            "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+            "ingress": {"constant_value": []},
+            "egress": {"constant_value": []},
+        },
+    )
+    add(
+        "aws_cloudwatch_log_group.rds_postgresql",
+        "aws_cloudwatch_log_group",
+        {"name": RDS_LOG_GROUP, "retention_in_days": 365, "tags": _tags(RDS_LOG_GROUP)},
+        {"arn": True, "id": True, "kms_key_id": True, "deletion_protection_enabled": True, "log_group_class": True},
+        {"kms_key_id": {"references": ["aws_kms_key.logs.arn", "aws_kms_key.logs"]}},
+    )
+    add(
+        "aws_iam_role.rds_monitoring",
+        "aws_iam_role",
+        {
+            "name": RDS_MONITORING_ROLE,
+            "assume_role_policy": json.dumps(
+                {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Sid": "RdsEnhancedMonitoringAssumeRole",
+                            "Effect": "Allow",
+                            "Principal": {"Service": "monitoring.rds.amazonaws.com"},
+                            "Action": "sts:AssumeRole",
+                            "Condition": {
+                                "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                                "ArnEquals": {"aws:SourceArn": RDS_INSTANCE_ARN},
+                            },
+                        }
+                    ],
+                },
+                sort_keys=True,
+            ),
+            "tags": _tags(RDS_MONITORING_ROLE),
+        },
+        {"arn": True, "id": True, "managed_policy_arns": True, "inline_policy": True, "create_date": True},
+        {},
+    )
+    add(
+        "aws_iam_role_policy_attachment.rds_monitoring",
+        "aws_iam_role_policy_attachment",
+        {"policy_arn": "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"},
+        {"id": True, "role": True},
+        {"role": {"references": ["aws_iam_role.rds_monitoring.name", "aws_iam_role.rds_monitoring"]}},
+    )
+    add(
+        "aws_db_instance.main",
+        "aws_db_instance",
+        {
+            "identifier": RDS_IDENTIFIER,
+            "engine": "postgres",
+            "engine_version": "18.7",
+            "instance_class": "db.m9g.large",
+            "allocated_storage": 20,
+            "max_allocated_storage": 0,
+            "storage_type": "gp3",
+            "storage_encrypted": True,
+            "multi_az": True,
+            "publicly_accessible": False,
+            "port": 5432,
+            "ca_cert_identifier": "rds-ca-rsa2048-g1",
+            "auto_minor_version_upgrade": True,
+            "username": "fleetsec",
+            "db_name": "fleetsec",
+            "manage_master_user_password": True,
+            "backup_retention_period": 7,
+            "deletion_protection": True,
+            "skip_final_snapshot": False,
+            "final_snapshot_identifier": f"{RDS_IDENTIFIER}-final",
+            "copy_tags_to_snapshot": True,
+            "iam_database_authentication_enabled": True,
+            "parameter_group_name": RDS_PARAM_GROUP,
+            "db_subnet_group_name": RDS_SUBNET_GROUP,
+            "monitoring_interval": 60,
+            "database_insights_mode": "standard",
+            "performance_insights_enabled": True,
+            "performance_insights_retention_period": 7,
+            "tags": _tags(RDS_IDENTIFIER, "data"),
+        },
+        {
+            "address": True,
+            "arn": True,
+            "id": True,
+            "kms_key_id": True,
+            "performance_insights_kms_key_id": True,
+            "master_user_secret_kms_key_id": True,
+            "master_user_secret": True,
+            "vpc_security_group_ids": True,
+            "monitoring_role_arn": True,
+            "enabled_cloudwatch_logs_exports": True,
+            "endpoint": True,
+            "status": True,
+        },
+        {
+            "kms_key_id": {"references": ["aws_kms_key.rds.arn", "aws_kms_key.rds"]},
+            "performance_insights_kms_key_id": {"references": ["aws_kms_key.rds.arn", "aws_kms_key.rds"]},
+            "master_user_secret_kms_key_id": {"references": ["aws_kms_key.rds.arn", "aws_kms_key.rds"]},
+            "vpc_security_group_ids": {"references": ["aws_security_group.rds.id", "aws_security_group.rds"]},
+            "monitoring_role_arn": {"references": ["aws_iam_role.rds_monitoring.arn", "aws_iam_role.rds_monitoring"]},
+            "parameter_group_name": {
+                "references": ["aws_db_parameter_group.postgres18.name", "aws_db_parameter_group.postgres18"]
+            },
+            "db_subnet_group_name": {
+                "references": ["aws_db_subnet_group.data.name", "aws_db_subnet_group.data"]
+            },
+            "tags": {"references": ["local.block4b_tags", "local.rds_identifier"]},
+        },
+    )
+    add(
+        "aws_secretsmanager_secret_rotation.rds_master",
+        "aws_secretsmanager_secret_rotation",
+        {"rotation_rules": [{"automatically_after_days": 30}]},
+        {"id": True, "rotation_enabled": True, "secret_id": True, "external_secret_rotation_metadata": True},
+        {"secret_id": {"references": ["aws_db_instance.main.master_user_secret[0].secret_arn", "aws_db_instance.main.master_user_secret[0]", "aws_db_instance.main.master_user_secret", "aws_db_instance.main"]}},
+    )
+    add(
+        "aws_kms_key.secrets",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(secrets_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.secrets_key_policy"]}},
+    )
+    add(
+        "aws_secretsmanager_secret.jwt_signing_key",
+        "aws_secretsmanager_secret",
+        {
+            "name": JWT_SECRET_NAME,
+            "description": "JWT signing key (JWT_SIGNING_KEY) for FleetSec API. Value loaded out of band; no version in Terraform.",
+            "tags": _tags(JWT_SECRET_NAME),
+        },
+        {"arn": True, "id": True, "kms_key_id": True, "policy": True, "recovery_window_in_days": True, "tags_all": True},
+        {"kms_key_id": {"references": ["aws_kms_key.secrets.arn", "aws_kms_key.secrets"]}},
+    )
+    add(
+        "aws_secretsmanager_secret.auth_account_hmac_key",
+        "aws_secretsmanager_secret",
+        {
+            "name": HMAC_SECRET_NAME,
+            "description": "Account HMAC key (AUTH_ACCOUNT_HMAC_KEY) for FleetSec API. Value loaded out of band; no version in Terraform.",
+            "tags": _tags(HMAC_SECRET_NAME),
+        },
+        {"arn": True, "id": True, "kms_key_id": True, "policy": True, "recovery_window_in_days": True, "tags_all": True},
+        {"kms_key_id": {"references": ["aws_kms_key.secrets.arn", "aws_kms_key.secrets"]}},
+    )
+    add(
+        "aws_kms_key.ecr",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(ecr_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.ecr_key_policy"]}},
+    )
+    add(
+        "aws_ecr_repository.api",
+        "aws_ecr_repository",
+        {
+            "name": ECR_REPOSITORY,
+            "image_tag_mutability": "IMMUTABLE",
+            "force_delete": False,
+            "image_scanning_configuration": [{"scan_on_push": True}],
+            "tags": _tags(ECR_REPOSITORY),
+        },
+        {"arn": True, "id": True, "registry_id": True, "repository_url": True, "encryption_configuration": True},
+        {"encryption_configuration": {"references": ["aws_kms_key.ecr.arn", "aws_kms_key.ecr"]}},
+    )
+    add(
+        "aws_kms_key.dynamodb",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(dynamodb_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.dynamodb_key_policy"]}},
+    )
+    add(
+        "aws_dynamodb_table.rate_limits",
+        "aws_dynamodb_table",
+        {
+            "name": DYNAMODB_TABLE,
+            "billing_mode": "PAY_PER_REQUEST",
+            "hash_key": "pk",
+            "attribute": [{"name": "pk", "type": "S"}],
+            "deletion_protection_enabled": True,
+            "point_in_time_recovery": [{"enabled": True}],
+            "ttl": [{"attribute_name": "ttl", "enabled": True}],
+            "tags": _tags(DYNAMODB_TABLE),
+        },
+        {"arn": True, "id": True, "server_side_encryption": True, "stream_arn": True, "table_class": True},
+        {"server_side_encryption": {"references": ["aws_kms_key.dynamodb.arn", "aws_kms_key.dynamodb"]}},
+    )
+    add(
         "aws_cloudwatch_log_group.flow_logs",
         "aws_cloudwatch_log_group",
         {
@@ -615,6 +1105,274 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
             "subnet_ids": {"references": ["aws_subnet.data"]},
             "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
             "tags": {"references": ["local.common_tags"]},
+        },
+    )
+    add(
+        "aws_security_group.endpoints",
+        "aws_security_group",
+        {
+            "name": ENDPOINTS_SG,
+            "description": f"{PREFIX} interface VPC endpoints, 443 only from the tasks security group",
+            "ingress": [],
+            "egress": [],
+            "tags": _tags(ENDPOINTS_SG),
+        },
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+        {
+            "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+            "ingress": {"constant_value": []},
+            "egress": {"constant_value": []},
+        },
+    )
+    add(
+        "aws_security_group.tasks",
+        "aws_security_group",
+        {
+            "name": TASKS_SG,
+            "description": f"{PREFIX} ECS tasks, egress only to VPC endpoints and gateway prefix lists",
+            "ingress": [],
+            "egress": [],
+            "tags": _tags(TASKS_SG),
+        },
+        {"arn": True, "id": True, "owner_id": True, "name_prefix": True, "vpc_id": True, "ingress": [], "egress": []},
+        {
+            "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+            "ingress": {"constant_value": []},
+            "egress": {"constant_value": []},
+        },
+    )
+    add(
+        "aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks",
+        "aws_vpc_security_group_ingress_rule",
+        {"from_port": 443, "to_port": 443, "ip_protocol": "tcp"},
+        {"arn": True, "id": True, "security_group_rule_id": True, "security_group_id": True, "referenced_security_group_id": True},
+        {
+            "security_group_id": {"references": ["aws_security_group.endpoints.id", "aws_security_group.endpoints"]},
+            "referenced_security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+        },
+    )
+    add(
+        "aws_vpc_security_group_egress_rule.tasks_to_endpoints_https",
+        "aws_vpc_security_group_egress_rule",
+        {"from_port": 443, "to_port": 443, "ip_protocol": "tcp"},
+        {"arn": True, "id": True, "security_group_rule_id": True, "security_group_id": True, "referenced_security_group_id": True},
+        {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+            "referenced_security_group_id": {"references": ["aws_security_group.endpoints.id", "aws_security_group.endpoints"]},
+        },
+    )
+    add(
+        "aws_vpc_security_group_egress_rule.tasks_to_s3_gateway",
+        "aws_vpc_security_group_egress_rule",
+        {"from_port": 443, "to_port": 443, "ip_protocol": "tcp"},
+        {"arn": True, "id": True, "security_group_rule_id": True, "security_group_id": True, "prefix_list_id": True},
+        {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+            "prefix_list_id": {"references": ["aws_vpc_endpoint.s3.prefix_list_id", "aws_vpc_endpoint.s3"]},
+        },
+    )
+    add(
+        "aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway",
+        "aws_vpc_security_group_egress_rule",
+        {"from_port": 443, "to_port": 443, "ip_protocol": "tcp"},
+        {"arn": True, "id": True, "security_group_rule_id": True, "security_group_id": True, "prefix_list_id": True},
+        {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+            "prefix_list_id": {"references": ["aws_vpc_endpoint.dynamodb.prefix_list_id", "aws_vpc_endpoint.dynamodb"]},
+        },
+    )
+    for name, service in (
+        ("ecr_api", "ecr.api"),
+        ("ecr_dkr", "ecr.dkr"),
+        ("logs", "logs"),
+        ("secretsmanager", "secretsmanager"),
+    ):
+        add(
+            f"aws_vpc_endpoint.{name}",
+            "aws_vpc_endpoint",
+            {
+                "service_name": f"com.amazonaws.{REGION}.{service}",
+                "vpc_endpoint_type": "Interface",
+                "private_dns_enabled": True,
+                "tags": _tags(f"{PREFIX}-{name.replace('_', '-')}"),
+            },
+            {
+                "arn": True,
+                "id": True,
+                "security_group_ids": True,
+                "subnet_ids": True,
+                "prefix_list_id": True,
+                "network_interface_ids": True,
+                "dns_entry": True,
+                "state": True,
+            },
+            {
+                "security_group_ids": {"references": ["aws_security_group.endpoints.id", "aws_security_group.endpoints"]},
+                "subnet_ids": {"references": ["aws_subnet.app"]},
+                "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+                "service_name": {"references": ["var.aws_region"]},
+                "vpc_endpoint_type": {"constant_value": "Interface"},
+                "private_dns_enabled": {"constant_value": True},
+            },
+        )
+    for name, service in (("s3", "s3"), ("dynamodb", "dynamodb")):
+        add(
+            f"aws_vpc_endpoint.{name}",
+            "aws_vpc_endpoint",
+            {
+                "service_name": f"com.amazonaws.{REGION}.{service}",
+                "vpc_endpoint_type": "Gateway",
+                "tags": _tags(f"{PREFIX}-{service}"),
+            },
+            {
+                "arn": True,
+                "id": True,
+                "route_table_ids": True,
+                "prefix_list_id": True,
+                "cidr_blocks": True,
+                "state": True,
+            },
+            {
+                "route_table_ids": {"references": ["aws_route_table.app.id", "aws_route_table.app"]},
+                "vpc_id": {"references": ["aws_vpc.main.id", "aws_vpc.main"]},
+                "service_name": {"references": ["var.aws_region"]},
+                "vpc_endpoint_type": {"constant_value": "Gateway"},
+            },
+        )
+    add(
+        "aws_iam_role.ecs_execution",
+        "aws_iam_role",
+        {"name": ECS_EXECUTION_ROLE, "assume_role_policy": json.dumps(ecs_tasks_trust_policy(), sort_keys=True), "tags": _tags(ECS_EXECUTION_ROLE)},
+        {"arn": True, "id": True, "managed_policy_arns": True, "inline_policy": True, "create_date": True},
+        {"assume_role_policy": {"references": ["local.ecs_tasks_trust_policy"]}},
+    )
+    add(
+        "aws_iam_role.ecs_task",
+        "aws_iam_role",
+        {"name": ECS_TASK_ROLE, "assume_role_policy": json.dumps(ecs_tasks_trust_policy(), sort_keys=True), "tags": _tags(ECS_TASK_ROLE)},
+        {"arn": True, "id": True, "managed_policy_arns": True, "inline_policy": True, "create_date": True},
+        {"assume_role_policy": {"references": ["local.ecs_tasks_trust_policy"]}},
+    )
+    add(
+        "aws_iam_role_policy.ecs_execution_base",
+        "aws_iam_role_policy",
+        {"name": f"{ECS_EXECUTION_ROLE}-base", "policy": json.dumps(ecs_execution_base_policy(), sort_keys=True)},
+        {"role": True, "id": True, "name_prefix": True},
+        {
+            "role": {"references": ["aws_iam_role.ecs_execution.id", "aws_iam_role.ecs_execution"]},
+            "policy": {"references": ["local.ecs_execution_base_policy"]},
+        },
+    )
+    add(
+        "aws_iam_role_policy.ecs_execution_secrets",
+        "aws_iam_role_policy",
+        {"name": f"{ECS_EXECUTION_ROLE}-secrets"},
+        {"role": True, "id": True, "name_prefix": True, "policy": True},
+        {
+            "role": {"references": ["aws_iam_role.ecs_execution.id", "aws_iam_role.ecs_execution"]},
+            "policy": {
+                "references": [
+                    "aws_secretsmanager_secret.jwt_signing_key.arn",
+                    "aws_secretsmanager_secret.auth_account_hmac_key.arn",
+                    "aws_kms_key.secrets.arn",
+                    "local.secrets_endpoint",
+                ]
+            },
+        },
+    )
+    add(
+        "aws_iam_role_policy.ecs_task",
+        "aws_iam_role_policy",
+        {"name": f"{ECS_TASK_ROLE}-policy", "policy": json.dumps(ecs_task_role_policy(), sort_keys=True)},
+        {"role": True, "id": True, "name_prefix": True},
+        {
+            "role": {"references": ["aws_iam_role.ecs_task.id", "aws_iam_role.ecs_task"]},
+            "policy": {"references": ["local.ecs_task_role_policy"]},
+        },
+    )
+    add(
+        "aws_kms_key.ecs",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(ecs_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.ecs_key_policy"]}},
+    )
+    add(
+        "aws_cloudwatch_log_group.ecs_app",
+        "aws_cloudwatch_log_group",
+        {"name": ECS_TASK_LOG_GROUP, "retention_in_days": 365, "tags": _tags(ECS_TASK_LOG_GROUP)},
+        {"arn": True, "id": True, "kms_key_id": True, "deletion_protection_enabled": True, "log_group_class": True},
+        {"kms_key_id": {"references": ["aws_kms_key.logs.arn", "aws_kms_key.logs"]}},
+    )
+    add(
+        "aws_cloudwatch_log_group.ecs_exec",
+        "aws_cloudwatch_log_group",
+        {"name": ECS_EXEC_LOG_GROUP, "retention_in_days": 365, "tags": _tags(ECS_EXEC_LOG_GROUP)},
+        {"arn": True, "id": True, "kms_key_id": True, "deletion_protection_enabled": True, "log_group_class": True},
+        {"kms_key_id": {"references": ["aws_kms_key.logs.arn", "aws_kms_key.logs"]}},
+    )
+    add(
+        "aws_ecs_cluster.main",
+        "aws_ecs_cluster",
+        {
+            "name": ECS_CLUSTER,
+            "setting": [{"name": "containerInsights", "value": "enabled"}],
+            "configuration": [
+                {
+                    "execute_command_configuration": [
+                        {
+                            "logging": "OVERRIDE",
+                            "log_configuration": [
+                                {"cloud_watch_encryption_enabled": True, "cloud_watch_log_group_name": ECS_EXEC_LOG_GROUP}
+                            ],
+                        }
+                    ],
+                    "managed_storage_configuration": [{}],
+                }
+            ],
+            "tags": _tags(ECS_CLUSTER),
+        },
+        {"arn": True, "id": True},
+        {},
+    )
+    add(
+        "aws_ecs_task_definition.app",
+        "aws_ecs_task_definition",
+        {
+            "family": f"{PREFIX}-api",
+            "requires_compatibilities": ["FARGATE"],
+            "network_mode": "awsvpc",
+            "cpu": "512",
+            "memory": "1024",
+            "runtime_platform": [{"operating_system_family": "LINUX", "cpu_architecture": "X86_64"}],
+            "volume": [{"name": "app-data"}, {"name": "tmp"}],
+            "tags": _tags(f"{PREFIX}-api"),
+        },
+        {
+            "arn": True,
+            "arn_without_revision": True,
+            "id": True,
+            "revision": True,
+            "container_definitions": True,
+            "execution_role_arn": True,
+            "task_role_arn": True,
+            "enable_fault_injection": True,
+        },
+        {
+            "execution_role_arn": {"references": ["aws_iam_role.ecs_execution.arn", "aws_iam_role.ecs_execution"]},
+            "task_role_arn": {"references": ["aws_iam_role.ecs_task.arn", "aws_iam_role.ecs_task"]},
+            "container_definitions": {
+                "references": [
+                    "local.ecs_image_uri",
+                    "local.dynamodb_table_name",
+                    "aws_secretsmanager_secret.jwt_signing_key.arn",
+                    "aws_secretsmanager_secret.auth_account_hmac_key.arn",
+                ]
+            },
         },
     )
     add(
@@ -800,7 +1558,16 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
     elif variant == "default-sg-rules":
         change = find("aws_default_security_group.default")
         change["change"]["after"]["ingress"] = [
-            {"from_port": 443, "to_port": 443, "protocol": "tcp", "cidr_blocks": ["10.0.0.0/8"]}
+            {
+                "from_port": 443,
+                "to_port": 443,
+                "protocol": "tcp",
+                "security_groups": [],
+                "self": True,
+                "prefix_list_ids": [],
+                "cidr_blocks": [],
+                "ipv6_cidr_blocks": [],
+            }
         ]
         change["change"]["after_unknown"].pop("ingress", None)
         find_config("aws_default_security_group.default")["expressions"]["ingress"] = [
@@ -1649,6 +2416,281 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
             )
         )
         configs["aws_iam_policy.extra"] = _config("aws_iam_policy.extra", "aws_iam_policy")
+    elif variant == "sg-rule-cidr":
+        rule = find("aws_vpc_security_group_egress_rule.tasks_to_endpoints_https")
+        rule["change"]["after"]["cidr_ipv4"] = "10.20.0.0/16"
+        rule["change"]["after_unknown"].pop("referenced_security_group_id", None)
+        cfg = find_config("aws_vpc_security_group_egress_rule.tasks_to_endpoints_https")
+        cfg["expressions"].pop("referenced_security_group_id", None)
+        cfg["expressions"]["cidr_ipv4"] = {"constant_value": "10.20.0.0/16"}
+    elif variant == "sg-rule-target-not-sg":
+        rule = find("aws_vpc_security_group_egress_rule.tasks_to_endpoints_https")
+        rule["change"]["after"]["referenced_security_group_id"] = "vpce-0123456789abcdef0"
+        rule["change"]["after_unknown"].pop("referenced_security_group_id", None)
+        cfg = find_config("aws_vpc_security_group_egress_rule.tasks_to_endpoints_https")
+        cfg["expressions"]["referenced_security_group_id"] = {
+            "references": ["aws_vpc_endpoint.s3.id", "aws_vpc_endpoint.s3"]
+        }
+    elif variant == "sg-rule-prefix-list-not-approved":
+        rule = find("aws_vpc_security_group_egress_rule.tasks_to_s3_gateway")
+        rule["change"]["after"]["prefix_list_id"] = "pl-0123456789abcdef0"
+        rule["change"]["after_unknown"].pop("prefix_list_id", None)
+        cfg = find_config("aws_vpc_security_group_egress_rule.tasks_to_s3_gateway")
+        cfg["expressions"]["prefix_list_id"] = {
+            "references": ["aws_vpc_endpoint.ecr_api.prefix_list_id", "aws_vpc_endpoint.ecr_api"]
+        }
+    elif variant == "nat-gateway":
+        changes.append(
+            _change(
+                "aws_nat_gateway.main",
+                "aws_nat_gateway",
+                {"allocation_id": "eipalloc-0123456789abcdef0", "subnet_id": "subnet-0123456789abcdef0"},
+                {"id": True},
+            )
+        )
+        configs["aws_nat_gateway.main"] = _config("aws_nat_gateway.main", "aws_nat_gateway")
+    elif variant == "gateway-endpoint-public-route-table":
+        cfg = find_config("aws_vpc_endpoint.s3")
+        cfg["expressions"]["route_table_ids"] = {
+            "references": ["aws_route_table.public.id", "aws_route_table.public"]
+        }
+    elif variant == "rds-sg-with-rules":
+        sg = find("aws_security_group.rds")
+        sg["change"]["after"]["ingress"] = [
+            {
+                "from_port": 5432,
+                "to_port": 5432,
+                "protocol": "tcp",
+                "security_groups": [],
+                "self": True,
+                "prefix_list_ids": [],
+                "cidr_blocks": [],
+                "ipv6_cidr_blocks": [],
+            }
+        ]
+    elif variant in (
+        "ecs-trust-other-principal",
+        "ecs-trust-other-account",
+        "ecs-trust-other-action",
+        "ecs-trust-other-arn",
+    ):
+        role = find("aws_iam_role.ecs_execution")
+        document = json.loads(role["change"]["after"]["assume_role_policy"])
+        statement = document["Statement"][0]
+        if variant == "ecs-trust-other-principal":
+            statement["Principal"] = {"Service": "ec2.amazonaws.com"}
+        elif variant == "ecs-trust-other-account":
+            statement["Condition"]["StringEquals"]["aws:SourceAccount"] = "999988887777"
+        elif variant == "ecs-trust-other-action":
+            statement["Action"] = "sts:AssumeRoleWithWebIdentity"
+        else:
+            statement["Condition"]["ArnLike"]["aws:SourceArn"] = (
+                f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{PREFIX}-cluster"
+            )
+        role["change"]["after"]["assume_role_policy"] = json.dumps(document, sort_keys=True)
+    elif variant == "service-trust-missing-source-account":
+        change = find("aws_iam_role.rds_monitoring")
+        policy = json.loads(change["change"]["after"]["assume_role_policy"])
+        policy["Statement"][0]["Condition"].pop("StringEquals", None)
+        change["change"]["after"]["assume_role_policy"] = json.dumps(policy, sort_keys=True)
+    elif variant == "sg-rule-inline-cidr":
+        changes.append(
+            _change(
+                "aws_security_group.unsafe_inline_cidr",
+                "aws_security_group",
+                {
+                    "name": "unsafe-inline-cidr",
+                    "ingress": [
+                        {
+                            "from_port": 443,
+                            "to_port": 443,
+                            "protocol": "tcp",
+                            "cidr_blocks": ["10.20.0.0/24"],
+                            "ipv6_cidr_blocks": [],
+                            "security_groups": [],
+                            "prefix_list_ids": [],
+                            "self": False,
+                        }
+                    ],
+                    "egress": [],
+                },
+                {"id": True, "arn": True, "vpc_id": True},
+            )
+        )
+        configs["aws_security_group.unsafe_inline_cidr"] = _config(
+            "aws_security_group.unsafe_inline_cidr",
+            "aws_security_group",
+            {"ingress": [{"cidr_blocks": {"constant_value": ["10.20.0.0/24"]}}]},
+        )
+    elif variant == "sg-rule-inline-target-not-sg":
+        changes.append(
+            _change(
+                "aws_security_group.unsafe_inline_target",
+                "aws_security_group",
+                {
+                    "name": "unsafe-inline-target",
+                    "ingress": [
+                        {
+                            "from_port": 443,
+                            "to_port": 443,
+                            "protocol": "tcp",
+                            "cidr_blocks": [],
+                            "ipv6_cidr_blocks": [],
+                            "security_groups": ["vpce-0123456789abcdef0"],
+                            "prefix_list_ids": [],
+                            "self": False,
+                        }
+                    ],
+                    "egress": [],
+                },
+                {"id": True, "arn": True, "vpc_id": True},
+            )
+        )
+        configs["aws_security_group.unsafe_inline_target"] = _config(
+            "aws_security_group.unsafe_inline_target",
+            "aws_security_group",
+            {
+                "ingress": [
+                    {
+                        "security_groups": {
+                            "references": ["aws_vpc_endpoint.s3.id", "aws_vpc_endpoint.s3"]
+                        }
+                    }
+                ]
+            },
+        )
+    elif variant == "sg-rule-inline-prefix-list-not-approved":
+        changes.append(
+            _change(
+                "aws_security_group.unsafe_inline_prefix",
+                "aws_security_group",
+                {
+                    "name": "unsafe-inline-prefix",
+                    "ingress": [],
+                    "egress": [
+                        {
+                            "from_port": 443,
+                            "to_port": 443,
+                            "protocol": "tcp",
+                            "cidr_blocks": [],
+                            "ipv6_cidr_blocks": [],
+                            "security_groups": [],
+                            "prefix_list_ids": ["pl-0123456789abcdef0"],
+                            "self": False,
+                        }
+                    ],
+                },
+                {"id": True, "arn": True, "vpc_id": True},
+            )
+        )
+        configs["aws_security_group.unsafe_inline_prefix"] = _config(
+            "aws_security_group.unsafe_inline_prefix",
+            "aws_security_group",
+            {
+                "egress": [
+                    {
+                        "prefix_list_ids": {
+                            "references": [
+                                "aws_vpc_endpoint.ecr_api.prefix_list_id",
+                                "aws_vpc_endpoint.ecr_api",
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+    elif variant in (
+        "sg-rule-resource-cidr",
+        "sg-rule-resource-target-not-sg",
+        "sg-rule-resource-prefix-list-not-approved",
+    ):
+        after = {
+            "type": "egress",
+            "from_port": 443,
+            "to_port": 443,
+            "protocol": "tcp",
+            "cidr_blocks": [],
+            "ipv6_cidr_blocks": [],
+            "security_group_id": "sg-0123456789abcdef0",
+            "source_security_group_id": None,
+            "prefix_list_ids": [],
+            "self": False,
+        }
+        expressions = {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+        }
+        if variant == "sg-rule-resource-cidr":
+            after["cidr_blocks"] = ["10.20.0.0/24"]
+            expressions["cidr_blocks"] = {"constant_value": ["10.20.0.0/24"]}
+        elif variant == "sg-rule-resource-target-not-sg":
+            after["source_security_group_id"] = "vpce-0123456789abcdef0"
+            expressions["source_security_group_id"] = {
+                "references": ["aws_vpc_endpoint.s3.id", "aws_vpc_endpoint.s3"]
+            }
+        else:
+            after["prefix_list_ids"] = ["pl-0123456789abcdef0"]
+            expressions["prefix_list_ids"] = {
+                "references": [
+                    "aws_vpc_endpoint.ecr_api.prefix_list_id",
+                    "aws_vpc_endpoint.ecr_api",
+                ]
+            }
+        changes.append(
+            _change(
+                "aws_security_group_rule.unsafe",
+                "aws_security_group_rule",
+                after,
+                {"id": True, "arn": True},
+            )
+        )
+        configs["aws_security_group_rule.unsafe"] = _config(
+            "aws_security_group_rule.unsafe",
+            "aws_security_group_rule",
+            expressions,
+        )
+    elif variant in (
+        "sg-rule-ingress-cidr",
+        "sg-rule-ingress-target-not-sg",
+        "sg-rule-ingress-prefix-list-not-approved",
+    ):
+        after = {
+            "from_port": 443,
+            "to_port": 443,
+            "ip_protocol": "tcp",
+            "security_group_id": "sg-0123456789abcdef0",
+        }
+        expressions = {
+            "security_group_id": {"references": ["aws_security_group.tasks.id", "aws_security_group.tasks"]},
+        }
+        if variant == "sg-rule-ingress-cidr":
+            after["cidr_ipv4"] = "10.20.0.0/24"
+            expressions["cidr_ipv4"] = {"constant_value": "10.20.0.0/24"}
+        elif variant == "sg-rule-ingress-target-not-sg":
+            after["referenced_security_group_id"] = "vpce-0123456789abcdef0"
+            expressions["referenced_security_group_id"] = {
+                "references": ["aws_vpc_endpoint.s3.id", "aws_vpc_endpoint.s3"]
+            }
+        else:
+            after["prefix_list_id"] = "pl-0123456789abcdef0"
+            expressions["prefix_list_id"] = {
+                "references": [
+                    "aws_vpc_endpoint.ecr_api.prefix_list_id",
+                    "aws_vpc_endpoint.ecr_api",
+                ]
+            }
+        changes.append(
+            _change(
+                "aws_vpc_security_group_ingress_rule.unsafe",
+                "aws_vpc_security_group_ingress_rule",
+                after,
+                {"id": True, "arn": True, "security_group_rule_id": True},
+            )
+        )
+        configs["aws_vpc_security_group_ingress_rule.unsafe"] = _config(
+            "aws_vpc_security_group_ingress_rule.unsafe",
+            "aws_vpc_security_group_ingress_rule",
+            expressions,
+        )
     else:
         raise KeyError(f"unknown gate fixture variant: {variant}")
 

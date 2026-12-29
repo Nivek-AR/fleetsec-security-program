@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -120,6 +121,27 @@ def main() -> int:
             files = copy_from_worktree(repo, dest)
             source = "worktree"
     (dest / "config_source.txt").write_text(source + "\n", encoding="utf-8")
+    trusted_ref = source.startswith("base:") or source.startswith("commit:")
+    base_gate_policy = dest / ".github/security/gate_policy.py"
+    head_gate_policy = repo / ".github/security/gate_policy.py"
+    if trusted_ref and base_gate_policy.is_file():
+        gate_policy_selection = {
+            "script": ".security-config/.github/security/gate_policy.py",
+            "gate_policy_source": "base",
+        }
+    elif head_gate_policy.is_file():
+        gate_policy_selection = {
+            "script": ".github/security/gate_policy.py",
+            "gate_policy_source": "head-bootstrap",
+        }
+    else:
+        gate_policy_selection = {
+            "script": "",
+            "gate_policy_source": "missing",
+        }
+    (dest / "gate_policy_selection.json").write_text(
+        json.dumps(gate_policy_selection, sort_keys=True) + "\n", encoding="utf-8"
+    )
     if not (dest / ".github/security/policy.json").is_file():
         print("ERROR: trusted config missing .github/security/policy.json", file=sys.stderr)
         return 1

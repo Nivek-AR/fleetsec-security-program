@@ -1,0 +1,20 @@
+# command: Security Scan CI job trivy-image: python poc/tests/ecs_task_ephemeral_storage.py --image "<built image ID>" --no-build
+# run_id: 52532356982
+# run_url: https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52532356982
+# head_sha: 3ae7abf053289e64c9fba27c78cfc0d1243a6d64
+# tested_code_sha: 3ae7abf053289e64c9fba27c78cfc0d1243a6d64
+# image_id: sha256:5c0009130fd1a392cf7c9fba9d723c42ca718433c2ee1279b1f56107e78c4256
+# scanned_by_trivy_image_id: sha256:5c0009130fd1a392cf7c9fba9d723c42ca718433c2ee1279b1f56107e78c4256
+# exit_code: 0
+# source_artifact: ecs-task-storage-evidence (run 52532356982)
+PASS image_architecture_matches_x86_64: architecture=amd64
+PASS image_declares_volumes: volumes=['/app/data', '/tmp']
+PASS image_user_is_non_root: user=1654
+PASS ready_endpoint_200_readonly_rootfs: {"status":"ready","ready":true,"service":"FleetSec.Api.Secure","version":"1.0.0"}
+PASS sqlite_database_created: owner=1654 size=20480
+PASS root_filesystem_read_only: read-only
+PASS sqlite_database_rewritten_by_app: api=201 sha_changed=True
+PASS sqlite_auxiliary_and_tmp_files_writable: ok
+PASS sqlite_database_deleted_and_recreated_on_restart: ready=200 sha_changed=True
+PASS sqlite_database_deletable_by_app_user: deleted
+ecs-task-ephemeral-storage: 10/10 checks passed

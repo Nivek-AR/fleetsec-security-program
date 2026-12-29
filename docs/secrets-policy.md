@@ -32,22 +32,33 @@ compose.
 | AWS desde GitHub Actions | OIDC con trust policy restringida a repo + environment, `id-token: write` solo en el job de AWS |
 | AWS desde la sesión de ejecución | credenciales temporales con MFA (propuesta de Pi en la anotación de acceso a AWS); nunca root, nunca access key |
 | API en ejecución | variables de entorno, archivo montado o URL interna de un broker en memoria (`FLEETPAY_API_KEY(_FILE/_URL)`, `JWT_SIGNING_KEY(_FILE/_URL)`, `AUTH_ACCOUNT_HMAC_KEY(_FILE/_URL)`, `FLEETPAY_URL`, `DIAG_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`). Secure se niega a arrancar si la clave JWT o la clave HMAC de cuenta faltan, tienen menos de 256 bits de material (medidos en bytes), son conocidas/de baja entropía o si ambas son la misma clave |
-| API en AWS | Secrets Manager entregado a la tarea ECS por su IAM role (no en la definición desplegada) |
-| Credencial de RDS | Secrets Manager con rotación de 30 días mediante Lambda dentro de la VPC (acceso a RDS y al endpoint de Secrets Manager, permisos solo sobre ese secreto y su clave KMS, SG y logs propios). **Nota 4a (2026-12-28):** la decisión vigente para el bloque 4b es el secreto maestro administrado de RDS con rotación administrada de 30 días sin Lambda (`docs/adr/0016-terraform-security-baseline-4a.md`); esta fila se corrige en el PR 4b junto con la de la sección 4 |
+| API en AWS | Secrets Manager entregado a la tarea ECS por su IAM role (no en la definición desplegada): Terraform crea `fleetsec-staging-jwt-signing-key` y `fleetsec-staging-auth-account-hmac-key` **sin versión** y cifrados con la CMK `secrets`; los valores se cargan fuera de banda antes del primer arranque real, nunca en el repositorio |
+| Credencial de RDS | Secreto maestro administrado de RDS (`manage_master_user_password`) cifrado con la CMK `rds`, con `aws_secretsmanager_secret_rotation` a 30 días y **sin `rotation_lambda_arn`**: RDS rota el secreto sin Lambda (`docs/adr/0016-terraform-security-baseline-4a.md`, `docs/terraform-baseline.md` 4b-1). El SG de RDS no tiene reglas y ninguna tarea ECS lee este secreto |
 | Estado de Terraform | bucket dedicado con SSE-KMS, versionado y `use_lockfile` (ADR-0005) |
 | Evidencia | bucket dedicado con SSE-KMS, versionado y Object Lock COMPLIANCE |
 
 ## 4. Rotación
 
-- Credencial de RDS en Secrets Manager: **30 días**, por Lambda en la VPC, con permisos solo sobre ese
-  secreto y su clave. **Nota 4a:** decisión vigente para 4b = secreto maestro administrado con
-  rotación administrada de 30 días sin Lambda; se corrige en el PR 4b.
-- CMK por servicio (`rds`, `s3`, `ecs`) con rotación anual y key policy sin `Principal "*"` (bloque 4).
+- Credencial de RDS: secreto maestro administrado por RDS con rotación de **30 días sin Lambda**
+  (`aws_secretsmanager_secret_rotation` sin `rotation_lambda_arn`), cifrado con la CMK `rds`.
+- CMK por servicio (`rds`, `s3`, `ecs`, `secrets`, `ecr`, `dynamodb`) con rotación anual y key policy
+  sin `Principal "*"` (bloque 4a/4b-1).
 - `JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` del lab: claves aleatorias generadas por
   `secrets-broker` en memoria en cada `docker compose up` y servidas solo por mTLS en la zona segura;
   no se escriben en archivos, volúmenes ni variables de entorno de contenedores. En AWS se sirven
   desde Secrets Manager (claves separadas) y la rotación de la clave JWT invalidaría las sesiones
   activas.
+- **Rotación de los secretos de la app en AWS (procedimiento manual).** Terraform crea los secretos sin
+  versión; antes del primer arranque real un operador autorizado carga cada valor fuera de banda (por
+  ejemplo con `aws secretsmanager put-secret-value`, canal controlado, sin pegarlo en el repositorio,
+  en logs ni en la definición de la tarea) y reinicia el servicio para que la tarea reciba la versión
+  nueva. Rotación manual: (1) generar el valor nuevo fuera del repo; (2) crear la versión nueva con
+  `AWSCURRENT` en el secreto correspondiente; (3) reiniciar las tareas para que tomen el valor;
+  (4) confirmar que las sesiones nuevas funcionan. Rotar `JWT_SIGNING_KEY` invalida las sesiones
+  activas; rotar `AUTH_ACCOUNT_HMAC_KEY` cambia los hashes de cuenta existentes (los contadores por
+  cuenta viejos dejan de corresponder). **Riesgo aceptado:** no hay rotación automática porque requiere
+  soporte de versiones de clave en la aplicación; queda pendiente en backlog con el skip `CKV2_AWS_57`
+  documentado.
 - La credencial FleetPay de la zona segura también la genera `secrets-broker` en memoria con
   entropía propia y es distinta de la sintética de V-10. El valor sintético de V-10 no se rota: no
   abre nada real y solo lo usa el `fleetpay-sim` de la zona vulnerable (derivado del fuente).

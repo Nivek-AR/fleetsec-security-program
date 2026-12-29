@@ -304,15 +304,26 @@ jobs:
         run: python .github/security/trusted_config.py --dest .security-config
       - name: Build Secure image
         run: docker build -f docker/Dockerfile.secure -t "fleetsec-scan-secure:${SCAN_COMMIT}" .
+      - name: Record built image ID (scanned and storage-tested image)
+        id: image
+        run: |
+          set -euo pipefail
+          image_id="$(docker image inspect --format '{{.Id}}' "fleetsec-scan-secure:${SCAN_COMMIT}")"
+          echo "id=${image_id}" >> "$GITHUB_OUTPUT"
+          echo "Built image ID: ${image_id}"
       - name: Scan Secure image with Trivy
         continue-on-error: true
         run: |
           set +e
           rm -f trivy-image-raw.json trivy-image.exit-code
-          trivy image --format json --scanners vuln --output trivy-image-raw.json "fleetsec-scan-secure:${SCAN_COMMIT}"
+          trivy image --format json --scanners vuln --output trivy-image-raw.json "${{ steps.image.outputs.id }}"
           code=$?
           printf '%s\n' "$code" > trivy-image.exit-code
           exit 0
+      - name: Prove ECS task ephemeral storage on the scanned image ID
+        run: |
+          set -euo pipefail
+          python poc/tests/ecs_task_ephemeral_storage.py --image "${{ steps.image.outputs.id }}" --no-build | tee ecs-task-ephemeral-storage.txt
       - name: Evaluate Trivy image severities
         run: python .github/security/parse_trivy_image.py --input trivy-image-raw.json --security-dir .security-config/.github/security --output-dir trivy-image-report --commit "$SCAN_COMMIT" --tool-exit-code "$(cat trivy-image.exit-code 2>/dev/null || echo 127)"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -320,6 +331,13 @@ jobs:
         with:
           name: trivy-image-report
           path: trivy-image-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: ecs-task-storage-evidence
+          path: ecs-task-ephemeral-storage.txt
           if-no-files-found: ignore
           retention-days: 14
 
@@ -354,7 +372,7 @@ jobs:
       - name: Select trusted base configuration
         run: python .github/security/trusted_config.py --dest .security-config
       - name: Run Checkov fixtures and real Terraform when present
-        run: python .github/security/run_checkov.py --security-dir .security-config/.github/security --output-dir checkov-report --commit "$SCAN_COMMIT" --checkov-bin checkov
+        run: python .security-config/.github/security/run_checkov.py --security-dir .security-config/.github/security --output-dir checkov-report --commit "$SCAN_COMMIT" --checkov-bin checkov
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
@@ -405,20 +423,38 @@ jobs:
           set -euo pipefail
           python .github/security/install_tool.py --tool terraform --version 1.17.3 --dest "$HOME/.cache/fleetsec-tools"
           echo "$HOME/.cache/fleetsec-tools/bin" >> "$GITHUB_PATH"
-      - name: Select terraform gate policy (trusted base or candidate)
+      - name: Select trusted terraform gate policy script (base copy or head bootstrap)
         id: policy
         run: |
           set -euo pipefail
           python .github/security/trusted_config.py --dest .security-config
-          if python -c 'import json,sys; d=json.load(open(".security-config/.github/security/policy.json")); sys.exit(0 if "terraform_gate" in d else 1)'; then
-            echo "dir=.security-config/.github/security" >> "$GITHUB_OUTPUT"
-            echo "source=base-trusted" >> "$GITHUB_OUTPUT"
-            echo "NOTICE: terraform gate policy comes from the base branch (trusted authority)."
-          else
-            echo "dir=.github/security" >> "$GITHUB_OUTPUT"
-            echo "source=head-candidate" >> "$GITHUB_OUTPUT"
-            echo "::warning::Base branch has no terraform_gate policy yet: running the CANDIDATE gate policy and gate code from this PR (trust-zone transition; becomes authority only with the merge)."
-          fi
+          python - <<'PY'
+          import json, os
+          selection = json.load(open(".security-config/gate_policy_selection.json", encoding="utf-8"))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"gate_policy_script={selection['script']}\n")
+              handle.write(f"gate_policy_source={selection['gate_policy_source']}\n")
+          PY
+      - name: Prepare trusted gate policy (base authoritative, validated additions)
+        id: gate
+        run: |
+          set -euo pipefail
+          python "${{ steps.policy.outputs.gate_policy_script }}" \
+            --base-security-dir .security-config/.github/security \
+            --candidate-security-dir .github/security \
+            --out gate-config \
+            --metadata-out gate-config/policy-metadata.json \
+            --summary-out gate-config/policy-summary.md \
+            --gate-policy-source "${{ steps.policy.outputs.gate_policy_source }}"
+          python - <<'PY'
+          import json, os
+          metadata = json.load(open("gate-config/policy-metadata.json", encoding="utf-8"))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write("dir=gate-config\n")
+              handle.write(f"policy_source={metadata['policy_source']}\n")
+              handle.write(f"gate_policy_source={metadata['gate_policy_source']}\n")
+          PY
+          cat gate-config/policy-summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Terraform format check
         run: terraform fmt -check -recursive -diff modules/security-baseline infra/staging
       - name: Init providers with readonly lock (only network step)
@@ -462,11 +498,11 @@ jobs:
           code=$?
           set -e
           echo "checkov port-variable real exit code: ${code}"
-          python .github/security/check_port_variable_checkov.py --raw gate-generated/port-variable-checkov-raw.json --returncode "${code}" --output gate-generated/port-variable-checkov.json --stderr gate-generated/port-variable-checkov.err
+          python .security-config/.github/security/check_port_variable_checkov.py --raw gate-generated/port-variable-checkov-raw.json --returncode "${code}" --output gate-generated/port-variable-checkov.json --stderr gate-generated/port-variable-checkov.err
       - name: Run plan gate and gate self-check fixtures
         run: |
           set -euo pipefail
-          python .github/security/terraform_gate.py --plan terraform-artifacts/plan.json --security-dir "${{ steps.policy.outputs.dir }}" --output-dir terraform-report --commit "$SCAN_COMMIT" --policy-source "${{ steps.policy.outputs.source }}" --summary-out terraform-artifacts/plan-summary.json --plan-fixtures --generated-dir gate-generated
+          python .github/security/terraform_gate.py --plan terraform-artifacts/plan.json --security-dir "${{ steps.gate.outputs.dir }}" --output-dir terraform-report --commit "$SCAN_COMMIT" --policy-source "${{ steps.gate.outputs.policy_source }}" --gate-policy-source "${{ steps.gate.outputs.gate_policy_source }}" --policy-metadata gate-config/policy-metadata.json --summary-out terraform-artifacts/plan-summary.json --plan-fixtures --generated-dir gate-generated
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

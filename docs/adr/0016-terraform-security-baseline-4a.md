@@ -80,6 +80,6 @@ cumplimiento).
   `mock_provider`, plan offline, gate propio y Checkov bloqueante).
 - Riesgos: las condiciones de las key policies y las bucket policies no se probaron contra AWS real;
   el primer apply del bloque 4 debe confirmar entrega de CloudTrail y Flow Logs.
-- Deuda registrada: `docs/secrets-policy.md` describe hoy rotación con Lambda para la credencial de
-  RDS; la decisión de 4b es secreto maestro administrado con rotación administrada de 30 días. La
-  corrección de esa frase queda registrada para el PR 4b.
+- Deuda registrada y **cerrada en PR 4b-1**: `docs/secrets-policy.md` ya no describe rotación con
+  Lambda para la credencial de RDS; documenta el secreto maestro administrado con rotación administrada
+  de 30 días sin Lambda y el modelo de secretos de la app de 4b-1.

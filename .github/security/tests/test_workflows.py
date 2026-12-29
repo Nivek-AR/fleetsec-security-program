@@ -388,8 +388,17 @@ class TerraformJobContractTests(unittest.TestCase):
             "terraform -chdir=infra/staging validate",
             "terraform -chdir=modules/security-baseline test",
             "sudo -n unshare -n -- bash",
-            "terraform_gate.py --plan terraform-artifacts/plan.json",
+            '--security-dir "${{ steps.gate.outputs.dir }}"',
             "--plan-fixtures",
+            ".security-config/.github/security/check_port_variable_checkov.py",
+            "trusted_config.py --dest .security-config",
+            "gate_policy_selection.json",
+            "--base-security-dir .security-config/.github/security",
+            "--metadata-out gate-config/policy-metadata.json",
+            "--summary-out gate-config/policy-summary.md",
+            "--gate-policy-source",
+            "--policy-metadata gate-config/policy-metadata.json",
+            "GITHUB_STEP_SUMMARY",
         ):
             self.assertIn(token, self.script_text, token)
 
@@ -400,12 +409,72 @@ class TerraformJobContractTests(unittest.TestCase):
         self.assertNotIn("permissions", self.job)
         self.assertNotIn("AKIA", job_text)
 
-    def test_terraform_job_selects_candidate_policy_only_when_base_lacks_it(self) -> None:
+    def test_terraform_job_runs_gate_policy_from_base_copy_when_present_else_head_bootstrap(self) -> None:
         select = next(step for step in self.job["steps"] if step.get("id") == "policy")
         self.assertIn("trusted_config.py --dest .security-config", select["run"])
-        self.assertIn('"terraform_gate" in d', select["run"])
-        self.assertIn("source=head-candidate", select["run"])
-        self.assertIn("source=base-trusted", select["run"])
+        self.assertIn("gate_policy_selection.json", select["run"])
+        self.assertIn("gate_policy_script", select["run"])
+        self.assertIn("gate_policy_source", select["run"])
+        prepare = next(step for step in self.job["steps"] if step.get("id") == "gate")
+        self.assertIn('"${{ steps.policy.outputs.gate_policy_script }}"', prepare["run"])
+        self.assertNotIn("python .github/security/gate_policy.py --base-security-dir", prepare["run"])
+        self.assertIn("--gate-policy-source", prepare["run"])
+        self.assertIn("policy-metadata.json", prepare["run"])
+        self.assertIn("GITHUB_STEP_SUMMARY", prepare["run"])
+        run_gate = next(
+            step for step in self.job["steps"] if "terraform_gate.py --plan" in str(step.get("run") or "")
+        )
+        self.assertIn("--gate-policy-source", run_gate["run"])
+        self.assertIn("--policy-source", run_gate["run"])
+        self.assertIn("--policy-metadata gate-config/policy-metadata.json", run_gate["run"])
+
+    def test_trivy_image_job_scans_and_storage_tests_the_same_built_image_id(self) -> None:
+        job = self.workflow["jobs"]["trivy-image"]
+        steps = job["steps"]
+        image_step = next(step for step in steps if step.get("id") == "image")
+        self.assertIn("docker image inspect", image_step["run"])
+        scan_step = next(step for step in steps if "trivy image" in str(step.get("run") or ""))
+        self.assertIn("${{ steps.image.outputs.id }}", scan_step["run"])
+        storage_step = next(step for step in steps if "ecs_task_ephemeral_storage.py" in str(step.get("run") or ""))
+        self.assertIn("--image \"${{ steps.image.outputs.id }}\"", storage_step["run"])
+        self.assertIn("--no-build", storage_step["run"])
+        self.assertEqual(
+            list(self.workflow["jobs"].keys()),
+            [
+                "build-and-test",
+                "semgrep",
+                "trivy-fs",
+                "sbom",
+                "image-pin-check",
+                "trivy-image",
+                "checkov",
+                "terraform",
+                "gitleaks",
+                "expected-detection",
+                "dast-zap",
+                "python-static",
+                "policy-evaluator",
+            ],
+        )
+
+    def test_checkov_job_runs_trusted_base_script_and_policy(self) -> None:
+        workflow_text = (REPO_ROOT / ".github/workflows/security-scan.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            ".security-config/.github/security/run_checkov.py --security-dir .security-config/.github/security",
+            workflow_text,
+        )
+        self.assertNotIn("python .github/security/run_checkov.py", workflow_text)
+
+    def test_privileged_publisher_workflow_checks_out_main_in_every_job(self) -> None:
+        workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/security-policy.yml").read_text(encoding="utf-8"))
+        for name, job in workflow["jobs"].items():
+            checkouts = [
+                step for step in job["steps"]
+                if str(step.get("uses") or "").startswith("actions/checkout@")
+            ]
+            self.assertTrue(checkouts, name)
+            for step in checkouts:
+                self.assertEqual((step.get("with") or {}).get("ref"), "main", name)
 
     def test_port_variable_checkov_step_uses_real_exit_code_and_validates_complete_json(self) -> None:
         step = next(
@@ -416,7 +485,7 @@ class TerraformJobContractTests(unittest.TestCase):
         run = step["run"]
         self.assertIn("code=$?", run)
         self.assertIn('--returncode "${code}"', run)
-        self.assertIn("check_port_variable_checkov.py", run)
+        self.assertIn(".security-config/.github/security/check_port_variable_checkov.py", run)
         self.assertIn("--raw gate-generated/port-variable-checkov-raw.json", run)
         self.assertIn("--output gate-generated/port-variable-checkov.json", run)
         self.assertNotIn("0 if not failed else 1", run)

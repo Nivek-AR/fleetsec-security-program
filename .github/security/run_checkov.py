@@ -22,21 +22,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, atomic_write_json, load_policy, make_finding, make_report, normalize_path  # noqa: E402
 
 TIMEOUT_SECONDS = 300
-# Transitional expectations for the base-branch policy shape (plain fixture names without
-# expected_checks); removed when the block 4a policy is the base branch policy.
-LEGACY_FIXTURE_EXPECTED = {
-    "unsafe-22.tf": ["CKV_AWS_24"],
-    "unsafe-3389.tf": ["CKV_AWS_25"],
-    "unsafe-22-ipv6.tf": ["CKV_AWS_24"],
-    "unsafe-3389-ipv6.tf": ["CKV_AWS_25"],
-}
-LEGACY_EXCLUDED_PREFIXES = (
-    ".github/security/fixtures/",
-    ".security-config/",
-    "local/",
-    "Prueba/",
-    ".git/",
-)
 
 
 def find_checkov(preferred: str | None) -> str:
@@ -187,36 +172,32 @@ def fixture_case(name: str, is_unsafe: bool, expected_ids: list[str] | None, res
 
 
 def fixture_specs(cfg: dict) -> list[tuple[str, bool, list[str] | None]]:
+    """Structured policy shape only: unsafe fixtures are objects with file and expected_checks."""
     specs: list[tuple[str, bool, list[str] | None]] = []
     for item in cfg.get("unsafe_fixtures") or []:
-        if isinstance(item, str):
-            specs.append((item, True, LEGACY_FIXTURE_EXPECTED.get(item, [])))
-        else:
-            specs.append((str(item.get("file") or ""), True, sorted(str(x) for x in (item.get("expected_checks") or []))))
+        if not isinstance(item, dict):
+            raise PipelineError("checkov unsafe_fixtures entries must be objects with file and expected_checks")
+        name = item.get("file")
+        expected = item.get("expected_checks")
+        if not isinstance(name, str) or not name:
+            raise PipelineError("checkov unsafe_fixtures entry is missing file")
+        if not isinstance(expected, list) or not expected or not all(isinstance(x, str) and x for x in expected):
+            raise PipelineError(f"checkov unsafe fixture {name} must declare a non-empty expected_checks list")
+        specs.append((name, True, sorted(expected)))
     for item in cfg.get("safe_fixtures") or []:
-        name = item if isinstance(item, str) else str(item.get("file") or "")
-        specs.append((name, False, None))
+        if not isinstance(item, str) or not item:
+            raise PipelineError("checkov safe_fixtures entries must be fixture file names")
+        specs.append((item, False, None))
     return specs
 
 
 
 def resolve_real_roots(repo: Path, cfg: dict) -> list[str]:
-    """Declared real Terraform roots; transitional discovery for the base-branch policy shape."""
+    """Declared real Terraform roots only; discovery of undeclared roots is not allowed."""
     declared = cfg.get("real_terraform_roots")
-    if declared is not None:
-        return [str(item) for item in declared]
-    found: set[str] = set()
-    for path in repo.rglob("*.tf"):
-        rel = normalize_path(path.relative_to(repo).as_posix())
-        if (
-            rel.startswith(LEGACY_EXCLUDED_PREFIXES)
-            or "/.terraform/" in f"/{rel}/"
-            or "/bin/" in f"/{rel}/"
-            or "/obj/" in f"/{rel}/"
-        ):
-            continue
-        found.add(normalize_path(path.parent.relative_to(repo).as_posix()))
-    return sorted(found)
+    if not isinstance(declared, list) or not declared or not all(isinstance(item, str) and item for item in declared):
+        raise PipelineError("checkov.real_terraform_roots must declare a non-empty list of Terraform roots")
+    return list(declared)
 
 
 
