@@ -1,10 +1,10 @@
 {
   "blocking": [],
-  "commit": "2ddc691d68e70ffd1906178ad5e4ee74045451b9",
+  "commit": "5990ec5e15647bcac2618bf1dc08c4f3461940c5",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-30T00:19:54Z",
+  "generated_at": "2026-12-30T01:37:48Z",
   "metadata": {
     "checkov_port_variable": {
       "errors": [],

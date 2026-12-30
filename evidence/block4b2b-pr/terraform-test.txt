@@ -68,7 +68,10 @@ tests/security_baseline.tftest.hcl... in progress
   run "rejects_geo_exception_without_reason_or_owner"... pass
   run "cloudfront_vpc_origin_contract"... pass
   run "cloudfront_distribution_and_route53_contract"... pass
+  run "accepts_host_geo_exception_32"... pass
+  run "rejects_geo_exception_slash_0"... pass
+  run "rejects_geo_exception_slash_16"... pass
 tests/security_baseline.tftest.hcl... tearing down
 tests/security_baseline.tftest.hcl... pass
 
-Success! 69 passed, 0 failed.
+Success! 72 passed, 0 failed.
