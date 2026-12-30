@@ -168,47 +168,25 @@ variable "guardduty_regions" {
   ]
 
   validation {
-    condition     = length(var.guardduty_regions) > 0
-    error_message = "guardduty_regions must contain at least one AWS Region."
-  }
-
-  validation {
-    condition     = length(distinct(var.guardduty_regions)) == length(var.guardduty_regions)
-    error_message = "guardduty_regions must not contain duplicates."
-  }
-
-  validation {
-    condition     = alltrue([for region in var.guardduty_regions : can(regex("^[a-z]{2}-[a-z]+-\\d$", region))])
-    error_message = "guardduty_regions must contain AWS Region codes such as us-east-1."
-  }
-
-  validation {
-    condition = alltrue([
-      for region in var.guardduty_regions : contains([
-        "ap-northeast-1",
-        "ap-northeast-2",
-        "ap-northeast-3",
-        "ap-south-1",
-        "ap-southeast-1",
-        "ap-southeast-2",
-        "ca-central-1",
-        "eu-central-1",
-        "eu-north-1",
-        "eu-west-1",
-        "eu-west-2",
-        "eu-west-3",
-        "sa-east-1",
-        "us-east-1",
-        "us-east-2",
-        "us-west-1",
-        "us-west-2",
-      ], region)
+    condition = length(var.guardduty_regions) == 17 && toset(var.guardduty_regions) == toset([
+      "ap-northeast-1",
+      "ap-northeast-2",
+      "ap-northeast-3",
+      "ap-south-1",
+      "ap-southeast-1",
+      "ap-southeast-2",
+      "ca-central-1",
+      "eu-central-1",
+      "eu-north-1",
+      "eu-west-1",
+      "eu-west-2",
+      "eu-west-3",
+      "sa-east-1",
+      "us-east-1",
+      "us-east-2",
+      "us-west-1",
+      "us-west-2",
     ])
-    error_message = "guardduty_regions may only contain the 17 commercial Regions enabled by default; opt-in Regions are excluded."
-  }
-
-  validation {
-    condition     = contains(var.guardduty_regions, var.aws_region)
-    error_message = "guardduty_regions must include the module region (us-east-1) for the central EventBridge rule."
+    error_message = "guardduty_regions must contain exactly the 17 commercial Regions enabled by default as a set: 17 elements, no duplicates, no foreign Regions and no missing Regions (order does not matter)."
   }
 }
