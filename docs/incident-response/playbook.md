@@ -1,0 +1,822 @@
+# Playbook de contención — incidente FleetSec (entregable 04, bloque 5)
+
+> Escenario: breach activo de la ficha de la prueba técnica (T+00:00 a T+02:00). Este documento es un procedimiento operativo de contención y preservación de evidencia. **No se ejecutó contra AWS**: los comandos son plantillas para el equipo de respuesta con autorización expresa. La validación estática sin credenciales está en `evidence/block5-ir/aws-cli-validation.txt`.
+>
+> **Fecha de consulta de todas las fuentes oficiales citadas: 2026-12-30 UTC.** Cada afirmación técnica incluye la URL oficial y la fecha de consulta. Las referencias de comandos son la *AWS CLI v2 Command Reference* oficial (https://awscli.amazonaws.com/v2/documentation/api/latest/reference/, consultada 2026-12-30 UTC) y se detallan por comando al final del documento.
+
+## Alcance, identidades y reglas
+
+- **Solo se actúa sobre las identidades del incidente**: `svc-monitoring` y, si se identifica como usuario IAM, `INITIAL_CONSOLE_IAM_USER`. Nunca se ejecutan acciones masivas sobre todos los usuarios de la cuenta (listar y modificar en bloque a todos los usuarios está prohibido en este playbook).
+- Si `INITIAL_CONSOLE_IAM_USER` es un rol, una identidad federada o de IAM Identity Center, **no se aplican comandos de usuario IAM** sobre esa identidad: se sigue el procedimiento correspondiente documentado en el Paso 0 y en el Paso 3.
+- Si `INITIAL_CONSOLE_IAM_USER` no puede identificarse, se marca `UNKNOWN` y las medidas de usuario se aplican **solo a `svc-monitoring`** hasta identificarlo.
+- No se modifica ni se consulta con comandos de escritura el bucket `fleetpay-prod-drivers`. No se asume que los logs de origen (`SOURCE_LOG_URI`) estén en ese bucket.
+- No se usan credenciales de cuenta en la validación de este documento; las llamadas reales solo las haría el operador autorizado durante un incidente real.
+
+### Datos de la ficha usados literalmente
+
+| Dato | Valor de la ficha |
+|---|---|
+| Usuario de servicio | `svc-monitoring` |
+| Instancia EC2 | `i-0abc1234def56789` |
+| CMK | `prod-data-key` |
+| Bucket de datos | `fleetpay-prod-drivers` |
+| IP externa del incidente | `185.220.101.22` (Tor, AS 213151) |
+| IP interna del flujo de salida | `10.0.2.45` |
+| Imagen maliciosa | `docker.io/attacker/exfil:latest` |
+| Hallazgo inicial | GuardDuty `UnauthorizedAccess:IAMUser/ConsoleLoginSuccess.B` (T+00:00) |
+| Hallazgo de exfiltración DNS | GuardDuty `Trojan:EC2/DNSDataExfiltration` sobre `i-0abc1234def56789` (T+01:50) |
+
+### Marcadores y datos desconocidos (no inventar)
+
+La ficha es relativa (`T+...`) y no entrega región, fechas absolutas, nombres de recursos forenses ni ubicación de logs de origen. Los siguientes marcadores son **solo** para datos que la ficha no proporciona:
+
+| Variable / marcador | Significado y origen | Fuente del valor |
+|---|---|---|
+| `<REGION>` | Región AWS de los recursos del incidente (`svc-monitoring`, instancia, bucket, log groups). | La ficha no la da. Obtenerla del hallazgo de GuardDuty / evento original de CloudTrail; no asumir. |
+| `<INITIAL_CONSOLE_IAM_USER>` | Identidad del `ConsoleLogin` exitoso de T+00:00. | Se identifica en el **Paso 0** desde el evento original de CloudTrail. Si no se puede, usar `UNKNOWN` y aplicar medidas de usuario solo a `svc-monitoring`. |
+| `<INCIDENT_START_UTC>` / `<INCIDENT_END_UTC>` | Instantes UTC reales correspondientes a T+00:00 y T+02:00 (o ventana de investigación del incidente). | La ficha no da fecha/hora absoluta; obtenerlos del hallazgo original y de la recepción de la alerta. No inventar fechas. |
+| `<SOURCE_LOG_URI>` | Ubicación real de los logs de origen a copiar. | La ficha no la da. **No asumir que es `fleetpay-prod-drivers`**. Si no es un URI S3, usar el mecanismo de origen que corresponda y documentarlo. |
+| `<FORENSIC_BUCKET>` | Bucket forense con versionado y S3 Object Lock habilitados. | La ficha no lo da; debe existir o aprobarse antes del Paso 5. |
+| `<RETENTION_PERIOD>` | Duración de la retención por defecto del bucket forense (días o años) que se verifica con `get-object-lock-configuration`. | La ficha no la da; se contrasta contra la configuración observada antes de copiar. |
+| `<LOG_GROUP_NAME>` | Log group de CloudWatch Logs a exportar (uno por elemento de `LOG_GROUP_NAMES`). | La ficha no da log groups. |
+| `<EXPORT_WINDOW_START_UTC>` / `<EXPORT_WINDOW_END_UTC>` | Ventana de exportación en UTC ISO-8601 para `create-export-task`. | La ficha no la da. Se convierte a milisegundos desde epoch para la CLI. |
+| `ACCESS_KEY_ID` | ID de cada access key de las identidades IAM del incidente. | Se obtiene con `aws iam list-access-keys` en el Paso 1; no se escribe a mano. |
+| `ROLE_NAME` / rol asumido | Nombre/ARN de los roles asumidos por las identidades del incidente durante la ventana. | Se obtiene de CloudTrail `sts:AssumeRole` en el Paso 3; no se asumen roles ajenos. |
+| IDs de ENI, SG, subred, NACL, volumen y snapshot | Recursos derivados de `i-0abc1234def56789`. | Se obtienen con comandos de solo lectura del Paso 4 y Paso 5; no se inventan. |
+| `REVOKE_BEFORE_UTC` | Marca temporal UTC de corte para `aws:TokenIssueTime`. | Se genera con `date -u` en el momento del Paso 3. |
+| `NEW_PASSWORD` | Contraseña nueva de rollback del Paso 2. | Se obtiene de un canal aprobado de secretos; nunca se registra ni se versiona. |
+
+Convenciones: ejecutar en Bash 5 (por ejemplo, AWS CloudShell o Linux con AWS CLI v2), con `jq`, `sha256sum`, `awk`, `sed` y `date` GNU disponibles. Trabajar en un directorio local de evidencia fuera del repositorio Git, por ejemplo `~/ir-evidencia`, con `umask 077`. Los comandos de servicios regionales llevan `--region "$REGION"`; los de IAM son globales. Registrar en el expediente la versión exacta de AWS CLI (`aws --version`) y la hora UTC de inicio.
+
+---
+
+## Paso 0 — Identificar `INITIAL_CONSOLE_IAM_USER` antes de aplicar medidas
+
+El hallazgo de T+00:00 es `UnauthorizedAccess:IAMUser/ConsoleLoginSuccess.B` desde `185.220.101.22`. Antes de tocar usuarios IAM hay que identificar la identidad del evento original de CloudTrail y su tipo. Los eventos de inicio de sesión de la consola (`ConsoleLogin`, `eventSource: signin.amazonaws.com`) registran usuarios IAM, root y usuarios federados; la región donde se registra un `ConsoleLogin` puede variar (`us-east-1`, `us-east-2`, `eu-north-1` o `ap-southeast-2` según el endpoint y la cookie de alias de cuenta), por lo que hay que verificarla en el hallazgo/evento y repetir la búsqueda en la región correcta si hace falta ([AWS CloudTrail — AWS Management Console sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html), consultado 2026-12-30 UTC; [AWS CLI v2 — cloudtrail lookup-events](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/cloudtrail/lookup-events.html), consultado 2026-12-30 UTC).
+
+```bash
+# Variables de contexto (marcadores de la ficha; ver tabla anterior)
+REGION="<REGION>"
+INCIDENT_START_UTC="<INCIDENT_START_UTC>"
+INCIDENT_END_UTC="<INCIDENT_END_UTC>"
+INITIAL_CONSOLE_IAM_USER="<INITIAL_CONSOLE_IAM_USER>"
+SOURCE_LOG_URI="<SOURCE_LOG_URI>"
+FORENSIC_BUCKET="<FORENSIC_BUCKET>"
+RETENTION_PERIOD="<RETENTION_PERIOD>"
+LOG_GROUP_NAMES=("<LOG_GROUP_NAME>")
+EXPORT_WINDOW_START_UTC="<EXPORT_WINDOW_START_UTC>"
+EXPORT_WINDOW_END_UTC="<EXPORT_WINDOW_END_UTC>"
+```
+
+Buscar el evento `ConsoleLogin` exitoso desde `185.220.101.22` en la ventana del incidente y extraer la identidad:
+
+```bash
+aws cloudtrail lookup-events \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=ConsoleLogin \
+  --start-time "$INCIDENT_START_UTC" --end-time "$INCIDENT_END_UTC" \
+  --region "$REGION" --output json > console-login-events.json
+
+jq -r '
+  .Events[].CloudTrailEvent | fromjson
+  | select((.eventSource // "") == "signin.amazonaws.com"
+           and (.eventName // "") == "ConsoleLogin"
+           and (.sourceIPAddress // "") == "185.220.101.22"
+           and (.responseElements.ConsoleLogin // "") == "Success")
+  | [.eventTime, (.awsRegion // ""), (.userIdentity.type // ""),
+     (.userIdentity.arn // ""), (.userIdentity.userName // ""),
+     (.userIdentity.sessionContext.sessionIssuer.userName // ""),
+     (.userIdentity.sessionContext.sessionIssuer.arn // ""),
+     (.userIdentity.onBehalfOf.identityStoreArn // ""),
+     (.userIdentity.onBehalfOf.userId // "")]
+  | @tsv
+' console-login-events.json | tee console-login-candidatos.tsv
+```
+
+- La CLI v2 pagina `lookup-events` automáticamente por defecto; si se ejecuta con `--no-paginate` y quedan páginas, reanudar con `--starting-token` (no usar `--next-token`: no es una opción de la CLI v2 para este comando). Si el evento no está en la región consultada, comprobar la región documentada para `ConsoleLogin` en el hallazgo original ([AWS CloudTrail — sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html), consultado 2026-12-30 UTC). La estructura de `userIdentity` para usuario IAM, rol asumido, usuario de IAM Identity Center y usuarios federados está documentada en [AWS CloudTrail — CloudTrail user identity element](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html) (consultado 2026-12-30 UTC).
+
+### Decisión sobre la identidad inicial
+
+| Resultado observado en `userIdentity` / evento | Procedimiento a seguir |
+|---|---|
+| `type == "IAMUser"` con `userName` (no root) | Fijar `INITIAL_CONSOLE_IAM_USER` a ese `userName`; añadirlo a `INCIDENT_IAM_USERS` si es distinto de `svc-monitoring`. Aplicar Pasos 1–3 de usuario IAM solo a esas identidades. |
+| `type == "Root"` | No es un usuario IAM: **no** ejecutar comandos de usuario IAM sobre root. Escalar al procedimiento de credenciales root de la organización y documentar; las medidas de usuario se limitan a `svc-monitoring`. |
+| `type == "AssumedRole"` con rol `AWSReservedSSO_...`, o `type == "IdentityCenterUser"`, o `onBehalfOf.identityStoreArn` presente | Es una identidad de **IAM Identity Center**. **No** usar comandos de usuario IAM ni `put-role-policy` sobre roles creados por permission sets (IAM no permite editar esos roles; ver [IAM — Revoke IAM role temporary security credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), consultado 2026-12-30 UTC). Guardar `userId`, `identityStoreArn` y el ARN del rol; seguir el procedimiento de IAM Identity Center del Paso 3. |
+| `type == "AssumedRole"` (rol no gestionado por IAM Identity Center) o `type == "FederatedUser"` | Es una identidad federada/rol asumido: **no** usar comandos de usuario IAM. Guardar el rol (`sessionContext.sessionIssuer.userName` / ARN) y el proveedor federado; deshabilitar el acceso en el IdP y revocar sesiones del rol conforme al Paso 3. |
+| No se encuentra el evento o hay ambigüedad | Marcar `INITIAL_CONSOLE_IAM_USER="UNKNOWN"`. **No adivinar**. Aplicar medidas de usuario **solo a `svc-monitoring`** y registrar el GAP de identificación para completarlo cuando se acceda a CloudTrail/GuardDuty ([AWS CLI v2 — cloudtrail lookup-events](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/cloudtrail/lookup-events.html), consultado 2026-12-30 UTC). |
+
+```bash
+# Lista cerrada de usuarios IAM del incidente. Solo añadir INITIAL_CONSOLE_IAM_USER
+# si el Paso 0 confirmó type == "IAMUser" (nunca roles, federados ni Identity Center).
+INCIDENT_IAM_USERS=("svc-monitoring")
+if [ "$INITIAL_CONSOLE_IAM_USER" != "UNKNOWN" ] \
+   && [ -n "$INITIAL_CONSOLE_IAM_USER" ] \
+   && [ "$INITIAL_CONSOLE_IAM_USER" != "svc-monitoring" ]; then
+  INCIDENT_IAM_USERS+=("$INITIAL_CONSOLE_IAM_USER")
+fi
+```
+
+---
+
+## Paso 1 — Revocar credenciales: listar y desactivar todas las access keys
+
+Objetivo: localizar **todas** las access keys de cada usuario IAM del incidente y pasarlas a `Inactive` con `update-access-key`, sin eliminarlas hasta preservar la evidencia. La desactivación impide el uso de la clave para firmar solicitudes a AWS; las claves deben conservarse para el análisis forense ([AWS CLI v2 — iam list-access-keys](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-access-keys.html), [AWS CLI v2 — iam update-access-key](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/update-access-key.html) y [IAM — Update access keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html), consultados 2026-12-30 UTC).
+
+```bash
+for IAM_USER in "${INCIDENT_IAM_USERS[@]}"; do
+  aws iam list-access-keys --user-name "$IAM_USER" --output json \
+    > "evidencia-${IAM_USER}-access-keys.json"
+
+  jq -r '.AccessKeyMetadata[] | select(.Status == "Active") | .AccessKeyId' \
+    "evidencia-${IAM_USER}-access-keys.json" > "access-keys-activas-${IAM_USER}.txt"
+
+  while read -r ACCESS_KEY_ID; do
+    [ -n "$ACCESS_KEY_ID" ] || continue
+    aws iam update-access-key \
+      --user-name "$IAM_USER" \
+      --access-key-id "$ACCESS_KEY_ID" \
+      --status Inactive
+  done < "access-keys-activas-${IAM_USER}.txt"
+done
+```
+
+Verificar que no quedan claves `Active` y conservar la salida como evidencia:
+
+```bash
+for IAM_USER in "${INCIDENT_IAM_USERS[@]}"; do
+  aws iam list-access-keys --user-name "$IAM_USER" --output json \
+    > "evidencia-${IAM_USER}-access-keys-post.json"
+  jq -e '[.AccessKeyMetadata[] | select(.Status == "Active")] | length == 0' \
+    "evidencia-${IAM_USER}-access-keys-post.json"
+done
+```
+
+**No borrar** las claves en este paso. `aws iam delete-access-key` solo puede ejecutarse después de completar el Paso 5 (evidencia preservada), con aprobación del responsable de incidente y dejando registro; la referencia del comando es [AWS CLI v2 — iam delete-access-key](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-access-key.html) (consultado 2026-12-30 UTC). Si en el futuro se aprueba:
+
+```bash
+# NO ejecutar durante la contención ni antes del Paso 5:
+# aws iam delete-access-key --user-name "$IAM_USER" --access-key-id "$ACCESS_KEY_ID"
+```
+
+### Rollback del Paso 1
+
+**Nunca reactivar una clave comprometida** (`--status Active` está prohibido como rollback). Tras la remediación y con aprobación, emitir credenciales nuevas para el usuario y entregarlas por un canal seguro; la clave secreta solo se puede recuperar en el momento de creación ([AWS CLI v2 — iam create-access-key](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/create-access-key.html) e [IAM — Update access keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html), consultados 2026-12-30 UTC):
+
+```bash
+# Definir el usuario IAM a rotar tras la remediación y con aprobación:
+IAM_USER="<IAM_USER_A_ROTAR>"
+aws iam create-access-key --user-name "$IAM_USER"
+```
+
+Registrar la fecha/hora UTC y el aprobador; no guardar la clave secreta en el repositorio, en la evidencia ni en logs de consola.
+
+---
+
+## Paso 2 — Desactivar el usuario IAM
+
+IAM no tiene un interruptor único de "usuario desactivado". La desactivación se compone de: (a) eliminar el login profile para impedir el inicio de sesión en la consola, (b) mantener todas las access keys en `Inactive` (Paso 1), y (c) adjuntar una política inline de denegación total al usuario. **Eliminar el login profile no desactiva las access keys**: si el usuario tiene claves activas, estas siguen funcionando para AWS CLI/API ([IAM — Manage passwords for IAM users](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_admin-change-user.html) y [AWS CLI v2 — iam delete-login-profile](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-login-profile.html), consultados 2026-12-30 UTC).
+
+```bash
+for IAM_USER in "${INCIDENT_IAM_USERS[@]}"; do
+  if aws iam get-login-profile --user-name "$IAM_USER" >/dev/null 2>&1; then
+    aws iam delete-login-profile --user-name "$IAM_USER"
+  else
+    echo "Sin login profile para $IAM_USER"
+  fi
+done
+```
+
+Verificar que las access keys siguen inactivas (si alguna apareciera `Active`, volver al Paso 1 y desactivarla antes de continuar):
+
+```bash
+for IAM_USER in "${INCIDENT_IAM_USERS[@]}"; do
+  aws iam list-access-keys --user-name "$IAM_USER" --output json \
+    | jq -e '[.AccessKeyMetadata[] | select(.Status == "Active")] | length == 0'
+done
+```
+
+Adjuntar la política inline de denegación total (se registra el nombre exacto para el rollback):
+
+```bash
+DENY_ALL_POLICY_NAME="FleetSec-Containment-DenyAll-$(date -u +%Y%m%dT%H%M%SZ)"
+printf '%s\n' "$DENY_ALL_POLICY_NAME" > deny-all-policy-name.txt
+
+cat > /tmp/deny-all.json <<'JSON'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*"
+    }
+  ]
+}
+JSON
+
+for IAM_USER in "${INCIDENT_IAM_USERS[@]}"; do
+  aws iam list-user-policies --user-name "$IAM_USER" --output json \
+    > "evidencia-${IAM_USER}-inline-politicas-antes.json"
+  aws iam put-user-policy \
+    --user-name "$IAM_USER" \
+    --policy-name "$DENY_ALL_POLICY_NAME" \
+    --policy-document file:///tmp/deny-all.json
+done
+```
+
+La política inline `Deny` sobre el usuario bloquea las acciones del usuario IAM (un `Deny` explícito prevalece en la evaluación de políticas; ver [IAM — Policy evaluation logic](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html) y [IAM — Effect element](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_effect.html), consultados 2026-12-30 UTC); no sustituye la revocación de sesiones de roles asumidos, que se trata en el Paso 3. Referencias CLI: [aws iam get-login-profile](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-login-profile.html), [aws iam delete-login-profile](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-login-profile.html), [aws iam list-user-policies](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-user-policies.html) y [aws iam put-user-policy](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-user-policy.html) (consultados 2026-12-30 UTC).
+
+### Rollback del Paso 2
+
+Solo para un falso positivo confirmado o después de la remediación y con aprobación; nunca restaurar credenciales comprometidas. Retirar la política de denegación total y, si se necesita acceso a la consola, crear un login profile **nuevo** con contraseña nueva y cambio obligatorio; las access keys antiguas permanecen inactivas y cualquier credencial nueva se emite por el rollback del Paso 1 ([AWS CLI v2 — iam delete-user-policy](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-user-policy.html), [AWS CLI v2 — iam create-login-profile](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/create-login-profile.html), consultados 2026-12-30 UTC).
+
+```bash
+for IAM_USER in "${INCIDENT_IAM_USERS[@]}"; do
+  aws iam delete-user-policy \
+    --user-name "$IAM_USER" \
+    --policy-name "$DENY_ALL_POLICY_NAME"
+done
+
+# Solo si se aprueba restablecer acceso a la consola para UN usuario IAM concreto
+# (repetir por usuario solo con aprobación); no registrar la contraseña:
+IAM_USER="<IAM_USER_A_RESTABLECER>"
+read -r -s -p "Nueva contraseña para ${IAM_USER}: " NEW_PASSWORD; echo
+aws iam create-login-profile \
+  --user-name "$IAM_USER" \
+  --password "$NEW_PASSWORD" \
+  --password-reset-required
+unset NEW_PASSWORD
+```
+
+---
+
+## Paso 3 — Revocar sesiones
+
+### 3.1 Política inline con `aws:TokenIssueTime` sobre los usuarios IAM del incidente
+
+Se genera una política de denegación total para sesiones emitidas antes del corte. `aws:TokenIssueTime` solo está presente en solicitudes firmadas con credenciales temporales; la denegación con `DateLessThan` **no afecta a las access keys de larga duración** (esas ya se desactivaron en el Paso 1). La documentación de IAM también publica este mecanismo para revocar sesiones activas de consola de un usuario IAM antes de una hora dada ([IAM — Revoke IAM role temporary security credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), [IAM — Manage passwords for IAM users](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_admin-change-user.html) y [IAM — AWS global condition context keys (`aws:TokenIssueTime`)](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html), consultados 2026-12-30 UTC).
+
+```bash
+REVOKE_BEFORE_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+REVOKE_POLICY_NAME="FleetSec-RevokeSessions-$(date -u +%Y%m%dT%H%M%SZ)"
+printf 'REVOKE_BEFORE_UTC=%s\nREVOKE_POLICY_NAME=%s\n' \
+  "$REVOKE_BEFORE_UTC" "$REVOKE_POLICY_NAME" > revoke-sessions-parametros.txt
+
+cat > /tmp/deny-sessions-before-cutoff.json <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "DateLessThan": {
+          "aws:TokenIssueTime": "${REVOKE_BEFORE_UTC}"
+        }
+      }
+    }
+  ]
+}
+JSON
+
+for IAM_USER in "${INCIDENT_IAM_USERS[@]}"; do
+  aws iam list-user-policies --user-name "$IAM_USER" --output json \
+    > "evidencia-${IAM_USER}-inline-politicas-sesiones-antes.json"
+  aws iam put-user-policy \
+    --user-name "$IAM_USER" \
+    --policy-name "$REVOKE_POLICY_NAME" \
+    --policy-document file:///tmp/deny-sessions-before-cutoff.json
+done
+```
+
+Referencias CLI: [aws iam put-user-policy](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-user-policy.html), [aws iam list-user-policies](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-user-policies.html) (consultadas 2026-12-30 UTC). La política se propaga con la consistencia eventual de IAM; no declarar revocación efectiva sin verificar después de la propagación ([IAM — Troubleshooting IAM: Changes that I make are not always immediately visible](https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_general.html), consultado 2026-12-30 UTC).
+
+### 3.2 Buscar roles asumidos por las identidades del incidente y revocar sus sesiones
+
+Buscar en CloudTrail los eventos `sts:AssumeRole` de la ventana del incidente y filtrar **solo** a los invocados por `svc-monitoring` o por `INITIAL_CONSOLE_IAM_USER` (incluyendo role chaining mediante `sessionContext.sessionIssuer`). Si `INITIAL_CONSOLE_IAM_USER` es `UNKNOWN` o vacío, el filtro no coincide con nada para ese valor y no se amplía a otros usuarios ([AWS CLI v2 — cloudtrail lookup-events](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/cloudtrail/lookup-events.html), consultado 2026-12-30 UTC).
+
+```bash
+aws cloudtrail lookup-events \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRole \
+  --start-time "$INCIDENT_START_UTC" --end-time "$INCIDENT_END_UTC" \
+  --region "$REGION" --output json > assume-role-events.json
+
+# La CLI v2 pagina lookup-events automáticamente; si se usa --no-paginate, reanudar con --starting-token y acumular los Events.
+```
+
+Filtrar eventos y obtener ARN y nombre de los roles asumidos (solo de las identidades del incidente):
+
+```bash
+jq -r --arg ID1 "svc-monitoring" --arg ID2 "${INITIAL_CONSOLE_IAM_USER:-UNKNOWN}" '
+  def coincide($ui; $id):
+    (($id != "") and ($id != "UNKNOWN")) and
+    ((($ui.userName // "") == $id)
+     or ((($ui.arn // "") | contains($id)))
+     or ((($ui.sessionContext.sessionIssuer.userName // "") == $id))
+     or ((($ui.sessionContext.sessionIssuer.arn // "") | contains($id))));
+
+  .Events[].CloudTrailEvent | fromjson
+  | select((.eventSource // "") == "sts.amazonaws.com"
+           and (.eventName // "") == "AssumeRole")
+  | select(coincide(.userIdentity; $ID1) or coincide(.userIdentity; $ID2))
+  | {eventTime, userIdentity, roleArn: (.requestParameters.roleArn // ""),
+     roleSessionName: (.requestParameters.roleSessionName // ""),
+     assumedRoleUser: (.responseElements.assumedRoleUser.arn // "")}
+' assume-role-events.json > roles-asumidos.jsonl
+
+jq -r '.roleArn | select(length > 0)' roles-asumidos.jsonl | sort -u > roles-asumidos-arn.txt
+jq -r '.roleArn | select(length > 0) | split("/")[-1]' roles-asumidos.jsonl | sort -u > roles-asumidos-nombre.txt
+```
+
+**Documentar el impacto antes de aplicar políticas a los roles.** Para cada rol asumido en el incidente, revisar su política de confianza (quiénes pueden asumirlo, por ejemplo otros usuarios legítimos, workloads o un IdP) y sus políticas inline existentes; no tocar roles que no aparezcan en `roles-asumidos-nombre.txt`. La política `aws:TokenIssueTime` adjunta a un rol deniega a **todos** los usuarios de ese rol con sesiones emitidas antes del corte, no solo al atacante; los usuarios legítimos deberán reautenticarse y obtener credenciales nuevas, y la CLI puede conservar credenciales en caché hasta que expiren ([IAM — Revoke IAM role temporary security credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), consultado 2026-12-30 UTC). Si el rol es un service-linked role, no se puede revocar por este mecanismo; si es un rol creado por IAM Identity Center (`AWSReservedSSO_...` o ruta `aws-reserved/sso.amazonaws.com`), no intentar editarlo con `put-role-policy`: seguir 3.3.
+
+```bash
+while read -r ROLE_NAME; do
+  [ -n "$ROLE_NAME" ] || continue
+  aws iam get-role --role-name "$ROLE_NAME" --output json \
+    > "evidencia-rol-${ROLE_NAME}.json"
+  aws iam list-role-policies --role-name "$ROLE_NAME" --output json \
+    > "evidencia-rol-${ROLE_NAME}-inline-antes.json"
+done < roles-asumidos-nombre.txt
+```
+
+Con aprobación del responsable de incidente y el impacto documentado, adjuntar la política de corte a cada rol asumido identificado (no a roles ajenos):
+
+```bash
+while read -r ROLE_NAME; do
+  [ -n "$ROLE_NAME" ] || continue
+  aws iam put-role-policy \
+    --role-name "$ROLE_NAME" \
+    --policy-name "$REVOKE_POLICY_NAME" \
+    --policy-document file:///tmp/deny-sessions-before-cutoff.json
+done < roles-asumidos-nombre.txt
+```
+
+Referencias CLI: [aws iam get-role](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-role.html), [aws iam list-role-policies](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-role-policies.html), [aws iam put-role-policy](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-role-policy.html) (consultadas 2026-12-30 UTC). Si un rol asumido pertenece a otra cuenta, `get-role`/`put-role-policy` en esta cuenta no lo gestionan: documentar el ARN y escalar a respuesta a incidentes de esa cuenta; no asumir que la política local lo revoca.
+
+### 3.3 Identidades federadas e IAM Identity Center
+
+- **IAM Identity Center** (el evento inicial es `IdentityCenterUser` o un `AssumedRole` con `onBehalfOf.identityStoreArn` / rol `AWSReservedSSO_...`): no usar comandos de usuario IAM. El procedimiento oficial de revocación es: obtener el `userId` del usuario en Identity Store; añadir el `userId` a la política `Deny` del SCP de AWS Organizations aplicable; retirar todas las asignaciones de permission sets y membresías de grupo del usuario; en la consola de IAM Identity Center, en el detalle del usuario, eliminar su sesión activa en la pestaña **Active sessions**; luego **Disable user access**; mantener la política `Deny` del SCP al menos 12 horas, porque las sesiones de rol de IAM existentes continúan hasta la duración configurada del permission set (máximo 12 horas). Si se deshabilita al usuario antes de borrar la sesión activa, la consola ya no permite borrar la sesión: re-habilitar, borrar la sesión y deshabilitar de nuevo ([IAM Identity Center — Revoke user access](https://docs.aws.amazon.com/singlesignon/latest/userguide/revoke-user-permissions.html), [IAM Identity Center — Disable user access](https://docs.aws.amazon.com/singlesignon/latest/userguide/disableuser.html) y [IAM Identity Center — Understanding authentication sessions](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html), consultados 2026-12-30 UTC; [IAM — Revoke IAM role temporary security credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), consultado 2026-12-30 UTC, que remite a IAM Identity Center y prohíbe editar roles de permission sets desde IAM).
+- **Federación externa (SAML/OIDC/IdP)**: deshabilitar la cuenta/identidad del usuario en el IdP conforme al procedimiento del proveedor para impedir nuevas sesiones; identificar el rol asumido en el evento de CloudTrail (`sessionContext.sessionIssuer`) y, si no es un rol gestionado por IAM Identity Center, aplicar la política `aws:TokenIssueTime` de 3.2 a ese rol tras documentar el impacto. La deshabilitación en el IdP no es un comando AWS CLI y debe registrarse como acción externa; las sesiones temporales ya emitidas se tratan con la política de rol cuando aplique ([AWS CloudTrail — CloudTrail user identity element](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html) e [IAM — Revoke IAM role temporary security credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), consultados 2026-12-30 UTC).
+- **Identidad desconocida**: mantener `INITIAL_CONSOLE_IAM_USER="UNKNOWN"` y limitar las acciones de usuario a `svc-monitoring`; registrar el GAP.
+
+### Rollback del Paso 3
+
+**No retirar las políticas de `aws:TokenIssueTime` mientras puedan existir sesiones emitidas antes del corte.** Esperar a que expiren todas las sesiones previas (verificar la duración máxima de sesión configurada en cada rol con `get-role`, `MaxSessionDuration`; en IAM Identity Center el máximo documentado es 12 horas y el SCP `Deny` debe permanecer al menos ese plazo), confirmar con evidencia/CloudTrail y aprobación, y recién entonces eliminar las políticas inline. Para usuarios y roles, respectivamente ([AWS CLI v2 — iam delete-user-policy](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-user-policy.html), [AWS CLI v2 — iam delete-role-policy](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-role-policy.html) y [IAM Identity Center — Understanding authentication sessions](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html), consultados 2026-12-30 UTC):
+
+```bash
+for IAM_USER in "${INCIDENT_IAM_USERS[@]}"; do
+  aws iam delete-user-policy \
+    --user-name "$IAM_USER" \
+    --policy-name "$REVOKE_POLICY_NAME"
+done
+
+while read -r ROLE_NAME; do
+  [ -n "$ROLE_NAME" ] || continue
+  aws iam delete-role-policy \
+    --role-name "$ROLE_NAME" \
+    --policy-name "$REVOKE_POLICY_NAME"
+done < roles-asumidos-nombre.txt
+```
+
+Si la política de rol se adjuntó dos veces con el mismo nombre, no borrar hasta que el responsable de incidente confirme la ventana; registrar nombres y horas de corte.
+
+---
+
+## Paso 4 — Aislar la instancia `i-0abc1234def56789`
+
+El aislamiento se hace a nivel de **cada interfaz de red** de la instancia, no solo de la interfaz primaria, y empieza por guardar el estado original para poder hacer rollback. `modify-network-interface-attribute --groups` reemplaza el conjunto de security groups de la interfaz; los cambios de reglas de SG no interrumpen de inmediato las conexiones ya rastreadas ([AWS CLI v2 — ec2 modify-network-interface-attribute](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/modify-network-interface-attribute.html) y [Amazon EC2 — Security group connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html), consultados 2026-12-30 UTC).
+
+### 4.1 Enumerar todas las ENI y guardar los SG originales de cada una
+
+```bash
+INSTANCE_ID="i-0abc1234def56789"
+
+aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --region "$REGION" --output json \
+  > "evidencia-${INSTANCE_ID}-instancia.json"
+aws ec2 describe-network-interfaces \
+  --filters Name=attachment.instance-id,Values="$INSTANCE_ID" \
+  --region "$REGION" --output json > "evidencia-${INSTANCE_ID}-enis.json"
+
+jq -e '(.NetworkInterfaces | length) > 0' "evidencia-${INSTANCE_ID}-enis.json"
+jq -r '.NetworkInterfaces[].NetworkInterfaceId' "evidencia-${INSTANCE_ID}-enis.json" \
+  | sort -u > "enis-${INSTANCE_ID}.txt"
+
+# Comprobar que la vista de la instancia y la de ENIs coincide; si no, detenerse e investigar.
+diff -u \
+  <(jq -r '.Reservations[].Instances[].NetworkInterfaces[].NetworkInterfaceId' "evidencia-${INSTANCE_ID}-instancia.json" | sort -u) \
+  <(cat "enis-${INSTANCE_ID}.txt")
+
+while read -r ENI; do
+  [ -n "$ENI" ] || continue
+  aws ec2 describe-network-interfaces --network-interface-ids "$ENI" --region "$REGION" --output json \
+    > "evidencia-eni-${ENI}.json"
+  jq -r '.NetworkInterfaces[0].Groups[].GroupId' "evidencia-eni-${ENI}.json" \
+    | sort -u > "sgs-originales-${ENI}.txt"
+  while read -r SG; do
+    [ -n "$SG" ] || continue
+    aws ec2 describe-security-groups --group-ids "$SG" --region "$REGION" --output json \
+      > "evidencia-sg-original-${SG}.json"
+  done < "sgs-originales-${ENI}.txt"
+done < "enis-${INSTANCE_ID}.txt"
+```
+
+Referencias CLI: [aws ec2 describe-instances](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-instances.html), [aws ec2 describe-network-interfaces](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-network-interfaces.html), [aws ec2 describe-security-groups](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-security-groups.html) (consultadas 2026-12-30 UTC).
+
+### 4.2 Crear el SG de cuarentena y dejarlo sin reglas de entrada ni de salida
+
+Un SG nuevo tiene una regla de salida predeterminada que permite todo el tráfico saliente; si un SG no tiene reglas de salida, no se permite tráfico saliente. Hay que revocar explícitamente las reglas predeterminadas de salida IPv4 (`0.0.0.0/0`) e IPv6 (`::/0`) que existan, y verificar que ambas listas queden vacías ([Amazon VPC — Security group rules](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html), consultado 2026-12-30 UTC; [AWS CLI v2 — ec2 create-security-group](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/create-security-group.html) y [aws ec2 revoke-security-group-egress](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/revoke-security-group-egress.html), consultados 2026-12-30 UTC).
+
+```bash
+VPC_ID="$(jq -r '.NetworkInterfaces[0].VpcId' "evidencia-${INSTANCE_ID}-enis.json")"
+# Verificar que todas las ENI están en la misma VPC antes de continuar.
+
+QUARANTINE_SG_NAME="fleetsec-quarantine-${INSTANCE_ID}-$(date -u +%Y%m%dT%H%M%SZ)"
+QUARANTINE_SG_ID="$(aws ec2 create-security-group \
+  --group-name "$QUARANTINE_SG_NAME" \
+  --description "FleetSec IR quarantine for ${INSTANCE_ID}" \
+  --vpc-id "$VPC_ID" --region "$REGION" \
+  --query 'GroupId' --output text)"
+printf 'QUARANTINE_SG_ID=%s\n' "$QUARANTINE_SG_ID" > quarantine-sg-id.txt
+
+aws ec2 describe-security-groups --group-ids "$QUARANTINE_SG_ID" --region "$REGION" --output json \
+  > "evidencia-sg-cuarentena-antes.json"
+
+# Revocar la regla predeterminada de salida IPv4 si está presente.
+if jq -e '.SecurityGroups[0].IpPermissionsEgress[]? | select(((.IpRanges // [])[]?.CidrIp // "") == "0.0.0.0/0")' \
+     "evidencia-sg-cuarentena-antes.json" >/dev/null; then
+  aws ec2 revoke-security-group-egress \
+    --group-id "$QUARANTINE_SG_ID" --region "$REGION" \
+    --ip-permissions '[{"IpProtocol":"-1","IpRanges":[{"CidrIp":"0.0.0.0/0"}]}]'
+fi
+
+# Revocar la regla predeterminada de salida IPv6 si está presente.
+if jq -e '.SecurityGroups[0].IpPermissionsEgress[]? | select(((.Ipv6Ranges // [])[]?.CidrIpv6 // "") == "::/0")' \
+     "evidencia-sg-cuarentena-antes.json" >/dev/null; then
+  aws ec2 revoke-security-group-egress \
+    --group-id "$QUARANTINE_SG_ID" --region "$REGION" \
+    --ip-permissions '[{"IpProtocol":"-1","Ipv6Ranges":[{"CidrIpv6":"::/0"}]}]'
+fi
+
+aws ec2 describe-security-groups --group-ids "$QUARANTINE_SG_ID" --region "$REGION" --output json \
+  > "evidencia-sg-cuarentena-final.json"
+jq -e '.SecurityGroups[0].IpPermissions == []
+       and .SecurityGroups[0].IpPermissionsEgress == []' \
+  "evidencia-sg-cuarentena-final.json"
+```
+
+Si la aserción final falla, **no aplicar** el SG a ninguna ENI: investigar y corregir las reglas primero. Una familia de direcciones ausente en la salida significa que esa regla no existe; se registra la verificación de lista vacía.
+
+### 4.3 Aplicar el SG de cuarentena a cada ENI y verificar
+
+```bash
+while read -r ENI; do
+  [ -n "$ENI" ] || continue
+  aws ec2 modify-network-interface-attribute \
+    --network-interface-id "$ENI" \
+    --groups "$QUARANTINE_SG_ID" \
+    --region "$REGION"
+  aws ec2 describe-network-interfaces --network-interface-ids "$ENI" --region "$REGION" \
+    --query 'NetworkInterfaces[0].Groups[].GroupId' --output text \
+    | tee "verificacion-sg-${ENI}.txt"
+done < "enis-${INSTANCE_ID}.txt"
+```
+
+La salida de cada ENI debe contener únicamente `$QUARANTINE_SG_ID` (o exactamente el conjunto de cuarentena, sin los SG originales). Referencia CLI: [aws ec2 modify-network-interface-attribute](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/modify-network-interface-attribute.html) (consultado 2026-12-30 UTC).
+
+> **No declarar aislamiento inmediato solo por el cambio de SG.** AWS documenta que, al cambiar una regla de security group, sus conexiones rastreadas no se interrumpen de inmediato: el SG sigue permitiendo paquetes hasta que las conexiones existentes expiran. Para forzar la interrupción inmediata o someter todo el tráfico a las reglas sin importar el estado de seguimiento, AWS indica usar una network ACL para la subred; las NACL son stateless y bloquear tráfico en cualquier dirección rompe conexiones existentes ([Amazon EC2 — Security group connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html), consultado 2026-12-30 UTC). Verificar la ausencia de tráfico en VPC Flow Logs/telemetría y aplicar una medida adicional.
+
+### 4.4 Medida adicional para corte inmediato
+
+**Opción A — NACL de subred (evaluando alcance).** Una NACL personalizada nueva bloquea todo el tráfico entrante y saliente inicialmente; al asociarla a la subred afecta a **todas** las instancias de esa subred, no solo a `i-0abc1234def56789`. Antes de asociar, enumerar las instancias de la subred y decidir con el responsable de incidente si el alcance es aceptable; si hay instancias ajenas que no pueden aislarse, no aplicar esta opción sin aprobación o usar la Opción B ([Amazon VPC — Create a network ACL for your VPC](https://docs.aws.amazon.com/vpc/latest/userguide/create-network-acl.html), [Amazon VPC — Network ACL associations](https://docs.aws.amazon.com/vpc/latest/userguide/network-acl-associations.html) y [Amazon VPC — Control subnet traffic with network ACLs](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html), consultados 2026-12-30 UTC).
+
+```bash
+jq -r '.NetworkInterfaces[].SubnetId' "evidencia-${INSTANCE_ID}-enis.json" \
+  | sort -u > "subredes-${INSTANCE_ID}.txt"
+
+while read -r SUBNET_ID; do
+  [ -n "$SUBNET_ID" ] || continue
+  aws ec2 describe-instances \
+    --filters Name=subnet-id,Values="$SUBNET_ID" --region "$REGION" --output json \
+    > "evidencia-instancias-subred-${SUBNET_ID}.json"
+  jq -r '.Reservations[].Instances[]
+         | [.InstanceId, .State.Name,
+            ([.Tags[]? | select(.Key == "Name") | .Value] | first // "")] | @tsv' \
+    "evidencia-instancias-subred-${SUBNET_ID}.json" \
+    | tee "evidencia-alcance-subred-${SUBNET_ID}.txt"
+
+  aws ec2 describe-network-acls \
+    --filters Name=association.subnet-id,Values="$SUBNET_ID" \
+    --region "$REGION" --output json > "evidencia-nacl-${SUBNET_ID}.json"
+  ORIGINAL_NACL_ID="$(jq -r --arg SN "$SUBNET_ID" \
+    '.NetworkAcls[] | select(any(.Associations[]?; .SubnetId == $SN)) | .NetworkAclId' \
+    "evidencia-nacl-${SUBNET_ID}.json")"
+  ORIGINAL_ASSOC_ID="$(jq -r --arg SN "$SUBNET_ID" \
+    '.NetworkAcls[] | .Associations[]? | select(.SubnetId == $SN) | .NetworkAclAssociationId' \
+    "evidencia-nacl-${SUBNET_ID}.json")"
+  printf 'SUBNET=%s ORIGINAL_NACL=%s ORIGINAL_ASSOC=%s\n' \
+    "$SUBNET_ID" "$ORIGINAL_NACL_ID" "$ORIGINAL_ASSOC_ID" \
+    >> nacl-originales.txt
+done < "subredes-${INSTANCE_ID}.txt"
+
+# Solo con alcance evaluado y aprobado, por cada SUBNET_ID (repetir secuencialmente):
+# QUARANTINE_NACL_ID="$(aws ec2 create-network-acl --vpc-id "$VPC_ID" --region "$REGION" \
+#   --query 'NetworkAcl.NetworkAclId' --output text)"
+# aws ec2 replace-network-acl-association \
+#   --association-id "$ORIGINAL_ASSOC_ID" \
+#   --network-acl-id "$QUARANTINE_NACL_ID" --region "$REGION"
+```
+
+La NACL nueva bloquea todo el tráfico inicialmente; la asociación se aplica después de un período corto, por lo que hay que verificar la configuración y el corte efectivo antes de declarar aislamiento ([Amazon VPC — Manage network ACL associations](https://docs.aws.amazon.com/vpc/latest/userguide/network-acl-associations.html), consultado 2026-12-30 UTC; [AWS CLI v2 — ec2 create-network-acl](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/create-network-acl.html) y [aws ec2 replace-network-acl-association](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/replace-network-acl-association.html), consultados 2026-12-30 UTC).
+
+**Opción B — Detener la instancia tras preservar memoria.** Detener la instancia es una alternativa cuando la NACL afectaría a otras instancias o no se aprueba. Solo debe ejecutarse **después de preservar la evidencia de memoria volátil** con el procedimiento forense aprobado (si no existe un procedimiento aplicable, registrar "memoria no preservada / desconocido" y no asumir que se preservó). Al detener una instancia, los datos de los volúmenes instance store se borran y la memoria RAM no se conserva automáticamente; la instancia no se elimina y los volúmenes EBS persisten ([Amazon EC2 — Stop and start Amazon EC2 instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Stop_Start.html), consultado 2026-12-30 UTC; [AWS CLI v2 — ec2 stop-instances](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/stop-instances.html), consultado 2026-12-30 UTC).
+
+```bash
+# Requisito previo: memoria volátil preservada por procedimiento forense aprobado.
+aws ec2 stop-instances --instance-ids "$INSTANCE_ID" --region "$REGION"
+
+aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --region "$REGION" \
+  --query 'Reservations[0].Instances[0].State.Name' --output text
+```
+
+Confirmar que el estado sea `stopped`; no asumir que detener la instancia sustituye los pasos de aislamiento de red o de evidencia.
+
+### Rollback del Paso 4
+
+Restaurar los SG originales **solo después de comprobar que las reglas originales no cambiaron** durante la contención. Se comparan las reglas (`IpPermissions` e `IpPermissionsEgress`) guardadas en el Paso 4.1 con las actuales; si alguna cambió, detenerse y revisar antes de restaurar. Luego se restaura el conjunto original de cada ENI y se verifica ([AWS CLI v2 — ec2 modify-network-interface-attribute](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/modify-network-interface-attribute.html), consultado 2026-12-30 UTC).
+
+```bash
+while read -r ENI; do
+  [ -n "$ENI" ] || continue
+  while read -r SG; do
+    [ -n "$SG" ] || continue
+    ORIG="$(jq -S -c '.SecurityGroups[0] | {IpPermissions, IpPermissionsEgress}' \
+      "evidencia-sg-original-${SG}.json" | sha256sum | awk '{print $1}')"
+    CUR="$(aws ec2 describe-security-groups --group-ids "$SG" --region "$REGION" --output json \
+      | jq -S -c '.SecurityGroups[0] | {IpPermissions, IpPermissionsEgress}' \
+      | sha256sum | awk '{print $1}')"
+    if [ "$ORIG" != "$CUR" ]; then
+      echo "Las reglas originales del SG ${SG} cambiaron; no restaurar sin revisión" >&2
+      exit 1
+    fi
+  done < "sgs-originales-${ENI}.txt"
+
+  aws ec2 modify-network-interface-attribute \
+    --network-interface-id "$ENI" \
+    --groups $(cat "sgs-originales-${ENI}.txt") \
+    --region "$REGION"
+done < "enis-${INSTANCE_ID}.txt"
+```
+
+Si se aplicó la NACL de la Opción A, restaurar la asociación original tras verificar que la NACL original no cambió; el cambio de asociación también tarda un período corto en aplicarse ([Amazon VPC — Manage network ACL associations](https://docs.aws.amazon.com/vpc/latest/userguide/network-acl-associations.html), consultado 2026-12-30 UTC):
+
+```bash
+# Por cada SUBNET_ID, usar ORIGINAL_NACL_ID guardado en nacl-originales.txt:
+CURRENT_ASSOC_ID="$(aws ec2 describe-network-acls \
+  --filters Name=association.subnet-id,Values="$SUBNET_ID" \
+  --region "$REGION" --query 'NetworkAcls[0].Associations[0].NetworkAclAssociationId' --output text)"
+aws ec2 replace-network-acl-association \
+  --association-id "$CURRENT_ASSOC_ID" \
+  --network-acl-id "$ORIGINAL_NACL_ID" --region "$REGION"
+```
+
+Si se detuvo la instancia, el rollback es `start-instances` solo tras preservar la evidencia, corregir la causa y con aprobación; mantener el SG/NACL de cuarentena o controles equivalentes hasta que el equipo valide que no hay reexposición ([AWS CLI v2 — ec2 start-instances](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/start-instances.html), consultado 2026-12-30 UTC):
+
+```bash
+aws ec2 start-instances --instance-ids "$INSTANCE_ID" --region "$REGION"
+```
+
+---
+
+## Paso 5 — Preservar la evidencia
+
+Este paso no tiene rollback: los snapshots y objetos son evidencia forense y no deben eliminarse ni modificarse durante la investigación. El bucket forense debe tener S3 Versioning y Object Lock habilitados con retención por defecto; en modo `COMPLIANCE` un objeto no puede sobrescribirse ni eliminarse antes de su fecha de retención (la única forma de eliminarlo antes es eliminar la cuenta de AWS) ([Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html) y [Amazon S3 — Configuring Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), consultados 2026-12-30 UTC).
+
+### 5.1 Snapshots EBS de todos los volúmenes de la instancia, con etiquetas
+
+Los EBS snapshots son copias puntuales e incrementales de los volúmenes; no capturan la memoria RAM ni los volúmenes instance store ([Amazon EBS — Amazon EBS snapshots](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-snapshots.html), [Amazon EC2 — Stop and start Amazon EC2 instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Stop_Start.html) y [AWS CLI v2 — ec2 create-snapshot](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/create-snapshot.html), consultados 2026-12-30 UTC).
+
+```bash
+jq -r '.Reservations[].Instances[].BlockDeviceMappings[]?.Ebs.VolumeId' \
+  "evidencia-${INSTANCE_ID}-instancia.json" | sort -u > "volumenes-${INSTANCE_ID}.txt"
+
+: > "snapshots-${INSTANCE_ID}.tsv"
+while read -r VOLUME_ID; do
+  [ -n "$VOLUME_ID" ] || continue
+  SNAPSHOT_ID="$(aws ec2 create-snapshot \
+    --volume-id "$VOLUME_ID" \
+    --description "FleetSec IR evidence ${INSTANCE_ID} volume ${VOLUME_ID} $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --tag-specifications "ResourceType=snapshot,Tags=[{Key=Name,Value=fleetsec-ir-${INSTANCE_ID}-${VOLUME_ID}},{Key=InstanceId,Value=${INSTANCE_ID}},{Key=VolumeId,Value=${VOLUME_ID}},{Key=Evidence,Value=block5-ir}]" \
+    --region "$REGION" --query 'SnapshotId' --output text)"
+  printf '%s\t%s\n' "$VOLUME_ID" "$SNAPSHOT_ID" >> "snapshots-${INSTANCE_ID}.tsv"
+done < "volumenes-${INSTANCE_ID}.txt"
+
+while IFS=$'\t' read -r VOLUME_ID SNAPSHOT_ID; do
+  aws ec2 wait snapshot-completed --snapshot-ids "$SNAPSHOT_ID" --region "$REGION"
+  aws ec2 describe-snapshots --snapshot-ids "$SNAPSHOT_ID" --region "$REGION" --output json \
+    > "evidencia-snapshot-${SNAPSHOT_ID}.json"
+  jq -e '.Snapshots[0].State == "completed"' "evidencia-snapshot-${SNAPSHOT_ID}.json"
+done < "snapshots-${INSTANCE_ID}.tsv"
+```
+
+El waiter `snapshot-completed` sondea cada 15 segundos y devuelve código 255 tras 40 comprobaciones fallidas; si expira, seguir consultando `describe-snapshots` hasta verificar `completed`, sin asumir que el snapshot terminó ([AWS CLI v2 — ec2 wait snapshot-completed](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/wait/snapshot-completed.html), consultada 2026-12-30 UTC; [AWS CLI v2 — ec2 describe-snapshots](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-snapshots.html), consultada 2026-12-30 UTC). Guardar en el manifiesto `SnapshotId`, `VolumeId`, estado, tamaño, cifrado, `StartTime`, `KmsKeyId` (si existe) y `Tags`.
+
+### 5.2 Verificar versionado, Object Lock y retención por defecto del bucket forense antes de copiar
+
+No copiar nada hasta confirmar: versionado `Enabled`, Object Lock `Enabled`, retención por defecto en modo `COMPLIANCE` y duración coherente con `<RETENTION_PERIOD>`. S3 Object Lock solo funciona en buckets con versionado habilitado; la retención por defecto de un bucket protege cada versión de objeto colocada en él ([Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html) y [Amazon S3 — Configuring Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), consultados 2026-12-30 UTC; [AWS CLI v2 — s3api get-bucket-versioning](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-bucket-versioning.html) y [aws s3api get-object-lock-configuration](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-lock-configuration.html), consultados 2026-12-30 UTC).
+
+```bash
+aws s3api get-bucket-versioning --bucket "$FORENSIC_BUCKET" --region "$REGION" --output json \
+  > "evidencia-bucket-versioning.json"
+jq -e '.Status == "Enabled"' "evidencia-bucket-versioning.json"
+
+aws s3api get-object-lock-configuration --bucket "$FORENSIC_BUCKET" --region "$REGION" --output json \
+  > "evidencia-bucket-object-lock.json"
+jq -e '.ObjectLockConfiguration.ObjectLockEnabled == "Enabled"
+       and .ObjectLockConfiguration.Rule.DefaultRetention.Mode == "COMPLIANCE"
+       and ((.ObjectLockConfiguration.Rule.DefaultRetention.Days // 0) > 0
+            or (.ObjectLockConfiguration.Rule.DefaultRetention.Years // 0) > 0)' \
+  "evidencia-bucket-object-lock.json"
+```
+
+Registrar la duración observada (`Days` o `Years`) y contrastarla manualmente con `<RETENTION_PERIOD>`; si no coincide o falta la retención por defecto `COMPLIANCE`, **detenerse** sin copiar y escalar.
+
+### 5.3 Copiar logs desde `SOURCE_LOG_URI` y verificar la retención de lo copiado
+
+`SOURCE_LOG_URI` es un marcador: la ficha no da la ubicación real de los logs de origen y **no se debe asumir `fleetpay-prod-drivers`**. Si el origen real es un URI S3 (`s3://...`), usar `aws s3 cp`; si no lo es, usar el mecanismo de copia del origen real y dejar constancia de que `s3 cp` no aplica. `aws s3 cp` no tiene opciones de Object Lock/retención por objeto: no fija la retención; los objetos nuevos en un bucket con Object Lock y retención por defecto reciben la retención del bucket, pero hay que verificarla objeto por objeto después de copiar ([AWS CLI v2 — s3 cp](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3/cp.html), consultado 2026-12-30 UTC; [Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), consultado 2026-12-30 UTC).
+
+```bash
+EVIDENCE_PREFIX="incident-evidence/$(date -u +%Y%m%dT%H%M%SZ)"
+
+# Registrar versiones del origen si SOURCE_LOG_URI es S3 (si no, dejar constancia "no aplica/desconocido").
+# SOURCE_BUCKET="${SOURCE_LOG_URI#s3://}"; SOURCE_BUCKET="${SOURCE_BUCKET%%/*}"
+# SOURCE_PREFIX="${SOURCE_LOG_URI#s3://${SOURCE_BUCKET}/}"; [ "$SOURCE_PREFIX" = "$SOURCE_LOG_URI" ] && SOURCE_PREFIX=""
+# aws s3api list-object-versions --bucket "$SOURCE_BUCKET" --prefix "$SOURCE_PREFIX" \
+#   --region "$REGION" --output json > evidencia-versiones-origen.json
+
+# Si SOURCE_LOG_URI es un único objeto S3, omitir --recursive; si es un prefijo, mantener --recursive.
+aws s3 cp "$SOURCE_LOG_URI" \
+  "s3://${FORENSIC_BUCKET}/${EVIDENCE_PREFIX}/source-logs/" \
+  --recursive --region "$REGION"
+
+aws s3api list-object-versions \
+  --bucket "$FORENSIC_BUCKET" \
+  --prefix "${EVIDENCE_PREFIX}/source-logs/" \
+  --region "$REGION" --output json > evidencia-objetos-copiados.json
+
+jq -r '.Versions[]? | [.Key, .VersionId, (.Size | tostring)] | @tsv' \
+  evidencia-objetos-copiados.json > objetos-copiados.tsv
+```
+
+Verificar retención y hash SHA-256 de cada objeto copiado (usar `head-object` para metadatos/versión y `get-object-retention` para modo y fecha de retención):
+
+```bash
+: > manifiesto-objetos.tsv
+N=0
+while IFS=$'\t' read -r KEY VERSION_ID SIZE; do
+  [ -n "$KEY" ] || continue
+  N=$((N + 1))
+  aws s3api get-object-retention \
+    --bucket "$FORENSIC_BUCKET" --key "$KEY" --version-id "$VERSION_ID" \
+    --region "$REGION" --output json > "evidencia-retencion-${N}.json"
+  jq -e '.Retention.Mode == "COMPLIANCE" and (.Retention.RetainUntilDate != null)' \
+    "evidencia-retencion-${N}.json"
+
+  aws s3api head-object \
+    --bucket "$FORENSIC_BUCKET" --key "$KEY" --version-id "$VERSION_ID" \
+    --region "$REGION" --output json > "evidencia-head-${N}.json"
+
+  SHA256="$(aws s3 cp "s3://${FORENSIC_BUCKET}/${KEY}" - --region "$REGION" \
+    | sha256sum | awk '{print $1}')"
+  printf '%s\t%s\t%s\t%s\n' "$KEY" "$VERSION_ID" "$SIZE" "$SHA256" \
+    >> manifiesto-objetos.tsv
+done < objetos-copiados.tsv
+```
+
+Referencias CLI: [aws s3api list-object-versions](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/list-object-versions.html), [aws s3api get-object-retention](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-retention.html), [aws s3api head-object](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/head-object.html) y [aws s3 cp](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3/cp.html) (consultadas 2026-12-30 UTC; el comando `aws s3 cp` no admite `--generate-cli-skeleton` y se valida contra su referencia y ayuda propias). Si `SOURCE_LOG_URI` no es S3, sustituir el bloque de copia y registrar la limitación; `head-object` devuelve también `ObjectLockMode` y `ObjectLockRetainUntilDate` ([Amazon S3 — Managing Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), consultado 2026-12-30 UTC).
+
+### 5.4 Exportar los log groups de CloudWatch Logs con `create-export-task`
+
+Solo puede haber **una** tarea de exportación activa (`RUNNING` o `PENDING`) por cuenta y región; la cuota de CloudWatch Logs es 1 tarea activa por región y cuenta, no ajustable. Por eso se exporta **un log group a la vez** y se consulta el estado hasta que termine antes de iniciar el siguiente. Los datos pueden tardar hasta 12 horas en estar disponibles para exportar y las tareas expiran a las 24 horas; el bucket de destino debe estar en la misma región y el llamador debe tener permiso de escritura sobre el bucket; la exportación a buckets con Object Lock y retención está soportada ([Amazon CloudWatch Logs — CreateExportTask](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateExportTask.html), [Amazon CloudWatch Logs — Exporting log data to Amazon S3](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3Export.html) y [Amazon CloudWatch Logs — CloudWatch Logs quotas](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch_limits_cwl.html), consultados 2026-12-30 UTC; [AWS CLI v2 — logs create-export-task](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/create-export-task.html) y [aws logs describe-export-tasks](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/describe-export-tasks.html), consultados 2026-12-30 UTC).
+
+`create-export-task` recibe `--from` y `--to` en milisegundos desde 1970-01-01T00:00:00Z; convertir las marcas ISO UTC de la ventana con `date`:
+
+```bash
+EXPORT_FROM_MS=$(( $(date -u -d "$EXPORT_WINDOW_START_UTC" +%s) * 1000 ))
+EXPORT_TO_MS=$(( $(date -u -d "$EXPORT_WINDOW_END_UTC" +%s) * 1000 ))
+
+# Preflight: no debe existir otra tarea activa en la cuenta/región.
+for STATUS in RUNNING PENDING; do
+  aws logs describe-export-tasks --status-code "$STATUS" --region "$REGION" --output json \
+    > "export-tasks-${STATUS}.json"
+  jq -e '.exportTasks == []' "export-tasks-${STATUS}.json" \
+    || { echo "Hay una export task ${STATUS} activa; esperar antes de crear otra"; exit 1; }
+done
+
+TASK_INDEX=0
+for LOG_GROUP_NAME in "${LOG_GROUP_NAMES[@]}"; do
+  [ -n "$LOG_GROUP_NAME" ] || continue
+  TASK_INDEX=$((TASK_INDEX + 1))
+  TASK_HASH="$(printf '%s' "$LOG_GROUP_NAME" | sha256sum | cut -c1-12)"
+  TASK_NAME="fleetsec-$(date -u +%Y%m%dT%H%M%SZ)-${TASK_HASH}"
+  DEST_PREFIX="${EVIDENCE_PREFIX}/cloudwatch-exports/${LOG_GROUP_NAME//\//_}"
+
+  TASK_ID="$(aws logs create-export-task \
+    --task-name "$TASK_NAME" \
+    --log-group-name "$LOG_GROUP_NAME" \
+    --from "$EXPORT_FROM_MS" \
+    --to "$EXPORT_TO_MS" \
+    --destination "$FORENSIC_BUCKET" \
+    --destination-prefix "$DEST_PREFIX" \
+    --region "$REGION" --query 'taskId' --output text)"
+  printf '%s\t%s\t%s\t%s\n' "$TASK_ID" "$LOG_GROUP_NAME" "$DEST_PREFIX" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    >> export-tasks-registro.tsv
+
+  while :; do
+    aws logs describe-export-tasks --task-id "$TASK_ID" --region "$REGION" --output json \
+      > "export-task-${TASK_INDEX}.json"
+    STATUS="$(jq -r '.exportTasks[0].status.code // "DESCONOCIDO"' "export-task-${TASK_INDEX}.json")"
+    printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TASK_ID" "$STATUS" \
+      >> export-tasks-estado.tsv
+    case "$STATUS" in
+      COMPLETED) break ;;
+      FAILED|CANCELLED)
+        jq '.exportTasks[0]' "export-task-${TASK_INDEX}.json"
+        echo "Export task $TASK_ID terminó con $STATUS" >&2
+        exit 1
+        ;;
+      *) sleep 15 ;;
+    esac
+  done
+done
+```
+
+`describe-export-tasks` devuelve el estado en `exportTasks[].status.code`; los estados incluyen `RUNNING`, `PENDING`, `COMPLETED`, `FAILED`, `CANCELLED` y `PENDING_CANCEL`. Guardar el registro de cada tarea y, al terminar, listar los objetos exportados y verificar su retención con el mismo procedimiento de 5.3 (`list-object-versions`, `get-object-retention`).
+
+### 5.5 Manifiesto forense
+
+El manifiesto debe registrar, como mínimo, los campos exigidos. Se construye en UTC y se conserva junto a la evidencia; si se sube al bucket forense, se verifica su retención igual que la de los demás objetos. No inventar valores ausentes: si no se pudo capturar un origen/versión, registrar `desconocido` o `no disponible` y explicar por qué.
+
+| Campo del manifiesto | Contenido / cómo se obtiene |
+|---|---|
+| Fecha y hora UTC | `date -u +%Y-%m-%dT%H:%M:%SZ` al generar el manifiesto. |
+| Origen | `SOURCE_LOG_URI` real (marcador; no asumir `fleetpay-prod-drivers`), más los log groups exportados. |
+| Destino | `s3://$FORENSIC_BUCKET/$EVIDENCE_PREFIX/...` y snapshots EBS con sus IDs. |
+| Objetos | Cada `Key` y `VersionId` de `evidencia-objetos-copiados.json` y de los objetos exportados de CloudWatch Logs; tamaño (`Size`/`ContentLength`). |
+| Versiones de origen (si existen) | `VersionId` de origen obtenidos con `aws s3api list-object-versions` si `SOURCE_LOG_URI` es S3 y el bucket tiene versionado; si no aplica o no se conoce, `no disponible/desconocido`. |
+| Cantidad | Número total de objetos (`jq '[.Versions[]?] | length'` sobre cada listado) y número de snapshots. |
+| SHA-256 de cada archivo | Hash calculado en 5.3 para cada objeto copiado; para snapshots no hay archivo descargable: registrar `SnapshotId`, `VolumeId`, estado, tamaño, cifrado y etiquetas, y explicar que el hash de archivo no aplica al snapshot EBS. |
+| Snapshots | `VolumeId`, `SnapshotId`, `State`, `StartTime`, `VolumeSize`, `Encrypted`, `KmsKeyId` y `Tags` de `evidencia-snapshot-*.json`. |
+| Resultado de verificaciones | Versionado `Enabled`, Object Lock `Enabled`, retención por defecto `COMPLIANCE` y duración observada vs. `<RETENTION_PERIOD>`, retención `COMPLIANCE` + `RetainUntilDate` de cada objeto, estado `completed` de cada snapshot, estados finales de cada export task y resultado `PASS/FAIL`; si hay algún `FAIL`, no declarar evidencia completa. |
+
+### Por qué el Paso 5 no tiene rollback
+
+Los snapshots EBS y los objetos del bucket forense son la evidencia del incidente: eliminarlos, sobrescribirlos o moverlos destruye la cadena de custodia y puede impedir el análisis y las obligaciones legales. Además, en modo `COMPLIANCE` los objetos bloqueados no pueden sobrescribirse ni eliminarse antes de la fecha de retención (la única forma de eliminarlos antes es eliminar la cuenta); el versionado y la retención por defecto se aplican a cada versión nueva ([Amazon S3 — Configuring Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html) y [Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), consultados 2026-12-30 UTC). Por eso no existe un rollback del Paso 5: solo una revisión y liberación posterior de la retención/lifecycle cuando el responsable legal y forense lo aprueben y la retención lo permita.
+
+---
+
+## Resumen de comandos AWS CLI v2 y referencias
+
+La validación estática sin credenciales (versión exacta de AWS CLI v2, `--generate-cli-skeleton input`, ayuda de cada comando, modelo de botocore y verificación de `aws s3` contra su referencia) está en `evidence/block5-ir/aws-cli-validation.txt`. Todas las URLs de referencia fueron consultadas el 2026-12-30 UTC.
+
+| Servicio / comando | Referencia oficial |
+|---|---|
+| cloudtrail lookup-events | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/cloudtrail/lookup-events.html |
+| iam list-access-keys | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-access-keys.html |
+| iam update-access-key | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/update-access-key.html |
+| iam create-access-key | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/create-access-key.html |
+| iam delete-access-key | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-access-key.html |
+| iam get-login-profile | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-login-profile.html |
+| iam delete-login-profile | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-login-profile.html |
+| iam create-login-profile | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/create-login-profile.html |
+| iam list-user-policies | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-user-policies.html |
+| iam put-user-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-user-policy.html |
+| iam delete-user-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-user-policy.html |
+| iam get-role | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-role.html |
+| iam list-role-policies | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-role-policies.html |
+| iam put-role-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-role-policy.html |
+| iam delete-role-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-role-policy.html |
+| ec2 describe-instances | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-instances.html |
+| ec2 describe-network-interfaces | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-network-interfaces.html |
+| ec2 describe-security-groups | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-security-groups.html |
+| ec2 create-security-group | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/create-security-group.html |
+| ec2 revoke-security-group-egress | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/revoke-security-group-egress.html |
+| ec2 modify-network-interface-attribute | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/modify-network-interface-attribute.html |
+| ec2 describe-network-acls | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-network-acls.html |
+| ec2 create-network-acl | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/create-network-acl.html |
+| ec2 replace-network-acl-association | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/replace-network-acl-association.html |
+| ec2 stop-instances | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/stop-instances.html |
+| ec2 start-instances | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/start-instances.html |
+| ec2 create-snapshot | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/create-snapshot.html |
+| ec2 describe-snapshots | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-snapshots.html |
+| ec2 wait snapshot-completed | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/wait/snapshot-completed.html |
+| s3 cp | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3/cp.html |
+| s3api get-bucket-versioning | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-bucket-versioning.html |
+| s3api get-object-lock-configuration | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-lock-configuration.html |
+| s3api list-object-versions | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/list-object-versions.html |
+| s3api head-object | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/head-object.html |
+| s3api get-object-retention | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-retention.html |
+| logs create-export-task | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/create-export-task.html |
+| logs describe-export-tasks | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/describe-export-tasks.html |
+
+Fuentes no-CLI consultadas el 2026-12-30 UTC: [CloudTrail sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html), [CloudTrail user identity](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html), [IAM role session revocation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), [IAM condition keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html), [IAM policy evaluation](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html), [IAM effect element](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_effect.html), [IAM eventual consistency](https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_general.html), [IAM password management](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_admin-change-user.html), [IAM access key updates](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html), [IAM Identity Center revoke access](https://docs.aws.amazon.com/singlesignon/latest/userguide/revoke-user-permissions.html), [IAM Identity Center disable user](https://docs.aws.amazon.com/singlesignon/latest/userguide/disableuser.html), [IAM Identity Center sessions](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html), [EC2 connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html), [VPC security group rules](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html), [VPC network ACLs](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html), [VPC create NACL](https://docs.aws.amazon.com/vpc/latest/userguide/create-network-acl.html), [VPC NACL associations](https://docs.aws.amazon.com/vpc/latest/userguide/network-acl-associations.html), [EC2 stop/start](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Stop_Start.html), [EBS snapshots](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-snapshots.html), [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), [S3 Object Lock configuration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), [S3 Object Lock management](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), [CloudWatch Logs S3 export](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3Export.html), [CloudWatch Logs quotas](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch_limits_cwl.html), [CloudWatch Logs CreateExportTask](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateExportTask.html).
