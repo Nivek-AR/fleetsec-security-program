@@ -1,0 +1,23 @@
+Local verification for PR 4b-2b (head 2ddc691d68e70ffd1906178ad5e4ee74045451b9)
+
+terraform fmt -check -recursive modules/security-baseline infra/staging: exit 0
+terraform validate (modules/security-baseline and infra/staging): valid
+terraform test (mock_provider): 69 passed, 0 failed
+plan offline (HTTPS_PROXY=127.0.0.1:9, fictitious AWS_ACCESS_KEY_ID/SECRET, -refresh=false):
+  109 resources
+gate over the offline plan (tested with the CI policy additions):
+  status clean, findings 0, errors 0, resources 109, fixtures 105 (104 variants + port-variable)
+  policy_source=base-trusted-with-candidate-additions, gate_policy_source=base, additions=2
+  (kms_key_id of aws_cloudwatch_log_group.waf_cloudfront and aws_cloudwatch_log_group.waf_alb)
+checkov 3.4.17 local over modules/security-baseline and infra/staging:
+  modules/security-baseline: passed 258, failed 0, skipped 14, resources 109
+  infra/staging: passed 259, failed 0, skipped 14, resources 109
+  skips (per root): CKV_AWS_18, CKV_AWS_144, CKV2_AWS_62, CKV_AWS_252, CKV2_AWS_10 (4a),
+  CKV2_AWS_57 x2 and CKV_AWS_91 (4b-2a), plus CKV_AWS_86, CKV_AWS_374, CKV_AWS_305,
+  CKV_AWS_310, CKV2_AWS_47, CKV2_AWS_32 (4b-2b, all on aws_cloudfront_distribution.main)
+python -m unittest discover -s .github/security/tests -p 'test_*.py':
+  Ran 335 tests; 289 passed; 46 failures, all pre-existing RealWatchdogRunFixtureTests
+  (see build-and-test-preexisting.txt)
+dotnet test tests/FleetSec.Api.Secure.Tests: 209 passed, 0 failed
+docker compose fleetsec-lab (pre-existing stack): secure /api/v1/health/ready HTTP 200 ready,
+  /api/v1/health/live HTTP 200, 8 containers up/healthy

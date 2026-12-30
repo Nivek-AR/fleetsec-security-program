@@ -1,0 +1,26 @@
+Pre-existing build-and-test failure in test_watchdog (not caused by PR 4b-2b)
+
+CI run 52644071867 (pull_request, head 2ddc691d68e70ffd1906178ad5e4ee74045451b9):
+  job build-and-test: failure; "Ran 335 tests" / "FAILED (failures=46)"; all 46 failures are in
+  test_watchdog.RealWatchdogRunFixtureTests (damaged/incomplete watchdog run record cases).
+  The other 12 jobs are success, including terraform, checkov and policy-evaluator.
+  security-policy status on the head: failure "blocked: build-and-test failed (never skipped)".
+
+Reproduced locally on a clean tree of origin/main (700b1fa3fd17659785aac88f099b7a2f723edafb):
+  python -m unittest discover -s .github/security/tests -p 'test_watchdog.py'
+  -> Ran 140 tests / FAILED (failures=46)
+
+Cause (pre-existing, clock-dependent test):
+  fixtures/watchdog_run_52151666408.json has created_at = 2026-12-27T18:15:30Z (real recorded run).
+  publish_policy.list_validated_watchdog_runs() lists runs through
+  list_watchdog_runs(), which drops completed runs created before now - inventory window.
+  watchdog_inventory_window_hours(policy) = 24 (max_lifetime_hours) + 5*330/60 (max chunks) + 2
+  (margin) = 53.5 h, so the fixture leaves the window at 2026-12-29T23:45:30Z.
+  RealWatchdogRunFixtureTests (test_watchdog.py) calls list_validated_watchdog_runs without a
+  fixed now (utcnow()), so from that instant the damaged fixture is filtered out and the
+  "run_identity_incomplete" assertions fail.
+  CI on the base commit ran at 2026-12-29T21:45Z (before the boundary) and passed.
+
+This PR does not modify the watchdog or its tests (watchdog sin cambios, out of the authorized
+scope). Decision needed: make RealWatchdogRunFixtureTests clock-independent or refresh the
+recorded fixture in a separate change.

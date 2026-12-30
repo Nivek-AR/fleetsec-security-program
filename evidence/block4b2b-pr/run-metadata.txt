@@ -1,0 +1,33 @@
+run_id=52644071867
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52644071867
+head_sha=2ddc691d68e70ffd1906178ad5e4ee74045451b9
+tested_code_sha=2ddc691d68e70ffd1906178ad5e4ee74045451b9
+tested_code_run_id=52644071867
+tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52644071867
+evidence_commit_note=Evidence commit after tested code; final head CI run recorded in PR #46 description
+conclusion=failure (build-and-test failed with 46 pre-existing test_watchdog failures; see build-and-test-preexisting.txt)
+started_at=2026-12-30T00:15:24Z
+updated_at=2026-12-30T00:20:14Z
+gate_policy_source=base
+policy_source=base-trusted-with-candidate-additions
+policy_additions=2
+gate_resources=109
+gate_findings=0
+gate_fixtures=105
+checkov_real_resources=218
+checkov_passed=517 checkov_failed=0 checkov_skipped=28
+terraform_test=69/69
+jobs:
+  build-and-test	failure	2026-12-30T00:15:32Z	2026-12-30T00:16:21Z
+  checkov	success	2026-12-30T00:15:31Z	2026-12-30T00:16:20Z
+  dast-zap	success	2026-12-30T00:15:32Z	2026-12-30T00:17:08Z
+  expected-detection	success	2026-12-30T00:15:30Z	2026-12-30T00:15:50Z
+  gitleaks	success	2026-12-30T00:15:42Z	2026-12-30T00:15:53Z
+  image-pin-check	success	2026-12-30T00:15:30Z	2026-12-30T00:15:38Z
+  policy-evaluator	success	2026-12-30T00:20:06Z	2026-12-30T00:20:13Z
+  python-static	success	2026-12-30T00:15:39Z	2026-12-30T00:15:55Z
+  sbom	success	2026-12-30T00:15:32Z	2026-12-30T00:15:50Z
+  semgrep	success	2026-12-30T00:15:31Z	2026-12-30T00:15:51Z
+  terraform	success	2026-12-30T00:15:31Z	2026-12-30T00:19:59Z
+  trivy-fs	success	2026-12-30T00:15:31Z	2026-12-30T00:15:47Z
+  trivy-image	success	2026-12-30T00:15:32Z	2026-12-30T00:16:33Z

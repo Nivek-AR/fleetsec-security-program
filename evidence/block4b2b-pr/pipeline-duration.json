@@ -1,0 +1,76 @@
+{
+  "duration_minutes": 4.83,
+  "duration_seconds": 290.0,
+  "head_sha": "2ddc691d68e70ffd1906178ad5e4ee74045451b9",
+  "jobs": [
+    {
+      "conclusion": "success",
+      "duration_seconds": 8.0,
+      "name": "image-pin-check"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 20.0,
+      "name": "expected-detection"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 20.0,
+      "name": "semgrep"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 16.0,
+      "name": "trivy-fs"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 268.0,
+      "name": "terraform"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 49.0,
+      "name": "checkov"
+    },
+    {
+      "conclusion": "failure",
+      "duration_seconds": 49.0,
+      "name": "build-and-test"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 61.0,
+      "name": "trivy-image"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 18.0,
+      "name": "sbom"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 96.0,
+      "name": "dast-zap"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 16.0,
+      "name": "python-static"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 11.0,
+      "name": "gitleaks"
+    },
+    {
+      "conclusion": "success",
+      "duration_seconds": 7.0,
+      "name": "policy-evaluator"
+    }
+  ],
+  "note": "Security Scan wall time; security-policy publisher runs separately after workflow_run.",
+  "scan_run_id": 52644071867,
+  "started_at": "2026-12-30T00:15:24Z",
+  "updated_at": "2026-12-30T00:20:14Z"
+}
