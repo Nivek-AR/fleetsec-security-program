@@ -1,0 +1,41 @@
+run_id=52787485380
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52787485380
+publisher_run_id=52790361215
+publisher_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52790361215
+security_policy_status_id=62881251049
+security_policy_published_at=2026-12-30T16:20:47Z
+head_sha=003e28792473288224b1786043e79e6c3e650648
+tested_code_sha=003e28792473288224b1786043e79e6c3e650648
+tested_code_run_id=52787485380
+tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52787485380
+evidence_commit_note=Evidence commit after tested code; final head CI run recorded in PR #48 description
+conclusion=success (13 jobs)
+started_at=2026-12-30T16:14:49Z
+updated_at=2026-12-30T16:20:21Z
+pipeline_duration_seconds=358.0
+pipeline_duration_minutes=5.97
+gate_policy_source=base
+policy_source=base-trusted-with-candidate-additions
+policy_additions=8 (5 wildcard_exceptions + 3 tolerated_unknowns)
+gate_resources=226
+gate_findings=0
+gate_fixtures=105
+checkov_real_resources=392
+checkov_passed=637 checkov_failed=0 checkov_skipped=60
+terraform_test=97/97 module + 5/5 root
+python_tests=340 OK
+dotnet_tests=209/209
+jobs:
+  checkov	success	2026-12-30T16:14:59Z	2026-12-30T16:15:55Z
+  trivy-fs	success	2026-12-30T16:14:56Z	2026-12-30T16:15:10Z
+  terraform	success	2026-12-30T16:14:57Z	2026-12-30T16:20:06Z
+  expected-detection	success	2026-12-30T16:15:09Z	2026-12-30T16:15:40Z
+  dast-zap	success	2026-12-30T16:14:57Z	2026-12-30T16:16:53Z
+  trivy-image	success	2026-12-30T16:14:58Z	2026-12-30T16:15:45Z
+  semgrep	success	2026-12-30T16:14:56Z	2026-12-30T16:15:17Z
+  sbom	success	2026-12-30T16:14:57Z	2026-12-30T16:15:14Z
+  build-and-test	success	2026-12-30T16:14:58Z	2026-12-30T16:15:53Z
+  python-static	success	2026-12-30T16:14:58Z	2026-12-30T16:15:08Z
+  image-pin-check	success	2026-12-30T16:14:58Z	2026-12-30T16:15:05Z
+  gitleaks	success	2026-12-30T16:14:57Z	2026-12-30T16:15:09Z
+  policy-evaluator	success	2026-12-30T16:20:13Z	2026-12-30T16:20:20Z

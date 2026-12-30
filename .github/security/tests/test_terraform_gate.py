@@ -34,13 +34,18 @@ class TerraformGateTests(unittest.TestCase):
         self.assertEqual(
             result["wildcard_exceptions_used"],
             {
+                "iam-cloudtrail-log-streams": 1,
                 "iam-ecs-ecr-authorization-token": 1,
                 "iam-ecs-log-streams": 1,
                 "iam-flow-logs-describe-groups": 1,
                 "iam-flow-logs-log-streams": 1,
                 "kms-key-administration": 2,
                 "kms-key-administration-4b": 5,
+                "kms-key-administration-4c": 1,
+                "kms-sns-cloudwatch-alarm-generate-data-key": 1,
+                "kms-sns-eventbridge-generate-data-key": 1,
                 "s3-cloudtrail-write": 1,
+                "s3-config-delivery-write": 1,
                 "s3-deny-insecure-transport": 1,
                 "s3-vended-logs-delivery-write": 1,
             },
@@ -273,6 +278,65 @@ class TerraformGateTests(unittest.TestCase):
     def test_plan_without_resource_changes_is_an_error(self) -> None:
         result = terraform_gate.evaluate_plan({}, self.gate_cfg)
         self.assertTrue(result["errors"])
+
+    def test_guardduty_forward_trust_allows_only_exact_cross_region_rule_arns(self) -> None:
+        ctx = terraform_gate.PlanContext(
+            {
+                "variables": {
+                    "account_id": {"value": fixtures.ACCOUNT},
+                    "aws_region": {"value": fixtures.REGION},
+                    "name_prefix": {"value": fixtures.PREFIX},
+                }
+            }
+        )
+        expected = terraform_gate._guardduty_forward_rule_arns(ctx)
+        self.assertEqual(len(expected), 16)
+        statement = {
+            "Sid": "GuardDutyEventsForwardAssumeRole",
+            "Effect": "Allow",
+            "Principal": {"Service": "events.amazonaws.com"},
+            "Action": "sts:AssumeRole",
+            "Condition": {
+                "StringEquals": {"aws:SourceAccount": fixtures.ACCOUNT},
+                "ArnEquals": {"aws:SourceArn": expected},
+            },
+        }
+        findings: list[str] = []
+        terraform_gate.validate_condition_arns(
+            "module.security_baseline.aws_iam_role.guardduty_forward",
+            "aws_iam_role",
+            "trust_policy",
+            "GuardDutyEventsForwardAssumeRole",
+            statement,
+            ctx,
+            lambda rule, path, message: findings.append(rule),
+        )
+        self.assertEqual(findings, [])
+        self.assertTrue(terraform_gate._guardduty_forward_trust_context(statement, "aws_iam_role", "trust_policy", ctx))
+        wrong = json.loads(json.dumps(statement))
+        wrong["Condition"]["ArnEquals"]["aws:SourceArn"] = expected[:-1] + [
+            "arn:aws:events:us-east-1:111122223333:rule/fleetsec-staging-guardduty-high-forward"
+        ]
+        wrong_findings: list[str] = []
+        terraform_gate.validate_condition_arns(
+            "module.security_baseline.aws_iam_role.guardduty_forward",
+            "aws_iam_role",
+            "trust_policy",
+            "GuardDutyEventsForwardAssumeRole",
+            wrong,
+            ctx,
+            lambda rule, path, message: wrong_findings.append(rule),
+        )
+        self.assertIn("ARN_CONDITION_MISMATCH", wrong_findings)
+        self.assertFalse(terraform_gate._guardduty_forward_trust_context(wrong, "aws_iam_role", "trust_policy", ctx))
+        extra = json.loads(json.dumps(statement))
+        extra["Condition"]["StringLike"] = {"aws:SourceArn": "*"}
+        self.assertFalse(terraform_gate._guardduty_forward_trust_context(extra, "aws_iam_role", "trust_policy", ctx))
+        wildcard = json.loads(json.dumps(statement))
+        wildcard["Condition"]["ArnEquals"]["aws:SourceArn"] = [
+            "arn:aws:events:*:111122223333:rule/fleetsec-staging-guardduty-high-forward"
+        ]
+        self.assertFalse(terraform_gate._guardduty_forward_trust_context(wildcard, "aws_iam_role", "trust_policy", ctx))
 
     def test_arn_pattern_contexts_require_the_complete_official_statement(self) -> None:
         cases = {

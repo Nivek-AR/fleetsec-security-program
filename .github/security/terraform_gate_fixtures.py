@@ -53,6 +53,14 @@ ECS_CLUSTER = f"{PREFIX}-cluster"
 ECS_EXEC_LOG_GROUP = f"/{PREFIX}/ecs/exec"
 ECS_EXEC_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{ECS_EXEC_LOG_GROUP}"
 ECS_IMAGE_URI = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{ECR_REPOSITORY}:1.0.0"
+CLOUDTRAIL_LOG_GROUP = f"/{PREFIX}/cloudtrail"
+CLOUDTRAIL_LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{CLOUDTRAIL_LOG_GROUP}"
+CLOUDTRAIL_ROLE = f"{PREFIX}-cloudtrail-logs"
+CLOUDTRAIL_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{CLOUDTRAIL_ROLE}"
+ROOT_LOGIN_ALARM_ARN = f"arn:aws:cloudwatch:{REGION}:{ACCOUNT}:alarm:{PREFIX}-cloudwatch-1-root-login-alarm"
+IAM_POLICY_CHANGES_ALARM_ARN = f"arn:aws:cloudwatch:{REGION}:{ACCOUNT}:alarm:{PREFIX}-cloudwatch-4-iam-policy-changes-alarm"
+SECURITY_GROUP_CHANGES_ALARM_ARN = f"arn:aws:cloudwatch:{REGION}:{ACCOUNT}:alarm:{PREFIX}-cloudwatch-10-security-group-changes-alarm"
+DISABLE_KEY_ROTATION_ALARM_ARN = f"arn:aws:cloudwatch:{REGION}:{ACCOUNT}:alarm:{PREFIX}-disable-key-rotation-alarm"
 CLOUDFRONT_PREFIX_LIST_ID = "pl-0a1b2c3d4e5f67890"
 HOSTED_ZONE_ID = "Z0123456789ABCDEFGHIJ"
 VIEWER_DOMAIN_NAME = "app.fleetsec.example.test"
@@ -125,6 +133,16 @@ def s3_key_policy(include_describe: bool = True) -> dict[str, Any]:
                 "StringEquals": {"aws:SourceAccount": ACCOUNT},
                 "ArnLike": {"aws:SourceArn": LOGS_SERVICE_ARN},
             },
+        }
+    )
+    statements.append(
+        {
+            "Sid": "AllowAwsConfigDelivery",
+            "Effect": "Allow",
+            "Principal": {"Service": "config.amazonaws.com"},
+            "Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+            "Resource": "*",
+            "Condition": {"StringEquals": {"aws:SourceAccount": ACCOUNT}},
         }
     )
     return {"Version": "2012-10-17", "Statement": statements}
@@ -373,6 +391,54 @@ def logs_key_policy() -> dict[str, Any]:
                     "ArnEquals": {"kms:EncryptionContext:aws:logs:arn": ECS_TASK_LOG_GROUP_ARN},
                 },
             },
+            {
+                "Sid": "AllowCloudWatchLogsCloudTrail",
+                "Effect": "Allow",
+                "Principal": {"Service": f"logs.{REGION}.amazonaws.com"},
+                "Action": KMS_SERVICE_ACTIONS,
+                "Resource": "*",
+                "Condition": {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": CLOUDTRAIL_LOG_GROUP_ARN}},
+            },
+        ],
+    }
+
+
+def alerts_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration4c",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AllowCloudWatchAlarmsSnsPublish",
+                "Effect": "Allow",
+                "Principal": {"Service": "cloudwatch.amazonaws.com"},
+                "Action": ["kms:GenerateDataKey*", "kms:Decrypt"],
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                    "ArnEquals": {
+                        "aws:SourceArn": [
+                            ROOT_LOGIN_ALARM_ARN,
+                            IAM_POLICY_CHANGES_ALARM_ARN,
+                            SECURITY_GROUP_CHANGES_ALARM_ARN,
+                            DISABLE_KEY_ROTATION_ALARM_ARN,
+                        ]
+                    },
+                },
+            },
+            {
+                "Sid": "AllowEventBridgeSnsPublish",
+                "Effect": "Allow",
+                "Principal": {"Service": "events.amazonaws.com"},
+                "Action": ["kms:GenerateDataKey*", "kms:Decrypt"],
+                "Resource": "*",
+            },
         ],
     }
 
@@ -435,6 +501,35 @@ def bucket_policy(bucket_arn: str = BUCKET_ARN, account: str = ACCOUNT) -> dict[
                     "ArnLike": {"aws:SourceArn": LOGS_SERVICE_ARN},
                 },
             },
+            {
+                "Sid": "AWSConfigBucketPermissionsCheck",
+                "Effect": "Allow",
+                "Principal": {"Service": "config.amazonaws.com"},
+                "Action": "s3:GetBucketAcl",
+                "Resource": bucket_arn,
+                "Condition": {"StringEquals": {"aws:SourceAccount": account}},
+            },
+            {
+                "Sid": "AWSConfigBucketExistenceCheck",
+                "Effect": "Allow",
+                "Principal": {"Service": "config.amazonaws.com"},
+                "Action": "s3:ListBucket",
+                "Resource": bucket_arn,
+                "Condition": {"StringEquals": {"aws:SourceAccount": account}},
+            },
+            {
+                "Sid": "AWSConfigBucketDelivery",
+                "Effect": "Allow",
+                "Principal": {"Service": "config.amazonaws.com"},
+                "Action": "s3:PutObject",
+                "Resource": f"{bucket_arn}/config/AWSLogs/{account}/Config/*",
+                "Condition": {
+                    "StringEquals": {
+                        "s3:x-amz-acl": "bucket-owner-full-control",
+                        "aws:SourceAccount": account,
+                    }
+                },
+            },
         ],
     }
 
@@ -452,6 +547,38 @@ def assume_role_policy() -> dict[str, Any]:
                     "StringEquals": {"aws:SourceAccount": ACCOUNT},
                     "ArnLike": {"aws:SourceArn": FLOW_LOG_ARN},
                 },
+            }
+        ],
+    }
+
+
+def cloudtrail_assume_role_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "CloudTrailCloudWatchLogsAssumeRole",
+                "Effect": "Allow",
+                "Principal": {"Service": "cloudtrail.amazonaws.com"},
+                "Action": "sts:AssumeRole",
+                "Condition": {
+                    "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                    "ArnEquals": {"aws:SourceArn": TRAIL_ARN},
+                },
+            }
+        ],
+    }
+
+
+def cloudtrail_logs_role_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "AllowCloudTrailLogWrites",
+                "Effect": "Allow",
+                "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                "Resource": [CLOUDTRAIL_LOG_GROUP_ARN, f"{CLOUDTRAIL_LOG_GROUP_ARN}:log-stream:*"],
             }
         ],
     }
@@ -723,6 +850,17 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         },
         {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
         {"policy": {"references": ["local.logs_key_policy"]}},
+    )
+    add(
+        "aws_kms_key.alerts",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(alerts_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.alerts_key_policy"]}},
     )
     add(
         "aws_cloudtrail.main",
@@ -1013,6 +1151,26 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {"name": f"{ROLE}-policy", "policy": json.dumps(flow_logs_role_policy(), sort_keys=True)},
         {"role": True, "id": True, "name_prefix": True},
         {"role": {"references": ["aws_iam_role.flow_logs.id", "aws_iam_role.flow_logs"]}},
+    )
+    add(
+        "aws_iam_role.cloudtrail_logs",
+        "aws_iam_role",
+        {
+            "name": CLOUDTRAIL_ROLE,
+            "assume_role_policy": json.dumps(cloudtrail_assume_role_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "managed_policy_arns": True, "inline_policy": True, "create_date": True},
+        {"assume_role_policy": {"references": ["local.cloudtrail_logs_assume_role_policy"]}},
+    )
+    add(
+        "aws_iam_role_policy.cloudtrail_logs",
+        "aws_iam_role_policy",
+        {
+            "name": f"{CLOUDTRAIL_ROLE}-policy",
+            "policy": json.dumps(cloudtrail_logs_role_policy(), sort_keys=True),
+        },
+        {"role": True, "id": True, "name_prefix": True},
+        {"role": {"references": ["aws_iam_role.cloudtrail_logs.id", "aws_iam_role.cloudtrail_logs"]}},
     )
     add(
         "aws_vpc.main",

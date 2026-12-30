@@ -157,6 +157,25 @@ BPA_FLAGS = ("block_public_acls", "block_public_policy", "ignore_public_acls", "
 SUBNET_TIERS = ("public", "app", "data")
 OPEN_CIDRS = ("0.0.0.0/0", "::/0")
 APPROVED_GATEWAY_SERVICES = ("s3", "dynamodb")
+DEFAULT_GUARDDUTY_REGIONS = (
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-south-1",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-north-1",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "sa-east-1",
+    "us-east-1",
+    "us-east-2",
+    "us-west-1",
+    "us-west-2",
+)
 
 
 def flatten_unknown(obj: Any, prefix: str = "") -> list[str]:
@@ -309,6 +328,12 @@ class PlanContext:
             "ecs_task_role_name": f"{prefix}-ecs-task",
             "ecs_task_role_arn": f"arn:{partition}:iam::{account}:role/{prefix}-ecs-task",
             "ecs_source_arn_scope": f"arn:{partition}:ecs:{region}:{account}:*",
+            "cloudtrail_log_group_name": f"/{prefix}/cloudtrail",
+            "cloudtrail_log_group_arn": f"arn:{partition}:logs:{region}:{account}:log-group:/{prefix}/cloudtrail",
+            "root_login_alarm_arn": f"arn:{partition}:cloudwatch:{region}:{account}:alarm:{prefix}-cloudwatch-1-root-login-alarm",
+            "iam_policy_changes_alarm_arn": f"arn:{partition}:cloudwatch:{region}:{account}:alarm:{prefix}-cloudwatch-4-iam-policy-changes-alarm",
+            "security_group_changes_alarm_arn": f"arn:{partition}:cloudwatch:{region}:{account}:alarm:{prefix}-cloudwatch-10-security-group-changes-alarm",
+            "disable_key_rotation_alarm_arn": f"arn:{partition}:cloudwatch:{region}:{account}:alarm:{prefix}-disable-key-rotation-alarm",
         }
 
     def expand(self, value: Any) -> Any:
@@ -994,6 +1019,58 @@ def _bucket_policy_delivery_context(statement: dict[str, Any], ctx: PlanContext)
     return False
 
 
+def _guardduty_regions(ctx: PlanContext) -> list[str]:
+    value = ctx.variables.get("guardduty_regions")
+    if isinstance(value, list) and value and all(isinstance(item, str) and item for item in value):
+        return list(value)
+    return list(DEFAULT_GUARDDUTY_REGIONS)
+
+
+def _guardduty_forward_rule_arns(ctx: PlanContext) -> list[str]:
+    return [
+        f"arn:{ctx.partition}:events:{region}:{ctx.account_id}:rule/{ctx.name_prefix}-guardduty-high-forward"
+        for region in _guardduty_regions(ctx)
+        if region != ctx.region
+    ]
+
+
+def _guardduty_forward_trust_context(
+    statement: dict[str, Any], resource_type: str, policy_kind: str, ctx: PlanContext
+) -> bool:
+    if resource_type != "aws_iam_role" or policy_kind != "trust_policy":
+        return False
+    if not _statement_fields_exact(
+        statement,
+        {"Sid", "Effect", "Principal", "Action", "Condition"},
+        {"Effect", "Principal", "Action", "Condition"},
+    ):
+        return False
+    if statement.get("Effect") != "Allow":
+        return False
+    if not _principal_is_service(statement, "events.amazonaws.com"):
+        return False
+    if "Action" not in statement or "NotAction" in statement:
+        return False
+    if _string_list(statement.get("Action")) != ["sts:AssumeRole"]:
+        return False
+    conditions = statement.get("Condition")
+    if not isinstance(conditions, dict) or set(conditions.keys()) != {"StringEquals", "ArnEquals"}:
+        return False
+    string_equals = conditions.get("StringEquals")
+    arn_equals = conditions.get("ArnEquals")
+    if not isinstance(string_equals, dict) or set(string_equals.keys()) != {"aws:SourceAccount"}:
+        return False
+    if _single_string(string_equals.get("aws:SourceAccount")) != ctx.account_id:
+        return False
+    if not isinstance(arn_equals, dict) or set(arn_equals.keys()) != {"aws:SourceArn"}:
+        return False
+    actual = _string_list(arn_equals.get("aws:SourceArn"))
+    if actual is None or len(actual) != len(set(actual)):
+        return False
+    expected = _guardduty_forward_rule_arns(ctx)
+    return set(actual) == set(expected) and len(actual) == len(expected)
+
+
 def validate_condition_arns(
     address: str,
     resource_type: str,
@@ -1006,6 +1083,8 @@ def validate_condition_arns(
     conditions = statement.get("Condition")
     if not isinstance(conditions, dict):
         return
+    guardduty_forward = _guardduty_forward_trust_context(statement, resource_type, policy_kind, ctx)
+    guardduty_forward_arns = set(_guardduty_forward_rule_arns(ctx))
     for operator, entries in conditions.items():
         if not isinstance(entries, dict):
             continue
@@ -1025,7 +1104,8 @@ def validate_condition_arns(
                     mismatch = True
                 if parsed["region"]:
                     if parsed["region"] != ctx.region:
-                        mismatch = True
+                        if not (guardduty_forward and value in guardduty_forward_arns):
+                            mismatch = True
                 elif wildcard_in(parsed["region"]):
                     mismatch = True
                 if parsed["service"] != "s3":

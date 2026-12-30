@@ -783,8 +783,9 @@ variables sin uso (`F841` ausente), B3-M08 supervisor para corridas del pipeline
 `workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador y B4-01..B4-05 del
 bloque 4a (retiro de la compatibilidad transitoria de `run_checkov.py` en 4b, rechazo del reporte
 `terraform` con `policy_source=head-candidate` cuando la base ya tiene `terraform_gate`, retiro de
-los skips `CKV_AWS_252`/`CKV2_AWS_10` en 4c, contratos recurso a recurso en el gate y procedencia
- técnica del código de scanners).
+los skips de 4c (`CKV2_AWS_10` retirado; `CKV_AWS_252` aceptado con notificación por archivo en
+ Próximos Pasos; `CKV2_AWS_3` autorizado como no aplicable en cuenta única sin Organizations,
+ ADR-0003), contratos recurso a recurso en el gate y procedencia técnica del código de scanners).
 
 
 ## 9. Desafíos y próximos pasos
@@ -822,3 +823,59 @@ Próximos pasos (bloques 4-9):
    WAF, TLS público ni perímetro AWS.
 3. Bloques 6-9: VAPT en PDF con pandoc, reglas Sigma, playbook IR, MITRE ATT&CK, resumen CEO, video de
    sustentación.
+
+## 11. Cumplimiento técnico — bloque 4c
+
+Esta tabla es una **relación de cobertura técnica**, no una equivalencia, certificación ni dictamen
+legal. Los controles son reales del módulo `modules/security-baseline`; cada fila relaciona un
+control de seguridad implementado con su control CIS AWS Foundations Benchmark v1.4, su control
+ISO/IEC 27001:2022 (Anexo A) y su relación técnica con la Ley 1581 de 2012 (artículo 4 literales g
+y h, y deberes de los artículos 17 y 18).
+
+Criterios de estado:
+
+- **PASS:** configuración IaC implementada y verificada por `terraform test`, gate o Checkov,
+  revisando su política, condiciones, asociación y configuración, no solo que el recurso exista
+  (no significa que la cuenta desplegada sea compliant).
+- **N/A operativo:** requiere cuenta real, con la razón indicada.
+- **FAIL:** se incumple.
+
+La tabla tiene **18 filas** y **20 identificadores de control** de Security Hub/CIS AWS Foundations
+Benchmark v1.4, contados por separado: una fila puede agrupar más de un identificador (`IAM.15` e
+`IAM.16`; `S3.1` y `S3.8`). Las filas no equivalen a la cantidad de controles cubiertos.
+
+| Control del módulo | Implementación (archivo) | CIS AWS Foundations Benchmark v1.4 | ISO/IEC 27001:2022 Anexo A | Relación técnica con Ley 1581 de 2012 | Estado |
+|---|---|---|---|---|---|
+| CloudTrail multi-región con eventos de administración de lectura y escritura, incluidos servicios globales | `modules/security-baseline/cloudtrail.tf` | CloudTrail.1 — CIS 3.1 | A.8.15 Logging | Art. 4 lit. g) y h): medidas técnicas de seguridad y confidencialidad; art. 17 lit. d) y art. 18 lit. b): conservar la información bajo condiciones de seguridad para impedir adulteración, pérdida, consulta, uso o acceso no autorizado o fraudulento | PASS |
+| Validación de integridad de archivos de CloudTrail (`enable_log_file_validation`) | `modules/security-baseline/cloudtrail.tf` | CloudTrail.4 — CIS 3.2 | A.8.15 Logging; A.5.33 Protection of records | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) (protección de registros contra adulteración o pérdida) | PASS |
+| CloudTrail cifrado en reposo con CMK | `modules/security-baseline/cloudtrail.tf`, `kms.tf` | CloudTrail.2 — CIS 3.7 | A.8.24 Use of cryptography | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+| CloudTrail integrado a CloudWatch Logs con log group cifrado, retención 365 días y rol acotado | `modules/security-baseline/cloudtrail.tf`, `kms.tf` | CloudTrail.5 — CIS 3.4 | A.8.15 Logging; A.8.16 Monitoring activities | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+| Metric filter y alarma de login root | `modules/security-baseline/monitoring.tf` | CloudWatch.1 — CIS 4.3 | A.8.16 Monitoring activities | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) (detección de acceso no autorizado como medida de seguridad) | PASS |
+| Metric filter y alarma de cambios IAM (patrón AWS, documentado como distinto de la guía CIS) | `modules/security-baseline/monitoring.tf` | CloudWatch.4 — CIS 4.4 | A.8.16 Monitoring activities | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+| Metric filter y alarma de cambios de security groups | `modules/security-baseline/monitoring.tf` | CloudWatch.10 — CIS 4.10 | A.8.16 Monitoring activities; A.8.22 Segregation of networks | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+| AWS Config habilitado con service-linked role, todos los tipos soportados incluidos globales y delivery channel cifrado (solo us-east-1) | `modules/security-baseline/config.tf` | Config.1 — CIS 3.5 | A.8.9 Configuration management; A.8.15 Logging | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | FAIL: CIS 3.5 exige AWS Config en todas las regiones y el módulo lo habilita solo en us-east-1 por decisión de alcance (Config en todas las regiones está en Próximos Pasos). Config.1 de Security Hub exige AWS Config en las regiones donde se usa Security Hub CSPM; en este módulo Security Hub CSPM se usa solo en us-east-1, donde Config sí está (`https://docs.aws.amazon.com/securityhub/latest/userguide/config-controls.html`) |
+| Política de contraseñas IAM de 14 caracteres y reutilización 24 (más rotación 90 días y requisitos de caracteres) | `modules/security-baseline/iam.tf`, `config.tf` | IAM.15 — CIS 1.8; IAM.16 — CIS 1.9 | A.5.17 Authentication information; A.8.5 Secure authentication | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b); art. 18 lit. j) (acceso solo a personas autorizadas) | PASS |
+| Ausencia de claves de acceso de root activas verificada por la regla Config `IAM_ROOT_ACCESS_KEY_CHECK` | `modules/security-baseline/config.tf` | IAM.4 — CIS 1.4 | A.8.2 Privileged access rights | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b); art. 18 lit. j) | N/A operativo: requiere cuenta AWS real; la regla IaC está implementada y verificada por `terraform test` |
+| MFA del usuario root verificada por la regla Config `ROOT_ACCOUNT_MFA_ENABLED` | `modules/security-baseline/config.tf` | IAM.9 — CIS 1.5 | A.8.5 Secure authentication; A.8.2 Privileged access rights | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b); art. 18 lit. j) | N/A operativo: requiere cuenta AWS real; la regla IaC está implementada y verificada por `terraform test` |
+| Roles IAM de mínimo privilegio sin `AdministratorAccess` ni comodines administrativos | `modules/security-baseline/iam.tf`, `cloudtrail.tf`, `guardduty.tf` | IAM.1 — CIS 1.16 | A.5.15 Access control; A.8.2 Privileged access rights | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b); art. 18 lit. j) | PASS |
+| S3 Block Public Access de cuenta (`aws_s3_account_public_access_block`) y del bucket de logs (`aws_s3_bucket_public_access_block` del bucket de logs) | `modules/security-baseline/s3.tf` | S3.1 (cuenta) y S3.8 (bucket) — ambos CIS 2.1.5 | A.5.15 Access control | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+| S3 rechaza solicitudes sin TLS (`DenyInsecureTransport`) | `modules/security-baseline/s3.tf` | S3.5 — CIS 2.1.2 | A.8.24 Use of cryptography | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+| Rotación anual habilitada en las CMK del módulo | `modules/security-baseline/kms.tf` | KMS.4 — CIS 3.8 | A.8.24 Use of cryptography | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+| RDS PostgreSQL cifrado en reposo con CMK | `modules/security-baseline/rds.tf` | RDS.3 — CIS 2.3.1 | A.8.24 Use of cryptography | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+| Security group por defecto de la VPC sin reglas de entrada ni salida | `modules/security-baseline/vpc.tf` | EC2.2 — CIS 5.3 | A.8.22 Segregation of networks | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+| VPC Flow Logs hacia S3 y CloudWatch Logs | `modules/security-baseline/flow_logs.tf` | EC2.6 — CIS 3.9 | A.8.15 Logging; A.8.16 Monitoring activities | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
+
+**Fuentes citadas:** mapeo de controles de Security Hub a CIS AWS Foundations Benchmark v1.4 y ARN
+(`https://docs.aws.amazon.com/securityhub/latest/userguide/cis-aws-foundations-benchmark.html`);
+controles de Security Hub por servicio
+(`https://docs.aws.amazon.com/securityhub/latest/userguide/cloudtrail-controls.html`,
+`cloudwatch-controls.html`, `iam-controls.html`, `s3-controls.html`, `kms-controls.html`,
+`rds-controls.html`, `ec2-controls.html`, `config-controls.html` bajo
+`https://docs.aws.amazon.com/securityhub/latest/userguide/`); controles S3 de Security Hub
+(`https://docs.aws.amazon.com/securityhub/latest/userguide/s3-controls.html`: S3.1 cuenta y S3.8
+bucket, ambos CIS 2.1.5); control Config.1 de Security Hub
+(`https://docs.aws.amazon.com/securityhub/latest/userguide/config-controls.html`: AWS Config en
+las regiones donde se usa Security Hub CSPM, aquí solo us-east-1); patrones exactos de CloudWatch
+(`https://docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html`);
+ISO/IEC 27001:2022, Anexo A (`https://www.iso.org/standard/27001`); Ley 1581 de 2012, texto
+oficial (`https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php?i=49981`).

@@ -471,7 +471,10 @@ jobs:
       - name: Terraform test with mock provider (no credentials)
         run: |
           set -euo pipefail
-          terraform -chdir=modules/security-baseline test -no-color | tee terraform-artifacts/terraform-test.txt
+          {
+            terraform -chdir=modules/security-baseline test -no-color
+            terraform -chdir=infra/staging test -no-color
+          } | tee terraform-artifacts/terraform-test.txt
       - name: Plan offline inside an isolated network namespace
         run: |
           set -euo pipefail

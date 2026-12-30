@@ -516,6 +516,127 @@
           "url": "https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements",
           "section": "Elements in a key policy"
         }
+      },
+      {
+        "id": "kms-key-administration-4c",
+        "resource_type": "aws_kms_key",
+        "policy_kind": "key_policy",
+        "sid": "KeyAdministration4c",
+        "effect": "Allow",
+        "actions": [
+          "kms:*"
+        ],
+        "resources": [
+          "*"
+        ],
+        "conditions": null,
+        "expected_uses": 1,
+        "reason": "Action kms:* for the block 4c dedicated security alerts CMK requires this exact exception. Resource \"*\" in the key policy is not a wildcard: AWS KMS Developer Guide, Key policies, states that in a key policy Resource \"*\" means this KMS key.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements",
+          "section": "Elements in a key policy"
+        }
+      },
+      {
+        "id": "kms-sns-cloudwatch-alarm-generate-data-key",
+        "resource_type": "aws_kms_key",
+        "policy_kind": "key_policy",
+        "sid": "AllowCloudWatchAlarmsSnsPublish",
+        "effect": "Allow",
+        "actions": [
+          "kms:Decrypt",
+          "kms:GenerateDataKey*"
+        ],
+        "resources": [
+          "*"
+        ],
+        "conditions": {
+          "StringEquals": {
+            "aws:SourceAccount": "{account_id}"
+          },
+          "ArnEquals": {
+            "aws:SourceArn": [
+              "{root_login_alarm_arn}",
+              "{iam_policy_changes_alarm_arn}",
+              "{security_group_changes_alarm_arn}",
+              "{disable_key_rotation_alarm_arn}"
+            ]
+          }
+        },
+        "expected_uses": 1,
+        "reason": "Amazon SNS documents kms:GenerateDataKey* and kms:Decrypt for the cloudwatch.amazonaws.com service principal on an encrypted topic; CloudWatch documents aws:SourceArn as the alarm ARN and aws:SourceAccount for confused deputy prevention. Resource \"*\" in a key policy means this KMS key (AWS KMS Developer Guide, Key policies).",
+        "source": {
+          "url": "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
+          "section": "Enable compatibility between event sources from AWS services and encrypted topics"
+        }
+      },
+      {
+        "id": "kms-sns-eventbridge-generate-data-key",
+        "resource_type": "aws_kms_key",
+        "policy_kind": "key_policy",
+        "sid": "AllowEventBridgeSnsPublish",
+        "effect": "Allow",
+        "actions": [
+          "kms:Decrypt",
+          "kms:GenerateDataKey*"
+        ],
+        "resources": [
+          "*"
+        ],
+        "conditions": null,
+        "expected_uses": 1,
+        "reason": "Amazon SNS documents kms:GenerateDataKey* and kms:Decrypt for events.amazonaws.com on an encrypted topic and states that aws:SourceAccount, aws:SourceArn and aws:SourceOrgID conditions are not supported for EventBridge-to-encrypted topics, so the statement has no Condition. Resource \"*\" in a key policy means this KMS key (AWS KMS Developer Guide, Key policies).",
+        "source": {
+          "url": "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
+          "section": "Enable compatibility between event sources from AWS services and encrypted topics"
+        }
+      },
+      {
+        "id": "iam-cloudtrail-log-streams",
+        "resource_type": "aws_iam_role_policy",
+        "policy_kind": "iam_policy",
+        "sid": "AllowCloudTrailLogWrites",
+        "effect": "Allow",
+        "actions": [
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+        ],
+        "resources": [
+          "{cloudtrail_log_group_arn}",
+          "{cloudtrail_log_group_arn}:log-stream:*"
+        ],
+        "conditions": null,
+        "expected_uses": 1,
+        "reason": "CloudTrail's documented CloudWatch Logs role policy creates log streams and puts events only in the specified log group and its streams; the log-stream suffix wildcard is scoped to the exact CloudTrail log group.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-required-policy-for-cloudwatch-logs.html",
+          "section": "Role policy document for CloudTrail to use CloudWatch Logs for monitoring"
+        }
+      },
+      {
+        "id": "s3-config-delivery-write",
+        "resource_type": "aws_s3_bucket_policy",
+        "policy_kind": "bucket_policy",
+        "sid": "AWSConfigBucketDelivery",
+        "effect": "Allow",
+        "actions": [
+          "s3:PutObject"
+        ],
+        "resources": [
+          "{logs_bucket_arn}/config/AWSLogs/{account_id}/Config/*"
+        ],
+        "conditions": {
+          "StringEquals": {
+            "aws:SourceAccount": "{account_id}",
+            "s3:x-amz-acl": "bucket-owner-full-control"
+          }
+        },
+        "expected_uses": 1,
+        "reason": "AWS Config service-linked role delivery uses the config.amazonaws.com service principal and the documented bucket policy write under the dedicated config prefix with bucket-owner-full-control and aws:SourceAccount.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/config/latest/developerguide/s3-bucket-policy.html",
+          "section": "Required Permissions for the Amazon S3 Bucket When Using Service-Linked Roles"
+        }
       }
     ],
     "tolerated_unknowns": [
@@ -1125,6 +1246,46 @@
         "source": {
           "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
           "section": "Encrypt log data in CloudWatch Logs using AWS KMS"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_cloudwatch_log_group.cloudtrail",
+        "fields": [
+          "kms_key_id"
+        ],
+        "reason": "CMK ARN is computed at apply; the CloudTrail log group references aws_kms_key.logs.arn created in the same plan.",
+        "allow_reference": "aws_kms_key.logs.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+          "section": "Encrypt log data in CloudWatch Logs using AWS KMS"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_iam_role.cloudtrail_logs",
+        "fields": [
+          "managed_policy_arns"
+        ],
+        "require_unset_arguments": [
+          "managed_policy_arns"
+        ],
+        "reason": "No AWS managed policy is attached to the CloudTrail CloudWatch Logs role; the provider computes the empty managed_policy_arns list.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-required-policy-for-cloudwatch-logs.html",
+          "section": "Role policy document for CloudTrail to use CloudWatch Logs for monitoring"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_iam_role.guardduty_forward",
+        "fields": [
+          "managed_policy_arns"
+        ],
+        "require_unset_arguments": [
+          "managed_policy_arns"
+        ],
+        "reason": "No AWS managed policy is attached to the EventBridge GuardDuty forwarding role; the provider computes the empty managed_policy_arns list.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-events-iam-roles.html",
+          "section": "Permissions required for EventBridge to access targets using IAM roles"
         }
       }
     ]

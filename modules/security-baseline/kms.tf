@@ -87,6 +87,21 @@ locals {
         }
       }
     },
+    {
+      # AWS Config Developer Guide - Permissions for the KMS Key for the AWS Config Delivery
+      # Channel (service-linked role delivery uses the config.amazonaws.com service principal
+      # with kms:Decrypt and kms:GenerateDataKey, restricted by aws:SourceAccount).
+      Sid       = "AllowAwsConfigDelivery"
+      Effect    = "Allow"
+      Principal = { Service = "config.amazonaws.com" }
+      Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = {
+          "aws:SourceAccount" = var.account_id
+        }
+      }
+    },
   ]
 
   s3_key_policy = jsonencode({
@@ -220,6 +235,75 @@ locals {
             "kms:EncryptionContext:aws:logs:arn" = local.ecs_task_log_group_arn
           }
         }
+      },
+      {
+        # Amazon CloudWatch Logs User Guide - Encrypt log data in CloudWatch Logs using AWS KMS
+        # (Condition: kms:EncryptionContext:aws:logs:arn restricted to the CloudTrail log group).
+        Sid       = "AllowCloudWatchLogsCloudTrail"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.cloudtrail_log_group_arn
+          }
+        }
+      },
+    ]
+  })
+
+  # Dedicated AWS KMS key policy for the security alerts SNS topic (block 4c). It contains only
+  # the module key administration statement and the two service statements AWS documents for
+  # encrypted SNS topics: CloudWatch alarms (scoped by aws:SourceAccount and the four alarm
+  # ARNs) and EventBridge (no aws:SourceAccount, aws:SourceArn or aws:SourceOrgID because SNS
+  # documents those source conditions are not compatible with EventBridge to encrypted topics).
+  alerts_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration4c"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        # Amazon SNS Developer Guide - Managing Amazon SNS encryption keys and costs, "Enable
+        # compatibility between event sources from AWS services and encrypted topics" and
+        # Amazon CloudWatch User Guide - Notifying users on alarm changes (SourceArn is the
+        # ARN of the alarm that is sending notifications).
+        Sid       = "AllowCloudWatchAlarmsSnsPublish"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = var.account_id
+          }
+          ArnEquals = {
+            "aws:SourceArn" = [
+              local.security_alarm_arns.root_login,
+              local.security_alarm_arns.iam_policy_changes,
+              local.security_alarm_arns.security_group_changes,
+              local.security_alarm_arns.disable_key_rotation,
+            ]
+          }
+        }
+      },
+      {
+        # Amazon SNS Developer Guide - Managing Amazon SNS encryption keys and costs:
+        # EventBridge-to-encrypted topics require this service principal statement with
+        # kms:GenerateDataKey* and kms:Decrypt; the same guide states that aws:SourceAccount,
+        # aws:SourceArn and aws:SourceOrgID are not supported in the key policy for this path,
+        # so no Condition is declared here. AWS KMS Developer Guide - Key policies: Resource
+        # "*" in a key policy means this KMS key.
+        Sid       = "AllowEventBridgeSnsPublish"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
+        Resource  = "*"
       },
     ]
   })
@@ -394,6 +478,19 @@ resource "aws_kms_key" "logs" {
 resource "aws_kms_alias" "logs" {
   name          = "alias/${var.name_prefix}-logs"
   target_key_id = aws_kms_key.logs.key_id
+}
+
+resource "aws_kms_key" "alerts" {
+  description             = "${var.name_prefix} security alerts SNS topic CMK (block 4c)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.alerts_key_policy
+  tags                    = merge(local.block4c_tags, { Name = "${var.name_prefix}-alerts" })
+}
+
+resource "aws_kms_alias" "alerts" {
+  name          = "alias/${var.name_prefix}-alerts"
+  target_key_id = aws_kms_key.alerts.key_id
 }
 
 resource "aws_kms_key" "rds" {

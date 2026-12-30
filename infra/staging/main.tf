@@ -12,4 +12,6 @@ module "security_baseline" {
   viewer_domain_name         = var.viewer_domain_name
   origin_domain_name         = var.origin_domain_name
   cloudfront_prefix_list_id  = var.cloudfront_prefix_list_id
+  security_alert_email       = var.security_alert_email
+  guardduty_regions          = var.guardduty_regions
 }

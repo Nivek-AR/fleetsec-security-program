@@ -1,0 +1,324 @@
+{
+  "blocking": [],
+  "commit": "003e28792473288224b1786043e79e6c3e650648",
+  "complete": true,
+  "errors": [],
+  "findings": [],
+  "generated_at": "2026-12-30T16:15:48Z",
+  "metadata": {
+    "fixture_checks": [
+      "CKV_AWS_24",
+      "CKV_AWS_25"
+    ],
+    "fixture_dir": ".github/security/fixtures/terraform",
+    "fixtures": [
+      {
+        "actual": [
+          "CKV_AWS_24"
+        ],
+        "case": "unsafe-22.tf",
+        "expected": [
+          "CKV_AWS_24"
+        ],
+        "ok": true
+      },
+      {
+        "actual": [
+          "CKV_AWS_25"
+        ],
+        "case": "unsafe-3389.tf",
+        "expected": [
+          "CKV_AWS_25"
+        ],
+        "ok": true
+      },
+      {
+        "actual": [
+          "CKV_AWS_24"
+        ],
+        "case": "unsafe-22-ipv6.tf",
+        "expected": [
+          "CKV_AWS_24"
+        ],
+        "ok": true
+      },
+      {
+        "actual": [
+          "CKV_AWS_25"
+        ],
+        "case": "unsafe-3389-ipv6.tf",
+        "expected": [
+          "CKV_AWS_25"
+        ],
+        "ok": true
+      },
+      {
+        "actual": "clean",
+        "case": "safe.tf",
+        "expected": "clean",
+        "ok": true
+      }
+    ],
+    "real_terraform": {
+      "failed": 0,
+      "inline_skips": [
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"ap-northeast-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"ap-northeast-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"ap-northeast-3\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"ap-south-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"ap-southeast-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"ap-southeast-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"ca-central-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"eu-central-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"eu-north-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"eu-west-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"eu-west-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"eu-west-3\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"sa-east-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"us-east-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"us-east-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"us-west-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "aws_guardduty_detector.main[\"us-west-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"ap-northeast-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"ap-northeast-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"ap-northeast-3\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"ap-south-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"ap-southeast-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"ap-southeast-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"ca-central-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"eu-central-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"eu-north-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"eu-west-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"eu-west-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"eu-west-3\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"sa-east-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"us-east-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"us-east-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"us-west-1\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_3",
+          "resource": "module.security_baseline.aws_guardduty_detector.main[\"us-west-2\"]"
+        },
+        {
+          "check_id": "CKV2_AWS_32",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV2_AWS_32",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV2_AWS_47",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV2_AWS_47",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV2_AWS_57",
+          "resource": "aws_secretsmanager_secret.auth_account_hmac_key"
+        },
+        {
+          "check_id": "CKV2_AWS_57",
+          "resource": "aws_secretsmanager_secret.jwt_signing_key"
+        },
+        {
+          "check_id": "CKV2_AWS_57",
+          "resource": "module.security_baseline.aws_secretsmanager_secret.auth_account_hmac_key"
+        },
+        {
+          "check_id": "CKV2_AWS_57",
+          "resource": "module.security_baseline.aws_secretsmanager_secret.jwt_signing_key"
+        },
+        {
+          "check_id": "CKV2_AWS_62",
+          "resource": "aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV2_AWS_62",
+          "resource": "module.security_baseline.aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_144",
+          "resource": "aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_144",
+          "resource": "module.security_baseline.aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_18",
+          "resource": "aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_18",
+          "resource": "module.security_baseline.aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_252",
+          "resource": "aws_cloudtrail.main"
+        },
+        {
+          "check_id": "CKV_AWS_252",
+          "resource": "module.security_baseline.aws_cloudtrail.main"
+        },
+        {
+          "check_id": "CKV_AWS_305",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_305",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_310",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_310",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_374",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_374",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_86",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_86",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_91",
+          "resource": "aws_lb.main"
+        },
+        {
+          "check_id": "CKV_AWS_91",
+          "resource": "module.security_baseline.aws_lb.main"
+        }
+      ],
+      "passed": 637,
+      "resources": 392,
+      "roots": [
+        "modules/security-baseline",
+        "infra/staging"
+      ],
+      "skipped": 60,
+      "status": "clean"
+    },
+    "real_terraform_coverage": "scanned:392",
+    "real_terraform_roots": [
+      "modules/security-baseline",
+      "infra/staging"
+    ]
+  },
+  "schema": "fleetsec.scan-report.v1",
+  "tool": "checkov",
+  "tool_version": "checkov-3.4.17"
+}

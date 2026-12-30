@@ -132,3 +132,61 @@ variable "image_tag" {
     error_message = "image_tag must be a non-empty immutable tag (letters, digits, '.', '_' or '-') and must not be latest."
   }
 }
+
+variable "security_alert_email" {
+  description = "Email endpoint for the security alerts SNS topic subscription. Staging default is a fictitious example.com address; email subscription confirmation is N/A operativo without a real account."
+  type        = string
+  default     = "security-alerts@example.com"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$", var.security_alert_email)) && !strcontains(var.security_alert_email, "..")
+    error_message = "security_alert_email must be a valid email address (local-part@domain.tld) without consecutive dots."
+  }
+}
+
+variable "guardduty_regions" {
+  description = "Explicit list of the 17 commercial AWS Regions enabled by default for GuardDuty, S3 Protection and Malware Protection for EC2. Opt-in Regions are excluded; no data sources."
+  type        = list(string)
+  default = [
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-south-1",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-north-1",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "sa-east-1",
+    "us-east-1",
+    "us-east-2",
+    "us-west-1",
+    "us-west-2",
+  ]
+
+  validation {
+    condition = length(var.guardduty_regions) == 17 && toset(var.guardduty_regions) == toset([
+      "ap-northeast-1",
+      "ap-northeast-2",
+      "ap-northeast-3",
+      "ap-south-1",
+      "ap-southeast-1",
+      "ap-southeast-2",
+      "ca-central-1",
+      "eu-central-1",
+      "eu-north-1",
+      "eu-west-1",
+      "eu-west-2",
+      "eu-west-3",
+      "sa-east-1",
+      "us-east-1",
+      "us-east-2",
+      "us-west-1",
+      "us-west-2",
+    ])
+    error_message = "guardduty_regions must contain exactly the 17 commercial Regions enabled by default as a set: 17 elements, no duplicates, no foreign Regions and no missing Regions (order does not matter)."
+  }
+}

@@ -62,6 +62,37 @@ class TerraformStaticControlsTests(unittest.TestCase):
         dockerfile = (MODULE_DIR.parents[1] / "docker" / "Dockerfile.secure").read_text(encoding="utf-8")
         self.assertIn("VOLUME [\"/app/data\", \"/tmp\"]", dockerfile)
 
+    def test_exactly_four_metric_filters_and_four_alarms(self) -> None:
+        monitoring = (MODULE_DIR / "monitoring.tf").read_text(encoding="utf-8")
+        self.assertEqual(monitoring.count('resource "aws_cloudwatch_log_metric_filter"'), 4)
+        self.assertEqual(monitoring.count('resource "aws_cloudwatch_metric_alarm"'), 4)
+
+    def test_cloudtrail_has_no_event_selectors_or_management_exclusions(self) -> None:
+        cloudtrail = (MODULE_DIR / "cloudtrail.tf").read_text(encoding="utf-8")
+        code = "\n".join(line.split("#", 1)[0] for line in cloudtrail.splitlines())
+        self.assertIn("include_global_service_events = true", code)
+        self.assertNotIn("event_selector", code)
+        self.assertNotIn("advanced_event_selector", code)
+        self.assertNotIn("exclude_management_event_sources", code)
+
+    def test_cloudtrail_retires_ckv2_aws_10_and_keeps_ckv_aws_252(self) -> None:
+        cloudtrail = (MODULE_DIR / "cloudtrail.tf").read_text(encoding="utf-8")
+        self.assertNotIn("CKV2_AWS_10", cloudtrail)
+        self.assertIn("#checkov:skip=CKV_AWS_252:", cloudtrail)
+        skip_line = next(line for line in cloudtrail.splitlines() if "#checkov:skip=CKV_AWS_252:" in line)
+        for required in ("Accepted risk", "Kevin Avilez", "2026-12-29", "B4-03"):
+            self.assertIn(required, skip_line)
+
+    def test_no_event_bus_policy_and_no_deprecated_guardduty_datasources(self) -> None:
+        sources = module_sources()
+        self.assertNotIn("aws_cloudwatch_event_bus_policy", sources)
+        guardduty = (MODULE_DIR / "guardduty.tf").read_text(encoding="utf-8")
+        code = "\n".join(line.split("#", 1)[0] for line in guardduty.splitlines())
+        self.assertNotIn("datasources", code)
+        self.assertIn("S3_DATA_EVENTS", code)
+        self.assertIn("EBS_MALWARE_PROTECTION", code)
+        self.assertIn('finding_publishing_frequency = "FIFTEEN_MINUTES"', code)
+
 
 if __name__ == "__main__":
     unittest.main()

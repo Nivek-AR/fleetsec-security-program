@@ -1,6 +1,6 @@
-# Base Terraform del bloque 4a — `modules/security-baseline`
+# Base Terraform del bloque 4a–4c — `modules/security-baseline`
 
-Estado: 4a implementado en el PR 4a, 4b-1 en el PR 4b-1, 4b-2a en el PR 4b-2a (entregable 03, borde parte 1: ALB, servicio ECS, proxies y certificados) y 4b-2b en el PR 4b-2b (entregable 03.C, borde parte 2: CloudFront y los dos web ACL de WAF con su logging; ADR-0002 al día).
+Estado: 4a implementado en el PR 4a, 4b-1 en el PR 4b-1, 4b-2a en el PR 4b-2a (entregable 03, borde parte 1: ALB, servicio ECS, proxies y certificados), 4b-2b en el PR 4b-2b (entregable 03.C, borde parte 2: CloudFront y los dos web ACL de WAF con su logging; ADR-0002 al día) y 4c en el PR 4c (entregable 03.B, monitoreo y cumplimiento: SNS de alertas, CloudTrail → CloudWatch Logs + metric filters/alarmas, AWS Config, GuardDuty, EventBridge HIGH+, Security Hub y tabla de cumplimiento).
 **Sin cuenta ni credenciales AWS**: nada de este bloque se aplicó en AWS; todo lo que se verifica sin cuenta
 está listado al final.
 
@@ -20,8 +20,19 @@ del ALB con sus reglas, data protection, logging y excepciones geográficas temp
 nuevos de Checkov, retiro del interruptor de la invariante de SG inline del gate, documentación
 (ADR-0002, ADR-0008, `docs/security-pipeline.md`, matriz de trazabilidad). Los access logs de ALB y
 CloudFront, la prueba de paridad OpenAPI-código, la prueba con dos usuarios a través de CloudFront
-real y las subredes dedicadas para el ALB son Próximos Pasos, no 4b-2b. metric filters/alarmas,
-Config, GuardDuty, Security Hub y tabla de cumplimiento son del 4c.
+real y las subredes dedicadas para el ALB son Próximos Pasos, no 4b-2b. 4c (este PR): topic SNS
+de alertas cifrado con su CMK dedicada `alerts`, CloudTrail hacia CloudWatch Logs con log group/rol/CMK,
+cuatro metric filters y cuatro alarmas (root login, cambios IAM, cambios de security groups y
+DisableKeyRotation), AWS Config en us-east-1 con service-linked role, delivery channel y siete
+reglas administradas, GuardDuty en las 17 regiones comerciales habilitadas por defecto con S3
+Protection y Malware Protection for EC2, EventBridge para hallazgos HIGH+ (16 reglas regionales de
+reenvío a us-east-1, un rol compartido y una regla central que publica al SNS), Security Hub con
+FSBP v1.0.0 y CIS v1.4.0 y la tabla de cumplimiento del README. La tabla de cumplimiento de
+`README.md` §11 tiene **18 filas** y **20 identificadores de control** contados por separado: la
+fila de AWS Config queda en **FAIL** frente a CIS 3.5 (solo us-east-1 por decisión de alcance;
+detalle en la sección AWS Config) y la fila de S3 Block Public Access cubre S3.1 (cuenta) y S3.8
+(bucket), ambos CIS 2.1.5. Los filtros/alarmas CIS 4.7 y otros pendientes fuera de la ficha quedan
+en Próximos Pasos.
 
 ## Versiones y fijado
 
@@ -41,18 +52,22 @@ Fijado: `required_version = "= 1.17.3"`, `version = "= 6.75.0"`, lockfiles commi
 
 | Archivo | Recursos |
 |---|---|
-| `modules/security-baseline/kms.tf` | `aws_kms_key.s3` + alias y `aws_kms_key.logs` + alias; una sola key policy inline en cada `aws_kms_key` (con `Resource: "*"` en todas las declaraciones, semántica de KMS), rotación anual (`enable_key_rotation = true`) y policies con `jsonencode` |
+| `modules/security-baseline/kms.tf` | `aws_kms_key.s3`, `aws_kms_key.logs` y `aws_kms_key.alerts` + sus alias; una sola key policy inline en cada `aws_kms_key` (con `Resource: "*"` en todas las declaraciones, semántica de KMS), rotación anual (`enable_key_rotation = true`) y policies con `jsonencode`; la CMK dedicada `alerts` tiene exactamente tres declaraciones (administración y los dos servicios de SNS) y la CMK `logs` conserva sus declaraciones de CloudWatch Logs, roles, CloudTrail, RDS, ECS y WAF sin `cloudwatch.amazonaws.com` ni `events.amazonaws.com` |
 | `modules/security-baseline/iam.tf` | `aws_iam_account_password_policy.main` (14/90/24), `aws_iam_role.flow_logs` + `aws_iam_role_policy.flow_logs` |
-| `modules/security-baseline/s3.tf` | `aws_s3_account_public_access_block.main` (4 flags), bucket de logs (`object_lock_enabled`), versionado, BPA del bucket, ownership `BucketOwnerEnforced`, SSE-KMS, lifecycle a Glacier 180 días, Object Lock `COMPLIANCE`, bucket policy |
-| `modules/security-baseline/cloudtrail.tf` | `aws_cloudtrail.main` multi-región, validación de integridad, CMK, bucket de logs |
+| `modules/security-baseline/s3.tf` | `aws_s3_account_public_access_block.main` (S3.1, CIS 2.1.5; 4 flags), bucket de logs (`object_lock_enabled`), versionado, `aws_s3_bucket_public_access_block.logs` (S3.8, CIS 2.1.5; 4 flags), ownership `BucketOwnerEnforced`, SSE-KMS, lifecycle a Glacier 180 días, Object Lock `COMPLIANCE`, bucket policy |
+| `modules/security-baseline/cloudtrail.tf` | `aws_cloudwatch_log_group.cloudtrail` (CMK `logs`, retención 365 días), `aws_iam_role.cloudtrail_logs` + `aws_iam_role_policy.cloudtrail_logs` (trust `cloudtrail.amazonaws.com` limitado por `aws:SourceAccount` y `aws:SourceArn` del trail; escritura solo sobre el log group y sus log streams) y `aws_cloudtrail.main` multi-región, validación de integridad, CMK `s3`, bucket de logs y entrega a CloudWatch Logs (`cloud_watch_logs_group_arn` con sufijo `:*` y `cloud_watch_logs_role_arn`); sin `event_selector`, `advanced_event_selector` ni `exclude_management_event_sources`, con `include_global_service_events = true` |
+| `modules/security-baseline/monitoring.tf` | `aws_sns_topic.security_alerts` cifrado con la CMK dedicada `alerts`, `aws_sns_topic_policy.security_alerts` (administración de la cuenta propietaria; `sns:Publish` solo para `cloudwatch.amazonaws.com` y `events.amazonaws.com`, limitados por `aws:SourceAccount` y `aws:SourceArn`), `aws_sns_topic_subscription.security_alerts_email` (endpoint en `security_alert_email`) y exactamente cuatro `aws_cloudwatch_log_metric_filter` + cuatro `aws_cloudwatch_metric_alarm` con namespace `LogMetrics`, valor `"1"`/default `0`, Sum/300 s/umbral 1/`GreaterThanOrEqualToThreshold`/`notBreaching` y acción al topic de alertas |
+| `modules/security-baseline/config.tf` | `aws_iam_service_linked_role.config` (`config.amazonaws.com`), `aws_config_configuration_recorder.main` (service-linked role `AWSServiceRoleForConfig`; `all_supported = true` e `include_global_resource_types = true`), `aws_config_delivery_channel.main` (bucket de logs, prefijo `config`, CMK `s3`), `aws_config_configuration_recorder_status.main` (`is_enabled = true`) y siete `aws_config_config_rule`: `CLOUD_TRAIL_ENABLED`, `ENCRYPTED_VOLUMES`, `GUARDDUTY_ENABLED_CENTRALIZED`, `S3_BUCKET_PUBLIC_READ_PROHIBITED`, `IAM_PASSWORD_POLICY` (14/90/24 y requisitos de caracteres), `ROOT_ACCOUNT_MFA_ENABLED` e `IAM_ROOT_ACCESS_KEY_CHECK` |
+| `modules/security-baseline/guardduty.tf` | Variable `guardduty_regions` con las 17 regiones comerciales habilitadas por defecto (sin data sources); `aws_guardduty_detector.main` por región (`region = each.key`, `enable = true`, `finding_publishing_frequency = "FIFTEEN_MINUTES"`, sin bloque `datasources`) y `aws_guardduty_detector_feature` `S3_DATA_EVENTS` y `EBS_MALWARE_PROTECTION` en `ENABLED` por región; 16 `aws_cloudwatch_event_rule.guardduty_forward` + `aws_cloudwatch_event_target.guardduty_forward` fuera de us-east-1 hacia el bus por defecto de us-east-1 con un rol compartido `aws_iam_role.guardduty_forward` + `aws_iam_role_policy.guardduty_forward` (trust limitado por `aws:SourceAccount` y los 16 ARN exactos de reglas; permiso solo `events:PutEvents` sobre el ARN exacto del bus por defecto), regla central `aws_cloudwatch_event_rule.guardduty_central` en us-east-1 + `aws_cloudwatch_event_target.guardduty_central` al topic de alertas; sin `aws_cloudwatch_event_bus_policy` |
+| `modules/security-baseline/securityhub.tf` | `aws_securityhub_account.main` (`enable_default_standards = false`) y `aws_securityhub_standards_subscription` para AWS Foundational Security Best Practices v1.0.0 y CIS AWS Foundations Benchmark v1.4.0 por ARN oficial |
 | `modules/security-baseline/vpc.tf` | VPC, IGW, subredes public/app/data en las AZ de `az_ids`, route tables (sólo la pública tiene ruta a IGW), `aws_default_security_group.default` sin reglas, `aws_network_acl.data` sin reglas (deny all) |
 | `modules/security-baseline/certificates.tf` | Dos `aws_acm_certificate` públicos (visor y origen) con `validation_method = "DNS"` en us-east-1, `aws_route53_record` CNAME de validación en `hosted_zone_id`, `aws_acm_certificate_validation` y `create_before_destroy`; sin comodines, sin data sources y sin registros DNS hacia el ALB |
 | `modules/security-baseline/alb.tf` | `aws_lb` interno en subredes app (`enable_deletion_protection`, `drop_invalid_header_fields`, `xff_header_processing_mode = "preserve"`), listener HTTPS 443 con `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09` y certificado del origen (sin listener HTTP), target group IP/HTTP/8080 con health check `GET /api/v1/health/ready` matcher 200, SG del ALB (entrada solo prefix list de CloudFront 443, salida solo SG de tareas 8080) y regla de entrada del SG de tareas solo desde el SG del ALB 8080 |
 | `modules/security-baseline/ecs.tf` | Además de 4b-1: `aws_ecs_service` FARGATE, `desired_count = 1`, `platform_version = "LATEST"`, `enable_execute_command = false`, deployment 100/0, subredes app con `assign_public_ip = false`, SG de tareas, load balancer al target group 8080 y `health_check_grace_period_seconds = 60`; la task definition agrega solo `TRUSTED_PROXY_NETWORKS` (CIDR de subredes app) y `FORWARDED_HEADERS_LIMIT = 1` |
 | `modules/security-baseline/flow_logs.tf` | `aws_cloudwatch_log_group.flow_logs` (CMK, retención), `aws_flow_log.cloudwatch` (rol), `aws_flow_log.s3` (sin rol) |
 | `modules/security-baseline/locals.tf` | ARNs determinísticos desde `account_id`, `aws_region` y `name_prefix` para que las policies queden conocidas en el plan |
-| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 59 pruebas con `mock_provider "aws"` (sin credenciales): cada control, la declaración DescribeKey de CloudTrail con `Resource: "*"` (semántica de key policy de KMS), asociaciones de capa, tablas app/data sin rutas, NACL de data exacta, SG por defecto sin reglas y cada validación variable |
-| `infra/staging/` | raíz de staging que llama al módulo; sin backend ni data sources |
+| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 97 pruebas con `mock_provider "aws"` (sin credenciales): cada control de 4a–4c, la declaración DescribeKey de CloudTrail con `Resource: "*"` (semántica de key policy de KMS), asociaciones de capa, tablas app/data sin rutas, NACL de data exacta, SG por defecto sin reglas, las declaraciones KMS de `logs`, `alerts` y las existentes, la CMK dedicada `alerts` (exactamente tres declaraciones, rotación, alias y topic), topic policy, CloudTrail→CloudWatch Logs y rol, cuatro filtros y cuatro alarmas con patrones exactos, Config (recorder, delivery channel, reglas y parámetros), GuardDuty por región y features, reglas de reenvío/central/rol de EventBridge, estándares de Security Hub y cada validación de variable |
+| `infra/staging/` | raíz de staging que llama al módulo; sin backend ni data sources; `infra/staging/tests/guardduty_regions.tftest.hcl` agrega 5 pruebas de la validación de `guardduty_regions` en la raíz (acepta las 17 en cualquier orden; rechaza `[us-east-1]`, una lista de 16, un duplicado y una región no autorizada) |
 
 ## Matriz CMK → consumidores → condiciones
 
@@ -67,7 +82,12 @@ consumidor en este mismo PR.
 | `s3` | CloudTrail (describir la clave; declaración requerida por la guía oficial) | `Principal Service cloudtrail.amazonaws.com`, `Action kms:DescribeKey`, `Resource: "*"` y `StringEquals aws:SourceArn = <trail ARN>`. En una key policy `Resource: "*"` significa esta KMS key (AWS KMS Developer Guide, *Creating a key policy → Elements in a key policy*, `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`: *"In a key policy, the value of the Resource element is \"*\", which means \"this KMS key.\" The asterisk (\"*\") identifies the KMS key to which the key policy is attached."*) | `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html#create-kms-key-policy-for-cloudtrail-describe` (*Enable CloudTrail to describe KMS key properties*) |
 | `logs` | `aws_cloudwatch_log_group.flow_logs` (servicio CloudWatch Logs) | `ArnEquals kms:EncryptionContext:aws:logs:arn = <ARN del log group>` | `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg` |
 | `logs` | `aws_iam_role.flow_logs` (principal que llama `PutLogEvents`) | `StringEquals kms:ViaService = logs.<region>.amazonaws.com`, `ArnEquals kms:EncryptionContext:aws:logs:arn = <ARN del log group>` | `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-caller` |
-| `s3` y `logs` | Administración de la propia clave (raíz de la cuenta) | `Principal: arn:aws:iam::<cuenta>:root`, `Action: kms:*`, `Resource: "*"` (la propia clave según AWS KMS Developer Guide, *Creating a key policy → Elements in a key policy*, `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`) | ejemplo de key policy de `encrypt-log-data-kms.html#cmk-permissions-lg` |
+| `s3`, `logs` y `alerts` | Administración de la propia clave (raíz de la cuenta) | `Principal: arn:aws:iam::<cuenta>:root`, `Action: kms:*`, `Resource: "*"` (la propia clave según AWS KMS Developer Guide, *Creating a key policy → Elements in a key policy*, `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`); en `alerts` la declaración es `KeyAdministration4c`, equivalente a la de las demás CMK del módulo | ejemplo de key policy de `encrypt-log-data-kms.html#cmk-permissions-lg` |
+| `logs` | `aws_cloudwatch_log_group.cloudtrail` (servicio CloudWatch Logs) | `Principal Service logs.us-east-1.amazonaws.com`, acciones KMS sin comodines (`local.kms_service_actions`) y `ArnEquals kms:EncryptionContext:aws:logs:arn = <ARN exacto del log group de CloudTrail>` | `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html` (*Encrypt log data in CloudWatch Logs using AWS KMS*) |
+| `alerts` | `aws_sns_topic.security_alerts` (cifrado del topic, `kms_master_key_id = aws_kms_key.alerts.arn`) | Key policy dedicada con exactamente tres declaraciones: administración (`KeyAdministration4c`), `cloudwatch.amazonaws.com` con `aws:SourceAccount` y los cuatro ARN de alarma, y `events.amazonaws.com` sin condiciones; separa estas declaraciones de la CMK `logs` que cifra CloudTrail, Flow Logs y WAF | `https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html` |
+| `alerts` | `aws_sns_topic.security_alerts` (publicación de alarmas de CloudWatch) | `Principal Service cloudwatch.amazonaws.com`, `kms:GenerateDataKey*` y `kms:Decrypt`, con `StringEquals aws:SourceAccount` y `ArnEquals aws:SourceArn = <ARN exacto de las cuatro alarmas>` | `https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html` (*Enable compatibility between event sources from AWS services and encrypted topics*); `https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Notify_Users_Alarm_Changes.html` (*aws:SourceArn must be the ARN of the alarm that is sending notifications*) |
+| `alerts` | `aws_sns_topic.security_alerts` (publicación de la regla central de EventBridge) | `Principal Service events.amazonaws.com`, `kms:GenerateDataKey*` y `kms:Decrypt`, **sin** `aws:SourceAccount`, `aws:SourceArn` ni `aws:SourceOrgID` (SNS documenta que esas condiciones no son compatibles con EventBridge hacia topics cifrados) | `https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html` (*Enable compatibility between event sources from AWS services and encrypted topics*, nota *Important*) |
+| `s3` | Entrega del delivery channel de AWS Config (`config.amazonaws.com`) | `Principal Service config.amazonaws.com`, `kms:Decrypt` y `kms:GenerateDataKey`, con `StringEquals aws:SourceAccount = <cuenta>` | `https://docs.aws.amazon.com/config/latest/developerguide/s3-kms-key-policy.html` (*Granting AWS Config access to the AWS KMS Key*) |
 
 Acciones KMS enumeradas sin comodines (`kms:Encrypt`, `kms:Decrypt`, `kms:ReEncryptFrom`,
 `kms:ReEncryptTo`, `kms:GenerateDataKey`, `kms:GenerateDataKeyWithoutPlaintext`, `kms:DescribeKey`)
@@ -97,8 +117,8 @@ Decisiones asociadas:
   validada) compartido por Flow Logs (destino S3) y CloudTrail; ambos con prefijo `AWSLogs/<cuenta>/*`.
 - **ARNs de policy construidos desde variables validadas**: los valores de las políticas quedan
   conocidos en el plan; los únicos ARNs que el provider calcula son los de las CMK (tolerados con
-  referencia explícita, ver abajo). Las key policies viven inline en `aws_kms_key.s3` y
-  `aws_kms_key.logs` y el gate las inspecciona directamente.
+  referencia explícita, ver abajo). Las key policies viven inline en `aws_kms_key.s3`,
+  `aws_kms_key.logs` y `aws_kms_key.alerts` y el gate las inspecciona directamente.
 - **Condition ARNs y wildcards admitidos**: la condición `kms:EncryptionContext:aws:cloudtrail:arn`
   usa el ARN exacto del trail (sin wildcard de región ni de nombre). Los dos únicos patrones de ARN
   con wildcard legítimos, cada uno ligado a su declaración, principal, acciones y
@@ -145,6 +165,22 @@ Decisiones asociadas:
   `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements`)
   y `StringEquals aws:SourceArn` del trail; `terraform test` aserta la declaración describir y las
   secciones requeridas.
+- **4c — CloudTrail hacia CloudWatch Logs:** log group `/fleetsec-staging/cloudtrail` cifrado con la
+  CMK `logs` (declaración nueva `AllowCloudWatchLogsCloudTrail` en la key policy, sin modificar las
+  existentes, con `kms:EncryptionContext:aws:logs:arn` igual al ARN exacto del log group) y retención
+  de 365 días. `aws_cloudtrail.main` agrega `cloud_watch_logs_group_arn = "<ARN del log group>:*"`
+  y `cloud_watch_logs_role_arn` al rol `fleetsec-staging-cloudtrail-logs`. El rol confía en
+  `cloudtrail.amazonaws.com` con `sts:AssumeRole` limitado por `StringEquals aws:SourceAccount` y
+  `ArnEquals aws:SourceArn = <ARN del trail>`, y su política permite solo `logs:CreateLogStream` y
+  `logs:PutLogEvents` sobre el ARN exacto del log group y `:log-stream:*` de ese mismo log group
+  (fuente: `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/send-cloudtrail-events-to-cloudwatch-logs.html`
+  y `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-required-policy-for-cloudwatch-logs.html`).
+  El trail conserva `include_global_service_events = true` (valor por defecto del trail para todos
+  los eventos de administración de lectura y escritura, incluidos servicios globales), no declara
+  `event_selector` ni `advanced_event_selector` y no declara `exclude_management_event_sources`, por
+  lo que no excluye `kms.amazonaws.com` ni ningún otro origen. `terraform test` aserta estos
+  contratos, la ausencia de selectores/exclusiones y que las declaraciones existentes de la key
+  policy siguen intactas.
 
 ## RDS PostgreSQL (4b-1)
 
@@ -646,6 +682,7 @@ IAM:
 |---|---|---|---|---|
 | `kms-key-administration` | key policy, `Sid: KeyAdministration` (CMK `s3` y `logs` del 4a) | `Action: kms:*` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `encrypt-log-data-kms.html#cmk-permissions-lg` |
 | `kms-key-administration-4b` | key policy, `Sid: KeyAdministration4b` (CMK `rds`, `secrets`, `ecr`, `dynamodb`, `ecs` del 4b-1) | `Action: kms:*`, `expected_uses = 5` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `key-policy-overview.html#key-policy-elements` |
+| `kms-key-administration-4c` | key policy, `Sid: KeyAdministration4c` (CMK `alerts` del 4c) | `Action: kms:*`, `expected_uses = 1` (el `Resource: "*"` es semántica de key policy, no wildcard) | ninguna (Principal raíz de cuenta) | `key-policy-overview.html#key-policy-elements` |
 | `s3-deny-insecure-transport` | bucket policy, `DenyInsecureTransport` (`Effect: Deny`) | `Action: s3:*` y recursos `bucket`/`bucket/*` | `Bool aws:SecureTransport = false` | `example-bucket-policies.html#example-bucket-policies-use-case-HTTP-HTTPS-1` |
 | `s3-cloudtrail-write` | bucket policy, `AWSCloudTrailWrite` | `Resource: arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*` | `s3:x-amz-acl`, `aws:SourceArn` | `create-s3-bucket-policy-for-cloudtrail.html` |
 | `s3-vended-logs-delivery-write` | bucket policy, `AWSLogDeliveryWrite` | `Resource: arn:aws:s3:::<bucket>/AWSLogs/<cuenta>/*` | `s3:x-amz-acl`, `aws:SourceAccount`, `ArnLike aws:SourceArn` | `flow-logs-s3-permissions.html` |
@@ -966,6 +1003,222 @@ llegando al origen y **no es una sanitización de otros logs**.
   `infra/staging`), 0 findings; **seis skips nuevos** autorizados en `aws_cloudfront_distribution`,
   listados en la tabla de skips con razón, fecha, responsable y referencia. Ningún otro skip.
 
+## 4c — Monitoreo y cumplimiento (PR 4c)
+
+### SNS de alertas de seguridad
+
+- Topic `aws_sns_topic.security_alerts` (`<prefijo>-security-alerts`) cifrado con su CMK dedicada
+  `alerts` (`kms_master_key_id = aws_kms_key.alerts.arn`), con alias determinista
+  `alias/<prefijo>-alerts` y rotación anual (`enable_key_rotation = true`).
+- La key policy de `aws_kms_key.alerts` tiene exactamente tres declaraciones, sin modificar las
+  demás CMK del módulo: `KeyAdministration4c` (la misma declaración de administración de las demás
+  CMK del módulo, raíz de la cuenta con `kms:*`), `AllowCloudWatchAlarmsSnsPublish` para
+  `cloudwatch.amazonaws.com` con `kms:GenerateDataKey*` y `kms:Decrypt`, limitada por
+  `StringEquals aws:SourceAccount` y `ArnEquals aws:SourceArn` con los ARN exactos de las cuatro
+  alarmas (la guía de CloudWatch indica que `aws:SourceArn` debe ser el ARN de la alarma que
+  notifica), y `AllowEventBridgeSnsPublish` para `events.amazonaws.com` con
+  `kms:GenerateDataKey*` y `kms:Decrypt`, **sin** `aws:SourceAccount`, `aws:SourceArn` ni
+  `aws:SourceOrgID` porque la documentación de SNS indica que esas condiciones no son compatibles
+  con EventBridge hacia topics cifrados
+  (`https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html`, sección *Enable
+  compatibility between event sources from AWS services and encrypted topics*; el `Resource: "*"`
+  es semántica de key policy de KMS).
+- La CMK de logs ya no contiene esas dos declaraciones de servicio `cloudwatch.amazonaws.com` ni
+  `events.amazonaws.com` y conserva intactas sus declaraciones de CloudWatch Logs, roles, CloudTrail,
+  RDS, ECS y WAF; así las condiciones de SNS (en particular la declaración de EventBridge sin
+  condiciones) no quedan en la CMK que cifra CloudTrail, Flow Logs y WAF.
+- Topic policy `aws_sns_topic_policy.security_alerts`: conserva la administración del topic para la
+  cuenta propietaria (`arn:aws:iam::<cuenta>:root`, acciones `sns:AddPermission`, `sns:DeleteTopic`,
+  `sns:GetTopicAttributes`, `sns:ListSubscriptionsByTopic`, `sns:RemovePermission`,
+  `sns:SetTopicAttributes` y `sns:Subscribe`, sin `sns:Publish`). `sns:Publish` se concede solo a
+  `cloudwatch.amazonaws.com` (limitado por `aws:SourceAccount` y los cuatro ARN de alarma) y a
+  `events.amazonaws.com` (limitado por `aws:SourceAccount` y el ARN exacto de la regla central de
+  EventBridge). Fuentes: `https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html`
+  y `https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Notify_Users_Alarm_Changes.html`.
+- Suscripción `aws_sns_topic_subscription.security_alerts_email` (protocolo `email`, endpoint
+  `var.security_alert_email`). `security_alert_email` es obligatoria en el módulo y validada por
+  formato; en `infra/staging` el valor por defecto es `security-alerts@example.com` (ficticio de
+  `example.com`). La confirmación del correo es **N/A operativo** sin cuenta real.
+
+### CloudTrail, metric filters y alarmas
+
+- El detalle de la integración CloudTrail → CloudWatch Logs (log group cifrado con la CMK `logs`,
+  retención 365 días, rol de entrega y key policy) está en la sección CloudTrail. El trail conserva
+  la captura de todos los eventos de administración de lectura y escritura, incluidos los servicios
+  globales, sin selectores ni exclusiones.
+- Exactamente cuatro metric filters y cuatro alarmas sobre `/fleetsec-staging/cloudtrail`. Todos los
+  filtros usan namespace `LogMetrics`, `metric_transformation.value = "1"` y `default_value = "0"`.
+  Todas las alarmas usan `statistic = "Sum"`, `period = 300`, `threshold = 1`,
+  `comparison_operator = "GreaterThanOrEqualToThreshold"`, `treat_missing_data = "notBreaching"` y
+  `alarm_actions = [arn:aws:sns:us-east-1:<cuenta>:<prefijo>-security-alerts]`.
+
+| Control | Filtro | Alarma | Patrón exacto | Fuente oficial |
+|---|---|---|---|---|
+| CloudWatch.1 / CIS AWS Foundations Benchmark v1.4 4.3 (login root) | `<prefijo>-cloudwatch-1-root-login` | `<prefijo>-cloudwatch-1-root-login-alarm` | `{$.userIdentity.type="Root" && $.userIdentity.invokedBy NOT EXISTS && $.eventType !="AwsServiceEvent"}` | `https://docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html#cloudwatch-1` |
+| CloudWatch.4 / CIS AWS Foundations Benchmark v1.4 4.4 (cambios IAM) | `<prefijo>-cloudwatch-4-iam-policy-changes` | `<prefijo>-cloudwatch-4-iam-policy-changes-alarm` | `{($.eventSource=iam.amazonaws.com) && (($.eventName=DeleteGroupPolicy) \|\| ($.eventName=DeleteRolePolicy) \|\| ($.eventName=DeleteUserPolicy) \|\| ($.eventName=PutGroupPolicy) \|\| ($.eventName=PutRolePolicy) \|\| ($.eventName=PutUserPolicy) \|\| ($.eventName=CreatePolicy) \|\| ($.eventName=DeletePolicy) \|\| ($.eventName=CreatePolicyVersion) \|\| ($.eventName=DeletePolicyVersion) \|\| ($.eventName=AttachRolePolicy) \|\| ($.eventName=DetachRolePolicy) \|\| ($.eventName=AttachUserPolicy) \|\| ($.eventName=DetachUserPolicy) \|\| ($.eventName=AttachGroupPolicy) \|\| ($.eventName=DetachGroupPolicy))}` | `https://docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html#cloudwatch-4` |
+| CloudWatch.10 / CIS AWS Foundations Benchmark v1.4 4.10 (cambios de security groups) | `<prefijo>-cloudwatch-10-security-group-changes` | `<prefijo>-cloudwatch-10-security-group-changes-alarm` | `{($.eventName=AuthorizeSecurityGroupIngress) \|\| ($.eventName=AuthorizeSecurityGroupEgress) \|\| ($.eventName=RevokeSecurityGroupIngress) \|\| ($.eventName=RevokeSecurityGroupEgress) \|\| ($.eventName=CreateSecurityGroup) \|\| ($.eventName=DeleteSecurityGroup)}` | `https://docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html#cloudwatch-10` |
+| Requisito de la ficha (DisableKeyRotation; no es CIS 4.7) | `<prefijo>-disable-key-rotation` | `<prefijo>-disable-key-rotation-alarm` | `{($.eventSource=kms.amazonaws.com) && ($.eventName=DisableKeyRotation)}` | `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference.html` y `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/FilterAndPatternSyntax.html` |
+
+- AWS declara que el patrón recomendado de CloudWatch.4 difiere de la guía CIS porque solo toma
+  eventos de la API de IAM; el patrón anterior es el que publica AWS y no agrega ni quita términos
+  (`cloudwatch-controls.html#cloudwatch-4`, nota *Our recommended filter pattern in these
+  remediation steps differs from the filter pattern in the CIS guidance*). El cuarto filtro es el
+  requisito de la ficha (DisableKeyRotation); el patrón completo del control CIS 4.7
+  (`CloudWatch.7`, DisableKey/ScheduleKeyDeletion) queda en Próximos Pasos.
+
+### AWS Config (solo us-east-1)
+
+- `aws_iam_service_linked_role.config` crea una vez el rol de servicio `config.amazonaws.com`
+  (`arn:aws:iam::<cuenta>:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig`).
+  `aws_config_configuration_recorder.main` usa ese rol y `recording_group` con `all_supported = true`
+  e `include_global_resource_types = true` (todos los tipos soportados, incluidos los globales);
+  `aws_config_configuration_recorder_status.main` queda `is_enabled = true`.
+- `aws_config_delivery_channel.main` entrega al bucket de logs con prefijo propio `config` y
+  `s3_kms_key_arn = aws_kms_key.s3.arn`. La bucket policy agrega las tres declaraciones oficiales de
+  `config.amazonaws.com` (`AWSConfigBucketPermissionsCheck` con `s3:GetBucketAcl`,
+  `AWSConfigBucketExistenceCheck` con `s3:ListBucket` y `AWSConfigBucketDelivery` con
+  `s3:PutObject` sobre `<bucket>/config/AWSLogs/<cuenta>/Config/*`, `s3:x-amz-acl =
+  bucket-owner-full-control` y `aws:SourceAccount`), y la key policy `s3` agrega
+  `AllowAwsConfigDelivery` con `kms:Decrypt` y `kms:GenerateDataKey` limitado por
+  `StringEquals aws:SourceAccount`. Fuentes oficiales:
+  `https://docs.aws.amazon.com/config/latest/developerguide/s3-bucket-policy.html`,
+  `https://docs.aws.amazon.com/config/latest/developerguide/s3-kms-key-policy.html`,
+  `https://docs.aws.amazon.com/config/latest/developerguide/using-service-linked-roles-config.html`
+  y `https://docs.aws.amazon.com/config/latest/developerguide/iamrole-permissions.html`. El rol de
+  servicio no tiene permisos de S3/KMS; por eso la entrega usa el service principal
+  `config.amazonaws.com` con `aws:SourceAccount`.
+- Reglas administradas (todas en us-east-1): `CLOUD_TRAIL_ENABLED`, `ENCRYPTED_VOLUMES`,
+  `GUARDDUTY_ENABLED_CENTRALIZED`, `S3_BUCKET_PUBLIC_READ_PROHIBITED`, `IAM_PASSWORD_POLICY`,
+  `ROOT_ACCOUNT_MFA_ENABLED` e `IAM_ROOT_ACCESS_KEY_CHECK`. `IAM_PASSWORD_POLICY` recibe
+  `MaxPasswordAge = 90`, `MinimumPasswordLength = 14`, `PasswordReusePrevention = 24`,
+  `RequireLowercaseCharacters = true`, `RequireNumbers = true`, `RequireSymbols = true` y
+  `RequireUppercaseCharacters = true`, iguales a `aws_iam_account_password_policy`
+  (`https://docs.aws.amazon.com/config/latest/developerguide/iam-password-policy.html`).
+- **Alcance limitado a us-east-1:** Config queda solo en us-east-1; la regla
+  `GUARDDUTY_ENABLED_CENTRALIZED` evalúa GuardDuty en us-east-1 (el resto de las 17 regiones queda
+  cubierto por los detectores y features que aserta `terraform test`; Config en todas las regiones
+  queda en Próximos Pasos y su costo depende de los configuration items registrados; en producción
+  se evalúa limitar los tipos de recurso. Costo: **N/A operativo** sin cuenta real; referencia de
+  precios `https://aws.amazon.com/config/pricing/`).
+- **CIS 3.5 y Config.1:** CIS AWS Foundations Benchmark v1.4 3.5 exige AWS Config en todas las
+  regiones, por lo que la fila de AWS Config de `README.md` §11 queda en **FAIL** (este módulo
+  habilita Config solo en us-east-1 por decisión de alcance; Config multirregión está en Próximos
+  Pasos). Config.1 de Security Hub exige AWS Config en las regiones donde se usa Security Hub
+  CSPM; en este módulo Security Hub CSPM se usa solo en us-east-1, donde Config sí está
+  (`https://docs.aws.amazon.com/securityhub/latest/userguide/config-controls.html`).
+
+### GuardDuty y EventBridge HIGH+
+
+- Variable `guardduty_regions` con la lista explícita y validada de las 17 regiones comerciales
+  habilitadas por defecto: `ap-northeast-1`, `ap-northeast-2`, `ap-northeast-3`, `ap-south-1`,
+  `ap-southeast-1`, `ap-southeast-2`, `ca-central-1`, `eu-central-1`, `eu-north-1`, `eu-west-1`,
+  `eu-west-2`, `eu-west-3`, `sa-east-1`, `us-east-1`, `us-east-2`, `us-west-1`, `us-west-2`. La
+  lista se contrastó con la tabla oficial de regiones
+  (`https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html`, consultada
+  el 2026-12-29): coincide exactamente con las regiones de opt-in status *Not required*; las
+  regiones opt-in *Required* quedan fuera. Validación en módulo y raíz: exige exactamente el
+  conjunto de las 17 regiones comerciales habilitadas por defecto (17 elementos, sin duplicados, sin
+  regiones ajenas y sin faltantes), comparado como conjunto independientemente del orden. Pruebas
+  en módulo y raíz: acepta las 17 en cualquier orden y rechaza `[us-east-1]`, una lista de 16, una
+  lista con un duplicado y una con una región no autorizada. Sin data sources.
+- Evidencia oficial de disponibilidad de GuardDuty en las 17 regiones:
+  `https://docs.aws.amazon.com/general/latest/gr/guardduty.html` (endpoints de GuardDuty en las 17
+  regiones), `https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_regions.html` (sin
+  exclusiones comerciales para S3 Protection ni Malware Protection for EC2 en la sección
+  *Region-specific feature availability*),
+  `https://docs.aws.amazon.com/guardduty/latest/ug/s3-protection.html` (S3 Protection disponible en
+  cualquier región donde GuardDuty soporte la feature),
+  `https://docs.aws.amazon.com/guardduty/latest/ug/malware-protection.html` y
+  `https://docs.aws.amazon.com/guardduty/latest/ug/gdu-service-account-region-list.html` (la tabla
+  de service accounts de Malware Protection for EC2 incluye las 17 regiones).
+- Por región: `aws_guardduty_detector.main` con `region = each.key`, `enable = true` y
+  `finding_publishing_frequency = "FIFTEEN_MINUTES"` (sin el bloque `datasources` deprecado), y
+  `aws_guardduty_detector_feature` para `S3_DATA_EVENTS` y `EBS_MALWARE_PROTECTION` en `ENABLED`.
+  El skip inline autorizado `CKV2_AWS_3` (una sola directiva en el bloque del detector, cubre sus 17
+  instancias) y la justificación están en la tabla de skips.
+- **Costo potencial:** S3 Protection, Malware Protection for EC2 y los snapshots EBS pueden generar
+  cargos; no hay estimación verificada sin cuenta real y cualquier activación real requiere
+  estimación y aprobación. Referencia: `https://docs.aws.amazon.com/guardduty/latest/ug/guardduty-pricing.html`.
+- **EventBridge HIGH+:** en las 16 regiones distintas de us-east-1 existe una regla
+  `aws_cloudwatch_event_rule.guardduty_forward` (`region = each.key`, nombre
+  `<prefijo>-guardduty-high-forward`) con patrón `source = ["aws.guardduty"]`,
+  `detail-type = ["GuardDuty Finding"]` y `detail.severity[0].numeric = [">=", 7]`, y un target al
+  ARN exacto del bus por defecto de us-east-1 (`arn:aws:events:us-east-1:<cuenta>:event-bus/default`)
+  con el rol compartido `<prefijo>-guardduty-events-forward`. La trust policy de ese rol único
+  permite `sts:AssumeRole` a `events.amazonaws.com` con `StringEquals aws:SourceAccount = <cuenta>`
+  y `ArnEquals aws:SourceArn = <los 16 ARN exactos de las reglas regionales>` (sin comodines); la
+  política de permisos concede solo `events:PutEvents` sobre el ARN exacto del bus por defecto de
+  us-east-1. En us-east-1 existe una única regla central
+  `<prefijo>-guardduty-high-alerts` con el mismo patrón y un target al topic de alertas; recibe los
+  hallazgos locales de us-east-1 y los reenviados de las otras 16 regiones; no existe regla que
+  reenvíe de us-east-1 a su propio bus. El umbral 7 cubre HIGH (7.0–8.9) y CRITICAL (9.0–10.0)
+  (`https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_findings-severity.html`). El esquema
+  de eventos y el operador numérico están documentados en
+  `https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_findings_eventbridge.html`,
+  `https://docs.aws.amazon.com/eventbridge/latest/ref/events-ref-guardduty.html` y
+  `https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-pattern-operators.html`.
+- **Sin `aws_cloudwatch_event_bus_policy` (decisión documentada):** la documentación de EventBridge
+  indica que el bus por defecto de la cuenta solo permite eventos de una cuenta y que una policy de
+  recurso permite `PutEvents` de otra cuenta
+  (`https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-perms.html`); la tabla de
+  permisos de targets por IAM role indica que el bus destino requiere resource-based policy cuando
+  está en **otra cuenta** (`https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-events-iam-roles.html`,
+  *When the target event bus is in another account, the target bus's resource-based policy must
+  allow the sender account*). El reenvío es dentro de la misma cuenta, por lo que no se agrega
+  `aws_cloudwatch_event_bus_policy`.
+- **Exfiltración por DNS:** el escenario de la ficha (bloque 04) incluye
+  `Trojan:EC2/DNSDataExfiltration`; GuardDuty lo detecta y, al ser un hallazgo HIGH, la regla central
+  lo publica al topic de alertas. No se implementa Route 53 Resolver DNS Firewall en este PR (ver
+  Próximos Pasos).
+
+### Security Hub
+
+- `aws_securityhub_account.main` en us-east-1 con `enable_default_standards = false` y dos
+  `aws_securityhub_standards_subscription` por ARN oficial:
+  `arn:aws:securityhub:us-east-1::standards/aws-foundational-security-best-practices/v/1.0.0` y
+  `arn:aws:securityhub:us-east-1::standards/cis-aws-foundations-benchmark/v/1.4.0`. Fuentes:
+  `https://docs.aws.amazon.com/cli/latest/reference/securityhub/describe-standards.html` y
+  `https://docs.aws.amazon.com/securityhub/latest/userguide/cis-aws-foundations-benchmark.html`.
+- **Versión CIS:** v1.4.0 es la versión que exige la ficha; AWS documenta que hoy recomienda CIS AWS
+  Foundations Benchmark v5.0.0 para mantenerse al día (`cis-aws-foundations-benchmark.html`,
+  *However, we recommend using v5.0.0 to stay current with security best practices*).
+- **Puntaje objetivo ≥ 80 %: N/A operativo** sin cuenta real, no medible en este PR. Método de
+  medición al desplegar: Security Hub muestra el score por estándar y el resumen en la consola
+  (`Summary` y `Security standards`), lo calcula por primera vez dentro de los 30 minutos de la
+  primera visita y lo actualiza cada 24 horas; requiere AWS Config configurado para grabar
+  recursos; el score es la proporción de controles **Passed** sobre controles habilitados con datos
+  (`Passed`, `Failed`, `Unknown`; excluye `No data`), redondeada al entero más cercano
+  (`https://docs.aws.amazon.com/securityhub/latest/userguide/standards-security-score.html`).
+  También puede medirse al desplegar agregando los findings de cada estándar por
+  `Compliance.Status`.
+
+### Gate, Checkov y pruebas (4c)
+
+- Plan offline real de 226 recursos: 0 findings y 0 errores con `policy_source=base-trusted-with-candidate-additions`,
+  `gate_policy_source=base`; adiciones estrictas: 5 excepciones de wildcard
+  (`kms-key-administration-4c`, `kms-sns-cloudwatch-alarm-generate-data-key`,
+  `kms-sns-eventbridge-generate-data-key`, `iam-cloudtrail-log-streams`,
+  `s3-config-delivery-write`) y 3 tolerancias de valores desconocidos
+  (`aws_cloudwatch_log_group.cloudtrail.kms_key_id`, `aws_iam_role.cloudtrail_logs.managed_policy_arns`,
+  `aws_iam_role.guardduty_forward.managed_policy_arns`), cada una con referencia exacta, razón y
+  fuente oficial. El gate admite además el contexto exacto de la trust policy de reenvío de
+  EventBridge: ARN de las 16 reglas en otras regiones solo si la declaración completa coincide
+  (`events.amazonaws.com`, `sts:AssumeRole`, `aws:SourceAccount` exacto y la lista exacta de los 16
+  ARN, sin comodines ni condiciones extra); cualquier otro ARN de región distinta sigue fallando con
+  `ARN_CONDITION_MISMATCH`.
+- `terraform test`: 97/97 pruebas en `modules/security-baseline` (incluye la CMK dedicada `alerts`
+  con exactamente tres declaraciones, rotación y alias, el topic cifrado con esa CMK, la CMK de logs
+  sin `cloudwatch.amazonaws.com` ni `events.amazonaws.com` y con el resto intacto, y las
+  validaciones de `guardduty_regions` con los casos de conjunto exacto) y 5/5 pruebas en
+  `infra/staging` para la validación de `guardduty_regions` de la raíz. `test_terraform_controls.py`
+  agrega controles estáticos de exactamente cuatro filtros y cuatro alarmas, ausencia de
+  selectores/exclusiones en CloudTrail, retiro de `CKV2_AWS_10`, permanencia de `CKV_AWS_252` y
+  ausencia de `aws_cloudwatch_event_bus_policy` y de `datasources` deprecado en GuardDuty.
+- Checkov 3.4.17 sin findings (0 failed) en `modules/security-baseline` e `infra/staging`; el
+  inventario de skips actualizado está abajo. `CKV2_AWS_10` se retiró; `CKV_AWS_252` se mantiene
+  como excepción aceptada; el único skip nuevo autorizado es `CKV2_AWS_3` en
+  `aws_guardduty_detector`.
+
 ## Reglas del gate sobre `plan.json` (`terraform_gate.py`)
 
 `SG_OPEN_WORLD` (0.0.0.0/0 o ::/0 en cualquier SG, incluido el default, y en recursos de regla
@@ -1097,8 +1350,8 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 | `CKV_AWS_18` | `aws_s3_bucket.logs` | bucket dedicado de logs; el access logging de S3 exigiría otro bucket con entrega recursiva, fuera del alcance 4a | 4c/4b si aplica |
 | `CKV_AWS_144` | `aws_s3_bucket.logs` | arquitectura de cuenta única y región única (us-east-1); replicación cross-region no es parte de 4a | fuera de 4a |
 | `CKV2_AWS_62` | `aws_s3_bucket.logs` | el bucket recibe entrega de CloudTrail y Flow Logs; las notificaciones de eventos S3 no son parte de 4a | fuera de 4a |
-| `CKV_AWS_252` | `aws_cloudtrail.main` | el topic SNS de CloudTrail es parte de las alarmas del 4c | 4c |
-| `CKV2_AWS_10` | `aws_cloudtrail.main` | integración CloudTrail → CloudWatch Logs y metric filters son del 4c | 4c |
+| `CKV_AWS_252` | `aws_cloudtrail.main` | aceptación de riesgo (no falso positivo): la ficha no pide notificaciones SNS de entrega de CloudTrail; la señal de seguridad la dan las alarmas de CloudWatch. Responsable Kevin Avilez, 2026-12-29. Referencia: `docs/security-pipeline.md` B4-03; `docs/terraform-baseline.md` 4c | aceptado; notificación por archivo en Próximos Pasos |
+| `CKV2_AWS_3` | `aws_guardduty_detector.main` (una directiva inline en el bloque; cubre sus 17 instancias) | no aplicable (no es un falso positivo): Checkov 3.4.17 (`GuardDutyIsEnabled.json`) exige conexión desde cada `aws_guardduty_detector` a `aws_guardduty_organization_configuration` con `auto_enable` o `auto_enable_organization_members` `ALL`/`NEW`, que solo existe con AWS Organizations; el proyecto es de cuenta única sin Organizations (ADR-0003). La habilitación real de GuardDuty en las 17 regiones la prueban `terraform test` (`enable = true` y sus features por región). Responsable Kevin Avilez, 2026-12-30. Referencia: `docs/adr/0003-single-account-no-organizations.md`; definición del check `checkov/terraform/checks/graph_checks/aws/GuardDutyIsEnabled.json`; `docs/terraform-baseline.md` 4c | no aplica (cuenta única sin Organizations) |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.jwt_signing_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.auth_account_hmac_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
 | `CKV_AWS_91` | `aws_lb.main` | aceptación de riesgo (no falso positivo): no se habilitan access logs del ALB para no almacenar URIs con datos personales (Ley 1581) y porque la ficha no los exige; el logging del WAF (4b-2b) da telemetría de seguridad pero no reemplaza los datos operativos del ALB, que quedan como riesgo residual. Responsable Kevin Avilez, aprobado 2026-12-29. Referencia: `docs/security-pipeline.md` B4-13; Ley 1581 de 2012 | retro con access logs filtrados/redactados o cuando la ficha lo exija (B4-13 abierto como riesgo residual; access logs en Próximos Pasos, no 4b-2b) |
@@ -1111,10 +1364,13 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 
 El skip temporal `CKV2_AWS_5` de `aws_security_group.tasks` (4b-1) **se retiró en 4b-2a**: el SG se
 adjunta al `aws_ecs_service` por `network_configuration` y Checkov pasa sin el skip. En 4b-2a se
-agregó `CKV_AWS_91` (ALB) y en 4b-2b los seis skips nuevos autorizados de
-`aws_cloudfront_distribution` de la tabla; no hay otros skips nuevos. Los ocho skips vigentes al
-cierre de 4b-2a (cinco de 4a, `CKV2_AWS_57` en los dos secretos y `CKV_AWS_91`) se mantienen sin
-cambios; en total quedan 14.
+agregó `CKV_AWS_91` (ALB) y en 4b-2b los seis skips autorizados de `aws_cloudfront_distribution` de
+la tabla. En 4c **se retiró `CKV2_AWS_10`** (CloudTrail ya entrega a CloudWatch Logs con log group,
+rol y CMK), `CKV_AWS_252` se mantiene como excepción aceptada con la razón nueva y **se agregó un
+único skip nuevo autorizado, `CKV2_AWS_3`**, en el bloque `aws_guardduty_detector` (una directiva
+inline que cubre sus 17 instancias; no aplica en cuenta única sin Organizations, ADR-0003). En
+total quedan 14 directivas de skip inline vigentes (CKV2_AWS_3 cuenta 17 instancias en el resumen de
+Checkov: 30 skipped por raíz); ningún otro skip nuevo.
 
 Nota de comportamiento verificado con Checkov 3.4.17: los comentarios `#checkov:skip` en Terraform
 sólo aplican cuando están **dentro** del bloque del recurso (antes del primer atributo); colocados
@@ -1135,8 +1391,10 @@ antes o al final de la línea `resource` no se aplican.
 
 ## N/A operativo (no demostrable sin cuenta AWS)
 
-- "Sin claves de root activas": trazado a su verificación en 4c (regla Config
-  `iam-root-access-key-check`), no demostrable en 4a.
+- "Sin claves de root activas": **N/A operativo** en 4c, verificado por la regla Config
+  `IAM_ROOT_ACCESS_KEY_CHECK` (implementada y asertada por `terraform test`; la ausencia real de
+  claves requiere una cuenta AWS y queda como N/A operativo). La regla global
+  `ROOT_ACCOUNT_MFA_ENABLED` también es N/A operativo en cuanto al estado real de la cuenta.
 - Existencia/validez real de la CMK, del bucket, del trail y de los Flow Logs; que AWS acepte las
   key policies y la entrega de logs; rotación efectiva de claves; retención/transición real de S3.
 - El ID real de un prefix list, ALB, CloudFront, WAF, RDS, Secrets Manager, ECS y DynamoDB: 4b.
@@ -1151,6 +1409,14 @@ antes o al final de la línea `resource` no se aplican.
   WAF→CloudFront y WAF→ALB, las versiones fijadas de los managed rule groups y los overrides a
   BLOCK; geolocalización real de IPs, aplicación real de la geo y del rate limit, y entrega real de
   los logs de WAF.
+- 4c: confirmación de la suscripción email al topic de alertas; creación/aceptación real del topic
+  SNS cifrado, del log group y del rol de CloudTrail, de AWS Config (service-linked role, delivery
+  channel, reglas), de los 17 detectores/features de GuardDuty, de las 16 reglas de reenvío y la
+  regla central de EventBridge, del rol compartido y de Security Hub con sus dos estándares;
+  evaluación real de GuardDuty y de las alarmas; puntaje de Security Hub ≥ 80 % y su medición
+  (N/A operativo sin cuenta real, con el método documentado en la sección 4c); cualquier costo real
+  de Config (configuration items), de S3 Protection, Malware Protection for EC2 y snapshots EBS de
+  GuardDuty (sin estimación verificada; requiere estimación y aprobación antes de activar).
 - **Precondición de despliegue (N/A operativo):** `viewer_domain_name` y `origin_domain_name` son
   nombres propios dentro de la zona pública de `hosted_zone_id`; `origin_domain_name` no es el
   nombre DNS que AWS genera para el ALB.
@@ -1191,6 +1457,19 @@ cumplidas:
 - Prueba de paridad OpenAPI-código.
 - Prueba de dos usuarios a través de CloudFront real.
 - Subredes dedicadas para el ALB.
+- Filtro y alarma CIS 4.7 (DisableKey/ScheduleKeyDeletion): no se hizo porque la ficha solo pide
+  DisableKeyRotation; el patrón completo de Security Hub CloudWatch.7 incluye ScheduleKeyDeletion y
+  términos adicionales fuera de la ficha.
+- Notificaciones SNS de entrega de CloudTrail (CKV_AWS_252): no se hizo porque la ficha no las pide;
+  la señal de seguridad la dan las alarmas y la notificación queda por archivo en Próximos Pasos.
+- AWS Config en todas las regiones: no se hizo porque la ficha pide Config solo en us-east-1; el
+  despliegue multirregión agregaría configuration items y costo, y GuardDuty en las 17 regiones ya se
+  prueba con `terraform test`.
+- Malware Protection for S3: no se hizo porque la ficha pide S3 Protection y Malware Protection for
+  EC2 (`EBS_MALWARE_PROTECTION`); Malware Protection for S3 es una feature distinta con su propio
+  costo y activación.
+- DNS Firewall: no se hizo porque la ficha no lo pide; la exfiltración por DNS del escenario 04 se
+  detecta con GuardDuty (`Trojan:EC2/DNSDataExfiltration`).
 
 ### Pendiente aparte
 

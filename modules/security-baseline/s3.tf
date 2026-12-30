@@ -84,6 +84,46 @@ locals {
           }
         }
       },
+      {
+        # AWS Config Developer Guide - Permissions for the Amazon S3 Bucket for the AWS Config
+        # Delivery Channel (service-linked role delivery uses the config.amazonaws.com service
+        # principal, restricted by aws:SourceAccount).
+        Sid       = "AWSConfigBucketPermissionsCheck"
+        Effect    = "Allow"
+        Principal = { Service = "config.amazonaws.com" }
+        Action    = "s3:GetBucketAcl"
+        Resource  = local.logs_bucket_arn
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = var.account_id
+          }
+        }
+      },
+      {
+        Sid       = "AWSConfigBucketExistenceCheck"
+        Effect    = "Allow"
+        Principal = { Service = "config.amazonaws.com" }
+        Action    = "s3:ListBucket"
+        Resource  = local.logs_bucket_arn
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = var.account_id
+          }
+        }
+      },
+      {
+        Sid       = "AWSConfigBucketDelivery"
+        Effect    = "Allow"
+        Principal = { Service = "config.amazonaws.com" }
+        Action    = "s3:PutObject"
+        Resource  = "${local.logs_bucket_arn}/${local.config_s3_key_prefix}/AWSLogs/${var.account_id}/Config/*"
+        Condition = {
+          StringEquals = {
+            "s3:x-amz-acl"      = "bucket-owner-full-control"
+            "aws:SourceAccount" = var.account_id
+          }
+        }
+      },
     ]
   })
 }

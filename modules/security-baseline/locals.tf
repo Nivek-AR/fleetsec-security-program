@@ -87,4 +87,64 @@ locals {
     },
     var.tags
   )
+
+  block4c_tags = merge(
+    {
+      Project     = "fleetsec"
+      ManagedBy   = "terraform"
+      Environment = var.name_prefix
+      Block       = "4c"
+    },
+    var.tags
+  )
+
+  # Block 4c: security alerts, CloudTrail log delivery and four security metric alarms.
+  security_alert_topic_name = "${var.name_prefix}-security-alerts"
+  security_alert_topic_arn  = "arn:aws:sns:${var.aws_region}:${var.account_id}:${local.security_alert_topic_name}"
+
+  cloudtrail_log_group_name       = "/${var.name_prefix}/cloudtrail"
+  cloudtrail_log_group_arn        = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.cloudtrail_log_group_name}"
+  cloudtrail_log_stream_arn_scope = "${local.cloudtrail_log_group_arn}:log-stream:*"
+  cloudtrail_role_name            = "${var.name_prefix}-cloudtrail-logs"
+  cloudtrail_role_arn             = "arn:aws:iam::${var.account_id}:role/${local.cloudtrail_role_name}"
+
+  security_alarm_names = {
+    root_login             = "${var.name_prefix}-cloudwatch-1-root-login-alarm"
+    iam_policy_changes     = "${var.name_prefix}-cloudwatch-4-iam-policy-changes-alarm"
+    security_group_changes = "${var.name_prefix}-cloudwatch-10-security-group-changes-alarm"
+    disable_key_rotation   = "${var.name_prefix}-disable-key-rotation-alarm"
+  }
+
+  security_alarm_arns = {
+    for key, name in local.security_alarm_names :
+    key => "arn:aws:cloudwatch:${var.aws_region}:${var.account_id}:alarm:${name}"
+  }
+
+  security_metric_filter_names = {
+    root_login             = "${var.name_prefix}-cloudwatch-1-root-login"
+    iam_policy_changes     = "${var.name_prefix}-cloudwatch-4-iam-policy-changes"
+    security_group_changes = "${var.name_prefix}-cloudwatch-10-security-group-changes"
+    disable_key_rotation   = "${var.name_prefix}-disable-key-rotation"
+  }
+
+  security_metric_names = {
+    root_login             = "${var.name_prefix}-root-login-events"
+    iam_policy_changes     = "${var.name_prefix}-iam-policy-changes-events"
+    security_group_changes = "${var.name_prefix}-security-group-changes-events"
+    disable_key_rotation   = "${var.name_prefix}-disable-key-rotation-events"
+  }
+
+  # Exact patterns published by AWS Security Hub CSPM controls for Amazon CloudWatch
+  # (CloudWatch.1, CloudWatch.4 and CloudWatch.10). DisableKeyRotation is the block 4c ficha
+  # requirement (eventSource kms.amazonaws.com and eventName DisableKeyRotation), not the
+  # CIS 4.7 pattern, which remains in Next Steps.
+  security_metric_patterns = {
+    root_login             = "{$.userIdentity.type=\"Root\" && $.userIdentity.invokedBy NOT EXISTS && $.eventType !=\"AwsServiceEvent\"}"
+    iam_policy_changes     = "{($.eventSource=iam.amazonaws.com) && (($.eventName=DeleteGroupPolicy) || ($.eventName=DeleteRolePolicy) || ($.eventName=DeleteUserPolicy) || ($.eventName=PutGroupPolicy) || ($.eventName=PutRolePolicy) || ($.eventName=PutUserPolicy) || ($.eventName=CreatePolicy) || ($.eventName=DeletePolicy) || ($.eventName=CreatePolicyVersion) || ($.eventName=DeletePolicyVersion) || ($.eventName=AttachRolePolicy) || ($.eventName=DetachRolePolicy) || ($.eventName=AttachUserPolicy) || ($.eventName=DetachUserPolicy) || ($.eventName=AttachGroupPolicy) || ($.eventName=DetachGroupPolicy))}"
+    security_group_changes = "{($.eventName=AuthorizeSecurityGroupIngress) || ($.eventName=AuthorizeSecurityGroupEgress) || ($.eventName=RevokeSecurityGroupIngress) || ($.eventName=RevokeSecurityGroupEgress) || ($.eventName=CreateSecurityGroup) || ($.eventName=DeleteSecurityGroup)}"
+    disable_key_rotation   = "{($.eventSource=kms.amazonaws.com) && ($.eventName=DisableKeyRotation)}"
+  }
+
+  guardduty_central_rule_name = "${var.name_prefix}-guardduty-high-alerts"
+  guardduty_central_rule_arn  = "arn:aws:events:${var.aws_region}:${var.account_id}:rule/${local.guardduty_central_rule_name}"
 }
