@@ -2860,3 +2860,223 @@ run "rejects_security_alert_email_with_consecutive_dots" {
 
   expect_failures = [var.security_alert_email]
 }
+
+# ---- Block 4c: AWS Config and Security Hub ---------------------------------------------------
+
+run "aws_config_recorder_and_delivery_channel" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_iam_service_linked_role.config.aws_service_name == "config.amazonaws.com" &&
+      length([aws_iam_service_linked_role.config]) == 1
+    )
+    error_message = "AWS Config must use one service-linked role created for config.amazonaws.com"
+  }
+  assert {
+    condition = (
+      aws_config_configuration_recorder.main.name == "fleetsec-staging-config" &&
+      aws_config_configuration_recorder.main.role_arn == "arn:aws:iam::111122223333:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig" &&
+      length(aws_config_configuration_recorder.main.recording_group) == 1 &&
+      aws_config_configuration_recorder.main.recording_group[0].all_supported == true &&
+      aws_config_configuration_recorder.main.recording_group[0].include_global_resource_types == true
+    )
+    error_message = "Config recorder must use the service-linked role and record all supported resource types including global resources"
+  }
+  assert {
+    condition = (
+      aws_config_delivery_channel.main.name == "fleetsec-staging-config" &&
+      aws_config_delivery_channel.main.s3_bucket_name == "fleetsec-staging-logs" &&
+      aws_config_delivery_channel.main.s3_key_prefix == "config" &&
+      aws_config_delivery_channel.main.s3_kms_key_arn == "arn:aws:kms:us-east-1:111122223333:key/11111111-1111-1111-1111-111111111111"
+    )
+    error_message = "Config delivery channel must write to the dedicated logs bucket prefix encrypted with the S3 CMK"
+  }
+  assert {
+    condition = (
+      aws_config_configuration_recorder_status.main.name == "fleetsec-staging-config" &&
+      aws_config_configuration_recorder_status.main.is_enabled == true
+    )
+    error_message = "Config configuration recorder must be enabled"
+  }
+}
+
+run "aws_config_managed_rules" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for rule in [
+        aws_config_config_rule.cloudtrail_enabled,
+        aws_config_config_rule.encrypted_volumes,
+        aws_config_config_rule.guardduty_enabled_centralized,
+        aws_config_config_rule.s3_bucket_public_read_prohibited,
+        aws_config_config_rule.iam_password_policy,
+        aws_config_config_rule.root_account_mfa_enabled,
+        aws_config_config_rule.iam_root_access_key_check,
+      ] : rule.source[0].owner == "AWS"
+    ])
+    error_message = "all AWS Config rules must be AWS managed rules"
+  }
+  assert {
+    condition = (
+      aws_config_config_rule.cloudtrail_enabled.source[0].source_identifier == "CLOUD_TRAIL_ENABLED" &&
+      aws_config_config_rule.encrypted_volumes.source[0].source_identifier == "ENCRYPTED_VOLUMES" &&
+      aws_config_config_rule.guardduty_enabled_centralized.source[0].source_identifier == "GUARDDUTY_ENABLED_CENTRALIZED" &&
+      aws_config_config_rule.s3_bucket_public_read_prohibited.source[0].source_identifier == "S3_BUCKET_PUBLIC_READ_PROHIBITED" &&
+      aws_config_config_rule.iam_password_policy.source[0].source_identifier == "IAM_PASSWORD_POLICY" &&
+      aws_config_config_rule.root_account_mfa_enabled.source[0].source_identifier == "ROOT_ACCOUNT_MFA_ENABLED" &&
+      aws_config_config_rule.iam_root_access_key_check.source[0].source_identifier == "IAM_ROOT_ACCESS_KEY_CHECK"
+    )
+    error_message = "the seven AWS Config managed rule identifiers must match the ficha"
+  }
+  assert {
+    condition = jsondecode(aws_config_config_rule.iam_password_policy.input_parameters) == {
+      MaxPasswordAge             = 90
+      MinimumPasswordLength      = 14
+      PasswordReusePrevention    = 24
+      RequireLowercaseCharacters = true
+      RequireNumbers             = true
+      RequireSymbols             = true
+      RequireUppercaseCharacters = true
+    }
+    error_message = "IAM_PASSWORD_POLICY parameters must match the IAM account password policy (14, 90, 24 and character requirements)"
+  }
+  assert {
+    condition = alltrue([
+      for rule in [
+        aws_config_config_rule.cloudtrail_enabled,
+        aws_config_config_rule.encrypted_volumes,
+        aws_config_config_rule.guardduty_enabled_centralized,
+        aws_config_config_rule.s3_bucket_public_read_prohibited,
+        aws_config_config_rule.root_account_mfa_enabled,
+        aws_config_config_rule.iam_root_access_key_check,
+      ] : try(rule.input_parameters, null) == null || try(rule.input_parameters, "") == ""
+    ])
+    error_message = "rules other than IAM_PASSWORD_POLICY must not declare input parameters"
+  }
+}
+
+run "aws_config_bucket_and_key_policies" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_s3_bucket_policy.logs.policy).Statement) == 8
+    error_message = "logs bucket policy must keep the five existing statements and add the three Config statements"
+  }
+  assert {
+    condition = alltrue([
+      for sid in [
+        "AWSConfigBucketPermissionsCheck",
+        "AWSConfigBucketExistenceCheck",
+        "AWSConfigBucketDelivery",
+        ] : length([
+          for s in jsondecode(aws_s3_bucket_policy.logs.policy).Statement : s
+          if s.Sid == sid && s.Principal.Service == "config.amazonaws.com"
+      ]) == 1
+    ])
+    error_message = "bucket policy must include the three official config.amazonaws.com statements"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.logs.policy).Statement : s
+        if s.Sid == "AWSConfigBucketPermissionsCheck"
+      ]).Action == "s3:GetBucketAcl" &&
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.logs.policy).Statement : s.Action
+        if s.Sid == "AWSConfigBucketPermissionsCheck"
+      ]) == "s3:GetBucketAcl" &&
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.logs.policy).Statement : s.Condition.StringEquals["aws:SourceAccount"]
+        if s.Sid == "AWSConfigBucketPermissionsCheck"
+      ]) == "111122223333"
+    )
+    error_message = "Config bucket ACL check must be s3:GetBucketAcl on the bucket limited by aws:SourceAccount"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.logs.policy).Statement : s.Resource
+        if s.Sid == "AWSConfigBucketExistenceCheck"
+      ]) == "arn:aws:s3:::fleetsec-staging-logs" &&
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.logs.policy).Statement : s.Action
+        if s.Sid == "AWSConfigBucketExistenceCheck"
+      ]) == "s3:ListBucket"
+    )
+    error_message = "Config bucket existence check must be s3:ListBucket on the logs bucket"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.logs.policy).Statement : s.Resource
+        if s.Sid == "AWSConfigBucketDelivery"
+      ]) == "arn:aws:s3:::fleetsec-staging-logs/config/AWSLogs/111122223333/Config/*" &&
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.logs.policy).Statement : s.Condition.StringEquals
+        if s.Sid == "AWSConfigBucketDelivery"
+        ]) == {
+        "aws:SourceAccount" = "111122223333"
+        "s3:x-amz-acl"      = "bucket-owner-full-control"
+      }
+    )
+    error_message = "Config delivery write must target the dedicated prefix and require bucket-owner-full-control plus aws:SourceAccount"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_kms_key.s3.policy).Statement : s
+        if s.Sid == "AllowAwsConfigDelivery"
+      ]).Principal.Service == "config.amazonaws.com" &&
+      jsonencode(sort(one([
+        for s in jsondecode(aws_kms_key.s3.policy).Statement : s.Action
+        if s.Sid == "AllowAwsConfigDelivery"
+      ]))) == jsonencode(sort(["kms:Decrypt", "kms:GenerateDataKey"])) &&
+      one([
+        for s in jsondecode(aws_kms_key.s3.policy).Statement : s.Resource
+        if s.Sid == "AllowAwsConfigDelivery"
+      ]) == "*" &&
+      one([
+        for s in jsondecode(aws_kms_key.s3.policy).Statement : s.Condition.StringEquals["aws:SourceAccount"]
+        if s.Sid == "AllowAwsConfigDelivery"
+      ]) == "111122223333" &&
+      keys(one([
+        for s in jsondecode(aws_kms_key.s3.policy).Statement : s
+        if s.Sid == "AllowAwsConfigDelivery"
+      ]).Condition) == ["StringEquals"] &&
+      keys(one([
+        for s in jsondecode(aws_kms_key.s3.policy).Statement : s
+        if s.Sid == "AllowAwsConfigDelivery"
+      ]).Condition.StringEquals) == ["aws:SourceAccount"] &&
+      alltrue([
+        for sid in [
+          "KeyAdministration",
+          "AllowCloudTrailEncryptLogs",
+          "AllowCloudTrailDecryptLogs",
+          "AllowCloudTrailDescribeKey",
+          "AllowVendedLogsDeliveryToS3",
+          ] : length([
+            for s in jsondecode(aws_kms_key.s3.policy).Statement : s if s.Sid == sid
+        ]) == 1
+      ])
+    )
+    error_message = "S3 CMK key policy must add the config.amazonaws.com statement limited by aws:SourceAccount and keep existing statements intact"
+  }
+}
+
+run "securityhub_account_and_standards" {
+  command = apply
+
+  assert {
+    condition     = aws_securityhub_account.main.enable_default_standards == false
+    error_message = "Security Hub account must disable default standards so only the two explicit subscriptions are enabled"
+  }
+  assert {
+    condition = (
+      aws_securityhub_standards_subscription.fsbp_v100.standards_arn == "arn:aws:securityhub:us-east-1::standards/aws-foundational-security-best-practices/v/1.0.0" &&
+      aws_securityhub_standards_subscription.cis_v140.standards_arn == "arn:aws:securityhub:us-east-1::standards/cis-aws-foundations-benchmark/v/1.4.0"
+    )
+    error_message = "Security Hub must subscribe to FSBP v1.0.0 and CIS AWS Foundations Benchmark v1.4.0 by official ARN"
+  }
+}

@@ -87,6 +87,21 @@ locals {
         }
       }
     },
+    {
+      # AWS Config Developer Guide - Permissions for the KMS Key for the AWS Config Delivery
+      # Channel (service-linked role delivery uses the config.amazonaws.com service principal
+      # with kms:Decrypt and kms:GenerateDataKey, restricted by aws:SourceAccount).
+      Sid       = "AllowAwsConfigDelivery"
+      Effect    = "Allow"
+      Principal = { Service = "config.amazonaws.com" }
+      Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = {
+          "aws:SourceAccount" = var.account_id
+        }
+      }
+    },
   ]
 
   s3_key_policy = jsonencode({
