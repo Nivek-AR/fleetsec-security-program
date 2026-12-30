@@ -1,0 +1,100 @@
+# date_utc: 2026-12-30T18:57:33Z
+# exit_code: 0
+
+AWS CLI v2 version: aws-cli/2.44.10 Python/3.14.11 Windows/11 exe/AMD64
+botocore version (complementary local model): 1.35.99
+Official AWS CLI v2 references consulted 2026-12-30:
+  https://awscli.amazonaws.com/v2/documentation/api/latest/reference/guardduty/create-threat-intel-set.html
+  https://awscli.amazonaws.com/v2/documentation/api/latest/reference/guardduty/update-threat-intel-set.html
+  https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_upload-lists.html
+  https://docs.aws.amazon.com/guardduty/latest/ug/guardduty-lists-prerequisites.html
+
+== Static validation (no AWS credentials, no API calls) ==
+
+--- guardduty create-threat-intel-set: --generate-cli-skeleton input ---
+{
+    "DetectorId": "",
+    "Name": "",
+    "Format": "TXT",
+    "Location": "",
+    "Activate": true,
+    "ClientToken": "",
+    "Tags": {
+        "KeyName": ""
+    },
+    "ExpectedBucketOwner": ""
+}
+exit=0
+--- guardduty create-threat-intel-set: help option check ---
+help exit=0
+
+--- guardduty update-threat-intel-set: --generate-cli-skeleton input ---
+{
+    "DetectorId": "",
+    "ThreatIntelSetId": "",
+    "Name": "",
+    "Location": "",
+    "Activate": true,
+    "ExpectedBucketOwner": ""
+}
+exit=0
+--- guardduty update-threat-intel-set: help option check ---
+help exit=0
+
+--- guardduty list-detectors: --generate-cli-skeleton input ---
+{
+    "MaxResults": 0,
+    "NextToken": ""
+}
+exit=0
+--- guardduty list-detectors: help option check ---
+help exit=0
+
+--- guardduty get-threat-intel-set: --generate-cli-skeleton input ---
+{
+    "DetectorId": "",
+    "ThreatIntelSetId": ""
+}
+exit=0
+--- guardduty get-threat-intel-set: help option check ---
+help exit=0
+
+--- guardduty create-threat-intel-set help (options) ---
+   --detector-id <value>
+   --name <value>
+   --format <value>
+   --location <value>
+   --activate | --no-activate
+       --detector-id b6b992d6d2f48e64bc59180bfexample \
+       --name myThreatSet-example \
+       --format TXT \
+       --location s3://amzn-s3-demo-bucket/threatlist.csv \
+       --activate
+
+--- guardduty update-threat-intel-set help (options) ---
+   --detector-id <value>
+   --threat-intel-set-id <value>
+
+--- s3 cp: skeleton not supported by high-level s3 commands ---
+
+aws: [ERROR]: An error occurred (ParamValidation): the following arguments are required: paths
+
+s3 skeleton exit=252 (ParamValidation; expected: aws s3 commands do not accept --generate-cli-skeleton)
+--- s3 cp help (options) ---
+   [--include <value>]
+   [--exclude <value>]
+   [--recursive]
+
+--- botocore guardduty model check (1.35.99) ---
+CreateThreatIntelSet: ['Activate', 'ClientToken', 'DetectorId', 'Format', 'Location', 'Name', 'Tags']
+UpdateThreatIntelSet: ['Activate', 'DetectorId', 'Location', 'Name', 'ThreatIntelSetId']
+ListDetectors: ['MaxResults', 'NextToken']
+GetThreatIntelSet: ['DetectorId', 'ThreatIntelSetId']
+Used members present: DetectorId, Name, Format, Location, Activate, ThreatIntelSetId -> True
+Note: local botocore 1.35.99 is older than AWS CLI 2.44.10; ExpectedBucketOwner is present in the CLI skeleton but not in this botocore model and is not used by the documented commands.
+
+== Not validatable without an AWS account (not executed) ==
+- Real GuardDuty detector IDs per region and account membership (administrator account requirement for lists in multi-account).
+- S3 bucket existence and GuardDuty read permissions on the TXT object (location prerequisites).
+- create-threat-intel-set response ThreatIntelSetId and activation transition to ACTIVE (up to 15 min, sometimes 40).
+- update-threat-intel-set effect on detections and INACTIVE state after --no-activate.

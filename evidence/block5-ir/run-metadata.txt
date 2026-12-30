@@ -1,0 +1,36 @@
+run_id=52821051139
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52821051139
+run_name=Security Scan
+conclusion=success (13 jobs)
+head_sha=54edd8634f7d948883d0ba027ed7cc604b699511
+tested_code_sha=54edd8634f7d948883d0ba027ed7cc604b699511
+tested_code_run_id=52821051139
+tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52821051139
+started_at=2026-12-30T19:13:42Z
+updated_at=2026-12-30T19:18:47Z
+pipeline_duration_seconds=305.0
+pipeline_duration_minutes=5.08
+publisher_run_id=52821935864
+publisher_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52821935864
+security_policy_status_id=62893837518
+security_policy_state=success
+security_policy_description=security gate passed
+security_policy_updated_at=2026-12-30T19:19:34Z
+evidence_generated_at_utc=2026-12-30T19:19:55Z
+evidence_commit_note=Evidence commit after tested code; final head CI run recorded in PR #49 description
+local_checks=dotnet 223/223; python unittest 346/346; compose fleetsec healthy; sigma-cli 4.2.0 check 0 errors/0 issues
+enrichment_date_utc=2026-12-30; threat_intel_set_includes=185.220.101.22; threat_intel_set_excludes=10.0.2.45
+jobs:
+  build-and-test	success	2026-12-30T19:13:49Z	2026-12-30T19:14:37Z
+  checkov	success	2026-12-30T19:13:49Z	2026-12-30T19:14:46Z
+  dast-zap	success	2026-12-30T19:13:49Z	2026-12-30T19:15:35Z
+  expected-detection	success	2026-12-30T19:13:49Z	2026-12-30T19:14:13Z
+  gitleaks	success	2026-12-30T19:13:50Z	2026-12-30T19:14:01Z
+  image-pin-check	success	2026-12-30T19:13:59Z	2026-12-30T19:14:10Z
+  policy-evaluator	success	2026-12-30T19:18:35Z	2026-12-30T19:18:46Z
+  python-static	success	2026-12-30T19:13:49Z	2026-12-30T19:13:57Z
+  sbom	success	2026-12-30T19:13:49Z	2026-12-30T19:14:09Z
+  semgrep	success	2026-12-30T19:14:00Z	2026-12-30T19:14:26Z
+  terraform	success	2026-12-30T19:13:48Z	2026-12-30T19:18:28Z
+  trivy-fs	success	2026-12-30T19:13:49Z	2026-12-30T19:14:07Z
+  trivy-image	success	2026-12-30T19:13:49Z	2026-12-30T19:14:55Z

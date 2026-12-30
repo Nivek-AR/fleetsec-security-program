@@ -1,0 +1,18 @@
+{
+  "source": "ripestat-prefix-overview",
+  "source_url": "https://stat.ripe.net/data/prefix-overview/data.json?resource=185.220.101.22",
+  "fetched_at_utc": "2026-12-30T18:40:05Z",
+  "http_status": 200,
+  "raw_response_sha256": "e66d10c64c3f0310cde724ec11cf1949090a7276e52655ec8f09470ff49b9484",
+  "selected_fields": {
+    "announced": true,
+    "is_less_specific": true,
+    "resource": "185.220.101.0/24",
+    "asns": [
+      {
+        "asn": 60729,
+        "holder": "TORSERVERS-NET Stiftung Erneuerbare Freiheit"
+      }
+    ]
+  }
+}

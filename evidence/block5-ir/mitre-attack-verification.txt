@@ -1,0 +1,34 @@
+MITRE ATT&CK v14.1 STIX verification — Block 5 / PR 5
+
+source_url: https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-14.1.json
+download_command: curl -sS -L -o local/ir/enterprise-attack-14.1.json -w "HTTP %{http_code} bytes %{size_download} url %{url_effective}\n" "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-14.1.json"
+http_status: 200
+download_date_utc: 2026-12-30T18:40:18Z
+sha256_command: sha256sum local/ir/enterprise-attack-14.1.json
+sha256_output: 13af7514ad1bcb59deba6b6b46571168544bbe674eb52f41361916bb1cd9c3d6 *local/ir/enterprise-attack-14.1.json
+artifact_sha256: 13af7514ad1bcb59deba6b6b46571168544bbe674eb52f41361916bb1cd9c3d6
+file_size_bytes: 41775867
+verification_method: parsed JSON objects with type=attack-pattern; matched external_references.source_name=mitre-attack external_id; compared each cited name with the STIX name (exact string match).
+
+technique_verification:
+| technique_id | cited_name | stix_name | exact_name_match | present_in_stix |
+| T1078 | Valid Accounts | Valid Accounts | yes | yes |
+| T1078.004 | Cloud Accounts | Cloud Accounts | yes | yes |
+| T1098 | Account Manipulation | Account Manipulation | yes | yes |
+| T1098.001 | Additional Cloud Credentials | Additional Cloud Credentials | yes | yes |
+| T1098.003 | Additional Cloud Roles | Additional Cloud Roles | yes | yes |
+| T1530 | Data from Cloud Storage | Data from Cloud Storage | yes | yes |
+| T1041 | Exfiltration Over C2 Channel | Exfiltration Over C2 Channel | yes | yes |
+| T1562 | Impair Defenses | Impair Defenses | yes | yes |
+| T1562.008 | Disable or Modify Cloud Logs | Disable or Modify Cloud Logs | yes | yes |
+| T1048 | Exfiltration Over Alternative Protocol | Exfiltration Over Alternative Protocol | yes | yes |
+| T1048.003 | Exfiltration Over Unencrypted Non-C2 Protocol | Exfiltration Over Unencrypted Non-C2 Protocol | yes | yes |
+| T1610 | Deploy Container | Deploy Container | yes | yes |
+| T1136 | Create Account | Create Account | yes | yes |
+| T1071 | Application Layer Protocol | Application Layer Protocol | yes | yes |
+| T1071.004 | DNS | DNS | yes | yes |
+
+cited_absent_ids: none — every technique ID cited in docs/incident-response/mitre-attack.md is present in enterprise-attack-14.1.json.
+counted_technique_ids: 7 (T1078.004, T1098.001, T1098.003, T1530, T1041, T1562.008, T1048.003)
+counted_top_level_ids: 6 (T1078, T1098, T1530, T1041, T1562, T1048)
+top_level_ids: T1078, T1098, T1530, T1041, T1562, T1048

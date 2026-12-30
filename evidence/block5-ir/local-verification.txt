@@ -1,0 +1,90 @@
+# command: local verification suite (git diff check, dotnet test, python unittest, docker compose health, sigma check summary)
+# date_utc: 2026-12-30T19:14:43Z
+# commit: 54edd8634f7d948883d0ba027ed7cc604b699511
+# exit_code: 0
+
+date_utc=2026-12-30T19:14:43Z
+tested_commit=54edd8634f7d948883d0ba027ed7cc604b699511
+
+== git diff --check (origin/main...HEAD) ==
+exit=0
+
+== files changed ==
+.github/security/tests/test_sigma_rules.py
+detections/sigma/rule1-offhours-admin-policy-attach.yml
+detections/sigma/rule2-cloudtrail-delete-trail-attempt.yml
+detections/sigma/rule3-app-sqli-telemetry.yml
+detections/sigma/rule4-s3-bulk-getobject-correlation.yml
+detections/sigma/rule4-s3-getobject-base.yml
+docs/incident-response/ceo-summary.md
+docs/incident-response/iocs.md
+docs/incident-response/mitre-attack.md
+docs/incident-response/playbook.md
+docs/incident-response/rca.md
+docs/incident-response/remediation-plan.md
+docs/incident-response/threat-intel/README.md
+docs/incident-response/threat-intel/guardduty-threat-intel-set.txt
+docs/traceability-matrix.md
+src/FleetSec.Api.Secure/Program.cs
+src/FleetSec.Api.Secure/SqlInjectionTelemetry.cs
+tests/FleetSec.Api.Secure.Tests/SqlInjectionTelemetryTests.cs
+
+== protected paths unchanged (README, Terraform, workflows, watchdog) ==
+0
+
+== dotnet test ==
+Serie de pruebas para C:\Users\nivek\Documents\PruebaTecnica\tests\FleetSec.Api.Secure.Tests\bin\Debug\net10.0\FleetSec.Api.Secure.Tests.dll (.NETCoreApp,Version=v10.0)
+1 archivos de prueba en total coincidieron con el patrón especificado.
+
+Correctas! - Con error:     0, Superado:   223, Omitido:     0, Total:   223, Duración: 18 s - FleetSec.Api.Secure.Tests.dll (net10.0)
+
+== python unittest discover ==
+exit=0
+Ran 346 tests in 37.620s
+OK
+
+== docker compose config / fleetsec status ==
+compose_config_exit=0
+fleetsec-dynamodb-local Up 24 hours (healthy)
+fleetsec-secrets-broker Up 24 hours
+fleetsec-secure Up 18 minutes (healthy)
+fleetsec-secure-edge-proxy Up 24 hours
+fleetsec-sims-secure Up 24 hours
+fleetsec-sims-vulnerable Up 24 hours
+fleetsec-vulnerable Up 24 hours
+fleetsec-vulnerable-edge-proxy Up 24 hours
+
+== secure health endpoints ==
+health=200
+ready=200
+
+== sigma check summary (already in sigma-check.txt) ==
+Found 0 errors, 0 condition errors and 0 issues.
+No rule errors found.
+No condition errors found.
+No validation issues found.
+
+== rule 3 runtime telemetry ==
+# command: docker compose build secure && docker compose up -d --no-deps secure; curl requests against 127.0.0.1:18002 (fleetsec secure edge proxy); dotnet test filtered
+# date_utc: 2026-12-30T18:58:50Z
+# exact_system_clock_at_requests_utc: 2026-12-30T18:58:34Z
+# exit_code: 0
+
+GET /api/v1/vehicles?plate=FLT001 -> {"error":"unauthenticated"}|401 (no event expected)
+GET /api/v1/vehicles?plate=1'%20UNION%20SELECT%20password%20FROM%20users-- -> {"error":"unauthenticated"}|401 (same response body/status; event expected)
+GET /api/v1/drivers/424242?x=1'%20OR%201=1-- -> {"error":"unauthenticated"}|401 (same response body/status; route template expected)
+
+docker logs fleetsec-secure (new SqlInjection events, JSON console real format):
+{"EventId":9001,"LogLevel":"Warning","Category":"FleetSec.Security.SqlInjection","Message":"security.sql_injection indicator=UNION_SELECT route=/api/v1/vehicles parameter=plate","State":{}}
+{"EventId":9001,"LogLevel":"Warning","Category":"FleetSec.Security.SqlInjection","Message":"security.sql_injection indicator=SQL_COMMENT route=/api/v1/vehicles parameter=plate","State":{}}
+{"EventId":9001,"LogLevel":"Warning","Category":"FleetSec.Security.SqlInjection","Message":"security.sql_injection indicator=QUOTE_BOOLEAN route=/api/v1/drivers/{id:int} parameter=x","State":{}}
+{"EventId":9001,"LogLevel":"Warning","Category":"FleetSec.Security.SqlInjection","Message":"security.sql_injection indicator=SQL_COMMENT route=/api/v1/drivers/{id:int} parameter=x","State":{}}
+
+assertion: response body/status identical for legitimate and SQLi requests -> no blocking/response change.
+assertion: PASS original payload and concrete path id (424242) absent from logged events.
+assertion: legitimate request produced no SqlInjection event: 2 plate events total (expected 2 from SQLi request: UNION_SELECT + SQL_COMMENT).
+
+dotnet test SqlInjectionTelemetryTests + PiiLoggingTests:
+1 archivos de prueba en total coincidieron con el patrón especificado.
+
+Correctas! - Con error:     0, Superado:    24, Omitido:     0, Total:    24, Duración: 279 ms - FleetSec.Api.Secure.Tests.dll (net10.0)

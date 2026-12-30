@@ -1,0 +1,70 @@
+# Static validation of playbook AWS CLI v2 commands (no credentials, no API calls)
+# date_utc: 2026-12-30T19:11:46Z
+# exit_code: 0
+
+AWS CLI v2: aws-cli/2.44.10 Python/3.14.11 Windows/11 exe/AMD64
+botocore (complementary local model): 1.35.99
+Commands validated: 36 service commands + 1 high-level 'aws s3 cp' command = 37
+
+## Per-command static validation
+
+| service command | skeleton exit | skeleton input keys | help exit | botocore operation | botocore flags check | result |
+|---|---|---|---|---|---|---|
+| aws cloudtrail lookup-events | 0 | EndTime, EventCategory, LookupAttributes, MaxResults, NextToken, StartTime | 0 | LookupEvents: present | members checked 3: all present | PASS |
+| aws iam list-access-keys | 0 | Marker, MaxItems, UserName | 0 | ListAccessKeys: present | members checked 1: all present | PASS |
+| aws iam update-access-key | 0 | AccessKeyId, Status, UserName | 0 | UpdateAccessKey: present | members checked 3: all present | PASS |
+| aws iam create-access-key | 0 | UserName | 0 | CreateAccessKey: present | members checked 1: all present | PASS |
+| aws iam delete-access-key | 0 | AccessKeyId, UserName | 0 | DeleteAccessKey: present | members checked 2: all present | PASS |
+| aws iam get-login-profile | 0 | UserName | 0 | GetLoginProfile: present | members checked 1: all present | PASS |
+| aws iam delete-login-profile | 0 | UserName | 0 | DeleteLoginProfile: present | members checked 1: all present | PASS |
+| aws iam create-login-profile | 0 | MaxSigninSessionDuration, Password, PasswordResetRequired, UserName | 0 | CreateLoginProfile: present | members checked 3: all present | PASS |
+| aws iam list-user-policies | 0 | Marker, MaxItems, UserName | 0 | ListUserPolicies: present | members checked 1: all present | PASS |
+| aws iam put-user-policy | 0 | PolicyDocument, PolicyName, UserName | 0 | PutUserPolicy: present | members checked 3: all present | PASS |
+| aws iam delete-user-policy | 0 | PolicyName, UserName | 0 | DeleteUserPolicy: present | members checked 2: all present | PASS |
+| aws iam get-role | 0 | RoleName | 0 | GetRole: present | members checked 1: all present | PASS |
+| aws iam list-role-policies | 0 | Marker, MaxItems, RoleName | 0 | ListRolePolicies: present | members checked 1: all present | PASS |
+| aws iam put-role-policy | 0 | PolicyDocument, PolicyName, RoleName | 0 | PutRolePolicy: present | members checked 3: all present | PASS |
+| aws iam delete-role-policy | 0 | PolicyName, RoleName | 0 | DeleteRolePolicy: present | members checked 2: all present | PASS |
+| aws ec2 describe-instances | 0 | DryRun, Filters, IncludeManagedResources, InstanceIds, MaxResults, NextToken | 0 | DescribeInstances: present | members checked 2: all present | PASS |
+| aws ec2 describe-network-interfaces | 0 | DryRun, Filters, IncludeManagedResources, MaxResults, NetworkInterfaceIds, NextToken | 0 | DescribeNetworkInterfaces: present | members checked 2: all present | PASS |
+| aws ec2 describe-security-groups | 0 | DryRun, Filters, GroupIds, GroupNames, MaxResults, NextToken | 0 | DescribeSecurityGroups: present | members checked 1: all present | PASS |
+| aws ec2 create-security-group | 0 | Description, DryRun, GroupName, MaxRules, TagSpecifications, VpcId | 0 | CreateSecurityGroup: present | members checked 3: all present | PASS |
+| aws ec2 revoke-security-group-egress | 0 | CidrIp, DryRun, FromPort, GroupId, IpPermissions, IpProtocol, SecurityGroupRuleIds, SourceSecurityGroupName, SourceSecurityGroupOwnerId, ToPort | 0 | RevokeSecurityGroupEgress: present | members checked 2: all present | PASS |
+| aws ec2 modify-network-interface-attribute | 0 | AssociatePublicIpAddress, AssociatedSubnetIds, Attachment, ConnectionTrackingSpecification, Description, DryRun, EnaSrdSpecification, EnablePrimaryIpv6, Groups, NetworkInterfaceId, SourceDestCheck | 0 | ModifyNetworkInterfaceAttribute: present | members checked 2: all present | PASS |
+| aws ec2 describe-network-acls | 0 | DryRun, Filters, MaxResults, NetworkAclIds, NextToken | 0 | DescribeNetworkAcls: present | members checked 1: all present | PASS |
+| aws ec2 create-network-acl | 0 | ClientToken, DryRun, TagSpecifications, VpcId | 0 | CreateNetworkAcl: present | members checked 1: all present | PASS |
+| aws ec2 replace-network-acl-association | 0 | AssociationId, DryRun, NetworkAclId | 0 | ReplaceNetworkAclAssociation: present | members checked 2: all present | PASS |
+| aws ec2 stop-instances | 0 | DryRun, Force, Hibernate, InstanceIds, SkipOsShutdown | 0 | StopInstances: present | members checked 1: all present | PASS |
+| aws ec2 start-instances | 0 | AdditionalInfo, DryRun, InstanceIds | 0 | StartInstances: present | members checked 1: all present | PASS |
+| aws ec2 create-snapshot | 0 | Description, DryRun, Location, OutpostArn, TagSpecifications, VolumeId | 0 | CreateSnapshot: present | members checked 2: all present | PASS |
+| aws ec2 describe-snapshots | 0 | DryRun, Filters, MaxResults, NextToken, OwnerIds, RestorableByUserIds, SnapshotIds | 0 | DescribeSnapshots: present | members checked 1: all present | PASS |
+| aws ec2 wait snapshot-completed | 0 | DryRun, Filters, MaxResults, NextToken, OwnerIds, RestorableByUserIds, SnapshotIds | 0 | waiter SnapshotCompleted: present | waiter input checked via skeleton/help | PASS |
+| aws s3api get-bucket-versioning | 0 | Bucket, ExpectedBucketOwner | 0 | GetBucketVersioning: present | members checked 1: all present | PASS |
+| aws s3api get-object-lock-configuration | 0 | Bucket, ExpectedBucketOwner | 0 | GetObjectLockConfiguration: present | members checked 1: all present | PASS |
+| aws s3api list-object-versions | 0 | Bucket, Delimiter, EncodingType, ExpectedBucketOwner, KeyMarker, MaxKeys, OptionalObjectAttributes, Prefix, RequestPayer, VersionIdMarker | 0 | ListObjectVersions: present | members checked 2: all present | PASS |
+| aws s3api head-object | 0 | Bucket, ChecksumMode, ExpectedBucketOwner, IfMatch, IfModifiedSince, IfNoneMatch, IfUnmodifiedSince, Key, PartNumber, Range, RequestPayer, ResponseCacheControl, ResponseContentDisposition, ResponseContentEncoding, ResponseContentLanguage, ResponseContentType, ResponseExpires, SSECustomerAlgorithm, SSECustomerKey, SSECustomerKeyMD5, VersionId | 0 | HeadObject: present | members checked 3: all present | PASS |
+| aws s3api get-object-retention | 0 | Bucket, ExpectedBucketOwner, Key, RequestPayer, VersionId | 0 | GetObjectRetention: present | members checked 3: all present | PASS |
+| aws logs create-export-task | 0 | destination, destinationPrefix, from, logGroupName, logStreamNamePrefix, taskName, to | 0 | CreateExportTask: present | members checked 6: all present | PASS |
+| aws logs describe-export-tasks | 0 | limit, nextToken, statusCode, taskId | 0 | DescribeExportTasks: present | members checked 2: all present | PASS |
+
+## High-level s3 command (no --generate-cli-skeleton support)
+
+- aws s3 cp --generate-cli-skeleton input -> exit 252: aws: [ERROR]: An error occurred (ParamValidation): the following arguments are required: paths
+- aws s3 cp help -> exit 0; contains --recursive: True
+- Official AWS CLI v2 reference consulted 2026-12-30T19:13:24Z: https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3/cp.html -> HTTP 200; contains --recursive: True
+- Result: PASS (validated against its own CLI reference and help, as s3 high-level commands do not accept --generate-cli-skeleton).
+
+## Notes on complementary botocore model
+
+- Local botocore 1.35.99 is older than AWS CLI 2.44.10's bundled botocore; where a flag is absent in the older local model it is documented above and the AWS CLI 2.44.10 skeleton/help is authoritative for static validation.
+
+## Static validation outcome
+
+- Every command validated (0 failures): service commands with `--generate-cli-skeleton input` and help; `aws s3 cp` with its own CLI reference/help (skeleton unsupported); botocore service model as complementary check.
+
+## What cannot be validated without an AWS account (not executed)
+- IAM permissions/SCPs/permissions boundaries required by each call, credential validity, MFA and actual propagation/eventual consistency effects.
+- Existence and exact IDs of resources: Region, AWS account, IAM users (`svc-monitoring`, INITIAL_CONSOLE_IAM_USER), access key IDs, roles, detector, ENIs, subnets, security groups, NACLs, volumes, snapshots, log groups, buckets, objects and GuardDuty ThreatIntelSet IDs.
+- Runtime effects: whether SG quarantine cuts active connections, NACL propagation, instance stop/start behavior, snapshot completion, Object Lock default retention actually applied to copied objects, CloudWatch Logs export task timing/quotas, IAM policy evaluation and session revocation effectiveness.
+- GuardDuty list sizes/activation status and GuardDuty service permissions on the S3 threat intel object.
+- No command in docs/incident-response/playbook.md was executed against AWS; all commands are documentation placeholders/runbook steps.

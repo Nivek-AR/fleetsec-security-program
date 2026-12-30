@@ -1,0 +1,26 @@
+# command: local/ir/venv-sigma/Scripts/sigma.exe check detections/sigma --fail-on-error
+# date_utc: 2026-12-30T18:53:02Z
+# exit_code: 0
+
+sigma-cli: 4.2.0 (pinned; installed in local/ir/venv-sigma, outside git)
+pySigma: 2.5.0
+python: Python 3.13.15
+
+files:
+  detections/sigma/rule1-offhours-admin-policy-attach.yml sha256=21a1c65a6f3bd5de4d6572953f98440f8cd4784294747ef1f0a0d81d7ff444df
+  detections/sigma/rule2-cloudtrail-delete-trail-attempt.yml sha256=40f3630c4176ad7af0ce5477f4772be7283ff4073526d061460204ca12241162
+  detections/sigma/rule3-app-sqli-telemetry.yml sha256=6d0dbaabe8df21449916ae675c9a65daa5a9acdd0809a1c2e4a47acd9cf35285
+  detections/sigma/rule4-s3-bulk-getobject-correlation.yml sha256=792e699df83ba6abe4f9d7bc3d666343eeb843d52609907a9579b2e8533c4277
+  detections/sigma/rule4-s3-getobject-base.yml sha256=8909ec5c588e4e8b4b072107500c735f7353fb9b1474c24e7efdc838a5cd98b8
+
+decision: sigma-cli 4.2.0 accepts the correlation rule in a separate YAML file referencing the base rule by id (correlation.rules: [base id]); no multi-document YAML merge was required.
+
+output:
+Parsing Sigma rules
+Checking Sigma rules
+
+=== Summary ===
+Found 0 errors, 0 condition errors and 0 issues.
+No rule errors found.
+No condition errors found.
+No validation issues found.

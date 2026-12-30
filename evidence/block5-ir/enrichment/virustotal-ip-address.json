@@ -1,0 +1,34 @@
+{
+  "source": "virustotal-ip-address",
+  "source_url": "https://www.virustotal.com/api/v3/ip_addresses/185.220.101.22",
+  "fetched_at_utc": "2026-12-30T18:40:28Z",
+  "http_status": 200,
+  "raw_response_sha256": "7fe3710fc2e683d0a46e0b699a559875513dd429a1c33b13456db6d0c18d8f67",
+  "selected_fields": {
+    "id": "185.220.101.22",
+    "type": "ip_address",
+    "last_analysis_stats": {
+      "malicious": 7,
+      "suspicious": 4,
+      "undetected": 30,
+      "harmless": 51,
+      "timeout": 0
+    },
+    "reputation": -5,
+    "total_votes": {
+      "harmless": 0,
+      "malicious": 5
+    },
+    "network": "185.220.101.0/24",
+    "asn": 60729,
+    "as_owner": "Stiftung Erneuerbare Freiheit",
+    "country": "DE",
+    "regional_internet_registry": "RIPE NCC",
+    "tags": [
+      "tor",
+      "suspicious-udp",
+      "self-signed"
+    ],
+    "last_analysis_date_utc": "2026-12-30T14:51:34Z"
+  }
+}

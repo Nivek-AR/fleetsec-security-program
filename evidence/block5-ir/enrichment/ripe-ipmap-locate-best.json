@@ -1,0 +1,29 @@
+{
+  "source": "ripe-ipmap-locate-best",
+  "source_url": "https://ipmap-api.ripe.net/v1/locate/185.220.101.22/best",
+  "fetched_at_utc": "2026-12-30T18:40:26Z",
+  "http_status": 200,
+  "raw_response_sha256": "b8d8b27a80de2cdc99663a42e7b1bbabbbf042f531dd31120a95d068e1156d01",
+  "selected_fields": {
+    "id": "BERLIN-DE-16-U33DC1V0XUPZMU5H2BEW",
+    "type": "city",
+    "cityName": "Berlin",
+    "stateName": "Berlin",
+    "countryName": "Germany",
+    "countryCodeAlpha2": "DE",
+    "latitude": 52.52437,
+    "longitude": 13.41053,
+    "score": 8,
+    "contributions": {
+      "reverse-dns": {
+        "score": 2,
+        "matchType": "naive"
+      },
+      "worlds": {
+        "score": 3,
+        "populationScore": 3
+      }
+    },
+    "geofeed": "185.220.101.22,DE,DE-BE,Berlin,"
+  }
+}

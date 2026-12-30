@@ -1,0 +1,23 @@
+{
+  "source": "ripestat-routing-status",
+  "source_url": "https://stat.ripe.net/data/routing-status/data.json?resource=185.220.101.22",
+  "fetched_at_utc": "2026-12-30T18:40:23Z",
+  "http_status": 200,
+  "raw_response_sha256": "681eb4dd0dd8fd53750ce3d373d3daf693397f993c68af6291c61d8c10aa629f",
+  "selected_fields": {
+    "resource": "185.220.101.0/24",
+    "origins": [
+      {
+        "origin": 60729,
+        "route_objects": [
+          "RIPE"
+        ]
+      }
+    ],
+    "last_seen": {
+      "prefix": "185.220.101.0/24",
+      "origin": "60729",
+      "time": "2026-12-30T16:00:00"
+    }
+  }
+}
