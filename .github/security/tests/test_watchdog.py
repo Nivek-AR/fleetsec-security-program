@@ -1929,8 +1929,22 @@ class RecordingWatchdogRunsAPI(FakeGitHubAPI):
 
 
 class RealWatchdogRunFixtureTests(WatchdogTestCase):
+    # The recorded fixture's created_at is 2026-12-27T18:21:37Z. Every clock read in this class
+    # is pinned to the same instant seed_bg5() already uses, so the fixture stays inside the
+    # 53.5 h inventory window regardless of the wall clock. The production window and the rest
+    # of the WatchdogTestCase subclasses keep using the real clock.
+    FIXED_NOW = "2026-12-27T19:00:00Z"
+
     def setUp(self):
         super().setUp()
+        fixed_now = common.parse_iso(self.FIXED_NOW)
+        for module in (common, publish_policy):
+            patcher = mock.patch.object(module, "utcnow", return_value=fixed_now)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.fixed_now = fixed_now
+        self.start_now = fixed_now
+        self.clock = FakeClock(fixed_now)
         self.fixture = load_bg5_fixture()
 
     def descriptor(self, chunk=1):
