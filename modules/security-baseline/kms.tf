@@ -221,6 +221,57 @@ locals {
           }
         }
       },
+      {
+        # Amazon CloudWatch Logs User Guide - Encrypt log data in CloudWatch Logs using AWS KMS
+        # (Condition: kms:EncryptionContext:aws:logs:arn restricted to the CloudTrail log group).
+        Sid       = "AllowCloudWatchLogsCloudTrail"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.cloudtrail_log_group_arn
+          }
+        }
+      },
+      {
+        # Amazon SNS Developer Guide - Managing Amazon SNS encryption keys and costs, "Enable
+        # compatibility between event sources from AWS services and encrypted topics" and
+        # Amazon CloudWatch User Guide - Notifying users on alarm changes (SourceArn is the
+        # ARN of the alarm that is sending notifications).
+        Sid       = "AllowCloudWatchAlarmsSnsPublish"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = var.account_id
+          }
+          ArnEquals = {
+            "aws:SourceArn" = [
+              local.security_alarm_arns.root_login,
+              local.security_alarm_arns.iam_policy_changes,
+              local.security_alarm_arns.security_group_changes,
+              local.security_alarm_arns.disable_key_rotation,
+            ]
+          }
+        }
+      },
+      {
+        # Amazon SNS Developer Guide - Managing Amazon SNS encryption keys and costs:
+        # EventBridge-to-encrypted topics require this service principal statement with
+        # kms:GenerateDataKey* and kms:Decrypt; the same guide states that aws:SourceAccount,
+        # aws:SourceArn and aws:SourceOrgID are not supported in the key policy for this path,
+        # so no Condition is declared here. AWS KMS Developer Guide - Key policies: Resource
+        # "*" in a key policy means this KMS key.
+        Sid       = "AllowEventBridgeSnsPublish"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
+        Resource  = "*"
+      },
     ]
   })
 

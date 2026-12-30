@@ -190,6 +190,7 @@ variables {
   viewer_domain_name         = "app.fleetsec.example.test"
   origin_domain_name         = "origin.fleetsec.example.test"
   cloudfront_prefix_list_id  = "pl-0a1b2c3d4e5f67890"
+  security_alert_email       = "security-alerts@example.com"
 }
 
 # ---- IAM password policy (14 / 90 / 24) -------------------------------------------------------
@@ -2463,4 +2464,399 @@ run "rejects_geo_exception_slash_16" {
   }
 
   expect_failures = [var.geo_exceptions]
+}
+
+# ---- Block 4c: SNS alerts, CloudTrail log delivery and metric alarms --------------------------
+
+run "sns_security_alerts_topic_and_subscription" {
+  command = apply
+
+  assert {
+    condition     = aws_sns_topic.security_alerts.name == "fleetsec-staging-security-alerts"
+    error_message = "security alerts topic name must include the module prefix"
+  }
+  assert {
+    condition     = aws_sns_topic.security_alerts.kms_master_key_id == "arn:aws:kms:us-east-1:111122223333:key/22222222-2222-2222-2222-222222222222"
+    error_message = "security alerts topic must be encrypted with the module logs CMK"
+  }
+  assert {
+    condition = (
+      aws_sns_topic_subscription.security_alerts_email.topic_arn == "arn:aws:sns:us-east-1:111122223333:fleetsec-staging-security-alerts" &&
+      aws_sns_topic_subscription.security_alerts_email.protocol == "email" &&
+      aws_sns_topic_subscription.security_alerts_email.endpoint == "security-alerts@example.com"
+    )
+    error_message = "security alerts topic must subscribe the validated security_alert_email by email"
+  }
+}
+
+run "sns_security_alerts_topic_policy" {
+  command = apply
+
+  assert {
+    condition     = jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement != null && length(jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement) == 3
+    error_message = "topic policy must have exactly the owning-account administration, CloudWatch and central EventBridge statements"
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s.Principal.AWS
+      if s.Sid == "AllowOwningAccountTopicAdministration"
+    ]) == "arn:aws:iam::111122223333:root"
+    error_message = "topic administration must remain with the owning account root"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s
+        if s.Sid == "AllowOwningAccountTopicAdministration"
+      ]).Resource == "arn:aws:sns:us-east-1:111122223333:fleetsec-staging-security-alerts" &&
+      !contains(one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s.Action
+        if s.Sid == "AllowOwningAccountTopicAdministration"
+      ]), "sns:Publish")
+    )
+    error_message = "owning-account administration must target the topic and must not include sns:Publish"
+  }
+  assert {
+    condition = length([
+      for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s
+      if contains(try(s.Action, []), "sns:Publish")
+    ]) == 2
+    error_message = "sns:Publish must be granted only by the two service statements"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s
+        if s.Sid == "AllowCloudWatchAlarmsPublish"
+      ]).Principal.Service == "cloudwatch.amazonaws.com" &&
+      one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s.Action
+        if s.Sid == "AllowCloudWatchAlarmsPublish"
+      ]) == ["sns:Publish"]
+    )
+    error_message = "CloudWatch alarm statement must be sns:Publish only for cloudwatch.amazonaws.com"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s.Condition.StringEquals["aws:SourceAccount"]
+        if s.Sid == "AllowCloudWatchAlarmsPublish"
+      ]) == "111122223333" &&
+      jsonencode(sort(one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s.Condition.ArnEquals["aws:SourceArn"]
+        if s.Sid == "AllowCloudWatchAlarmsPublish"
+        ]))) == jsonencode(sort([
+        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-cloudwatch-1-root-login-alarm",
+        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-cloudwatch-4-iam-policy-changes-alarm",
+        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-cloudwatch-10-security-group-changes-alarm",
+        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-disable-key-rotation-alarm",
+      ]))
+    )
+    error_message = "CloudWatch alarm statement must be limited by aws:SourceAccount and the four alarm ARNs"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s
+        if s.Sid == "AllowCentralEventBridgeRulePublish"
+      ]).Principal.Service == "events.amazonaws.com" &&
+      one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s.Action
+        if s.Sid == "AllowCentralEventBridgeRulePublish"
+      ]) == ["sns:Publish"] &&
+      one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s.Condition.StringEquals["aws:SourceAccount"]
+        if s.Sid == "AllowCentralEventBridgeRulePublish"
+      ]) == "111122223333" &&
+      one([
+        for s in jsondecode(aws_sns_topic_policy.security_alerts.policy).Statement : s.Condition.ArnEquals["aws:SourceArn"]
+        if s.Sid == "AllowCentralEventBridgeRulePublish"
+      ]) == "arn:aws:events:us-east-1:111122223333:rule/fleetsec-staging-guardduty-high-alerts"
+    )
+    error_message = "EventBridge statement must be sns:Publish only for events.amazonaws.com limited by SourceAccount and the central rule ARN"
+  }
+}
+
+run "kms_logs_new_statements_and_existing_intact" {
+  command = apply
+
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s
+        if s.Sid == "AllowCloudWatchLogsCloudTrail"
+      ]).Principal.Service == "logs.us-east-1.amazonaws.com" &&
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Condition.ArnEquals["kms:EncryptionContext:aws:logs:arn"]
+        if s.Sid == "AllowCloudWatchLogsCloudTrail"
+      ]) == "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/cloudtrail" &&
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Action
+        if s.Sid == "AllowCloudWatchLogsCloudTrail"
+        ]) == [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:DescribeKey",
+      ]
+    )
+    error_message = "logs key policy must add the CloudTrail log group CloudWatch Logs statement with the exact encryption context"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s
+        if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
+      ]).Principal.Service == "cloudwatch.amazonaws.com" &&
+      jsonencode(sort(one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Action
+        if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
+      ]))) == jsonencode(sort(["kms:GenerateDataKey*", "kms:Decrypt"])) &&
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Resource
+        if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
+      ]) == "*" &&
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Condition.StringEquals["aws:SourceAccount"]
+        if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
+      ]) == "111122223333" &&
+      jsonencode(sort(one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Condition.ArnEquals["aws:SourceArn"]
+        if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
+        ]))) == jsonencode(sort([
+        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-cloudwatch-1-root-login-alarm",
+        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-cloudwatch-4-iam-policy-changes-alarm",
+        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-cloudwatch-10-security-group-changes-alarm",
+        "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-disable-key-rotation-alarm",
+      ]))
+    )
+    error_message = "logs key policy must allow cloudwatch.amazonaws.com kms:GenerateDataKey* and kms:Decrypt limited by SourceAccount and the four alarm ARNs"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s
+        if s.Sid == "AllowEventBridgeSnsPublish"
+      ]).Principal.Service == "events.amazonaws.com" &&
+      jsonencode(sort(one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Action
+        if s.Sid == "AllowEventBridgeSnsPublish"
+      ]))) == jsonencode(sort(["kms:GenerateDataKey*", "kms:Decrypt"])) &&
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Resource
+        if s.Sid == "AllowEventBridgeSnsPublish"
+      ]) == "*" &&
+      alltrue([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : try(s.Condition, null) == null
+        if s.Sid == "AllowEventBridgeSnsPublish"
+      ])
+    )
+    error_message = "logs key policy must allow events.amazonaws.com kms:GenerateDataKey* and kms:Decrypt without SourceAccount, SourceArn or SourceOrgID conditions"
+  }
+  assert {
+    condition = alltrue([
+      for sid in [
+        "KeyAdministration",
+        "AllowCloudWatchLogsService",
+        "AllowFlowLogsRole",
+        "AllowCloudWatchLogsRds",
+        "AllowCloudWatchLogsEcsApp",
+        "AllowCloudWatchLogsEcsExec",
+        "AllowCloudWatchLogsWafCloudfront",
+        "AllowCloudWatchLogsWafAlb",
+        "AllowEcsExecutionRoleLogs",
+        ] : length([
+          for s in jsondecode(aws_kms_key.logs.policy).Statement : s if s.Sid == sid
+      ]) == 1
+    ])
+    error_message = "existing logs key policy statements must remain unchanged"
+  }
+}
+
+run "cloudtrail_cloudwatch_logs_integration" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.cloudtrail.name == "/fleetsec-staging/cloudtrail" &&
+      aws_cloudwatch_log_group.cloudtrail.retention_in_days == 365 &&
+      aws_cloudwatch_log_group.cloudtrail.kms_key_id == "arn:aws:kms:us-east-1:111122223333:key/22222222-2222-2222-2222-222222222222"
+    )
+    error_message = "CloudTrail log group must be encrypted with the logs CMK and retain logs 365 days"
+  }
+  assert {
+    condition = (
+      aws_cloudtrail.main.cloud_watch_logs_group_arn == "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/cloudtrail:*" &&
+      aws_cloudtrail.main.cloud_watch_logs_role_arn == "arn:aws:iam::111122223333:role/fleetsec-staging-cloudtrail-logs"
+    )
+    error_message = "CloudTrail must deliver to the CloudTrail log group with the :* suffix through the dedicated role"
+  }
+  assert {
+    condition = (
+      aws_cloudtrail.main.include_global_service_events == true &&
+      try(length(aws_cloudtrail.main.event_selector), 0) == 0 &&
+      try(length(aws_cloudtrail.main.advanced_event_selector), 0) == 0 &&
+      aws_cloudtrail.main.is_multi_region_trail == true &&
+      aws_cloudtrail.main.enable_log_file_validation == true
+    )
+    error_message = "CloudTrail must capture all management events including global services with no event selectors or exclusions"
+  }
+}
+
+run "cloudtrail_logs_role_and_policy" {
+  command = apply
+
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_iam_role.cloudtrail_logs.assume_role_policy).Statement : s.Principal.Service
+      ]) == "cloudtrail.amazonaws.com" &&
+      one([
+        for s in jsondecode(aws_iam_role.cloudtrail_logs.assume_role_policy).Statement : s.Action
+      ]) == "sts:AssumeRole"
+    )
+    error_message = "CloudTrail role must trust cloudtrail.amazonaws.com with sts:AssumeRole"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_iam_role.cloudtrail_logs.assume_role_policy).Statement : s.Condition.StringEquals["aws:SourceAccount"]
+      ]) == "111122223333" &&
+      one([
+        for s in jsondecode(aws_iam_role.cloudtrail_logs.assume_role_policy).Statement : s.Condition.ArnEquals["aws:SourceArn"]
+      ]) == "arn:aws:cloudtrail:us-east-1:111122223333:trail/fleetsec-staging-trail"
+    )
+    error_message = "CloudTrail role trust must be limited by the owning account and the trail ARN"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_iam_role_policy.cloudtrail_logs.policy).Statement : s
+        if s.Sid == "AllowCloudTrailLogWrites"
+      ]).Action == ["logs:CreateLogStream", "logs:PutLogEvents"] &&
+      one([
+        for s in jsondecode(aws_iam_role_policy.cloudtrail_logs.policy).Statement : s.Resource
+        if s.Sid == "AllowCloudTrailLogWrites"
+        ]) == [
+        "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/cloudtrail",
+        "arn:aws:logs:us-east-1:111122223333:log-group:/fleetsec-staging/cloudtrail:log-stream:*",
+      ]
+    )
+    error_message = "CloudTrail role policy must allow only log stream creation and event writes on this log group and its streams"
+  }
+}
+
+run "security_metric_filters_exact_contracts" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.root_login.name == "fleetsec-staging-cloudwatch-1-root-login" &&
+      aws_cloudwatch_log_metric_filter.root_login.log_group_name == "/fleetsec-staging/cloudtrail" &&
+      aws_cloudwatch_log_metric_filter.root_login.pattern == "{$.userIdentity.type=\"Root\" && $.userIdentity.invokedBy NOT EXISTS && $.eventType !=\"AwsServiceEvent\"}" &&
+      aws_cloudwatch_log_metric_filter.root_login.metric_transformation[0].name == "fleetsec-staging-root-login-events" &&
+      aws_cloudwatch_log_metric_filter.root_login.metric_transformation[0].namespace == "LogMetrics" &&
+      aws_cloudwatch_log_metric_filter.root_login.metric_transformation[0].value == "1" &&
+      aws_cloudwatch_log_metric_filter.root_login.metric_transformation[0].default_value == "0"
+    )
+    error_message = "root login metric filter must match CloudWatch.1 exact pattern and LogMetrics 1/0 values"
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.iam_policy_changes.name == "fleetsec-staging-cloudwatch-4-iam-policy-changes" &&
+      aws_cloudwatch_log_metric_filter.iam_policy_changes.log_group_name == "/fleetsec-staging/cloudtrail" &&
+      aws_cloudwatch_log_metric_filter.iam_policy_changes.pattern == "{($.eventSource=iam.amazonaws.com) && (($.eventName=DeleteGroupPolicy) || ($.eventName=DeleteRolePolicy) || ($.eventName=DeleteUserPolicy) || ($.eventName=PutGroupPolicy) || ($.eventName=PutRolePolicy) || ($.eventName=PutUserPolicy) || ($.eventName=CreatePolicy) || ($.eventName=DeletePolicy) || ($.eventName=CreatePolicyVersion) || ($.eventName=DeletePolicyVersion) || ($.eventName=AttachRolePolicy) || ($.eventName=DetachRolePolicy) || ($.eventName=AttachUserPolicy) || ($.eventName=DetachUserPolicy) || ($.eventName=AttachGroupPolicy) || ($.eventName=DetachGroupPolicy))}" &&
+      aws_cloudwatch_log_metric_filter.iam_policy_changes.metric_transformation[0].name == "fleetsec-staging-iam-policy-changes-events" &&
+      aws_cloudwatch_log_metric_filter.iam_policy_changes.metric_transformation[0].namespace == "LogMetrics" &&
+      aws_cloudwatch_log_metric_filter.iam_policy_changes.metric_transformation[0].value == "1" &&
+      aws_cloudwatch_log_metric_filter.iam_policy_changes.metric_transformation[0].default_value == "0"
+    )
+    error_message = "IAM policy changes metric filter must match CloudWatch.4 AWS pattern exactly"
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.security_group_changes.name == "fleetsec-staging-cloudwatch-10-security-group-changes" &&
+      aws_cloudwatch_log_metric_filter.security_group_changes.log_group_name == "/fleetsec-staging/cloudtrail" &&
+      aws_cloudwatch_log_metric_filter.security_group_changes.pattern == "{($.eventName=AuthorizeSecurityGroupIngress) || ($.eventName=AuthorizeSecurityGroupEgress) || ($.eventName=RevokeSecurityGroupIngress) || ($.eventName=RevokeSecurityGroupEgress) || ($.eventName=CreateSecurityGroup) || ($.eventName=DeleteSecurityGroup)}" &&
+      aws_cloudwatch_log_metric_filter.security_group_changes.metric_transformation[0].name == "fleetsec-staging-security-group-changes-events" &&
+      aws_cloudwatch_log_metric_filter.security_group_changes.metric_transformation[0].namespace == "LogMetrics" &&
+      aws_cloudwatch_log_metric_filter.security_group_changes.metric_transformation[0].value == "1" &&
+      aws_cloudwatch_log_metric_filter.security_group_changes.metric_transformation[0].default_value == "0"
+    )
+    error_message = "security group changes metric filter must match CloudWatch.10 exact pattern"
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.disable_key_rotation.name == "fleetsec-staging-disable-key-rotation" &&
+      aws_cloudwatch_log_metric_filter.disable_key_rotation.log_group_name == "/fleetsec-staging/cloudtrail" &&
+      aws_cloudwatch_log_metric_filter.disable_key_rotation.pattern == "{($.eventSource=kms.amazonaws.com) && ($.eventName=DisableKeyRotation)}" &&
+      aws_cloudwatch_log_metric_filter.disable_key_rotation.metric_transformation[0].name == "fleetsec-staging-disable-key-rotation-events" &&
+      aws_cloudwatch_log_metric_filter.disable_key_rotation.metric_transformation[0].namespace == "LogMetrics" &&
+      aws_cloudwatch_log_metric_filter.disable_key_rotation.metric_transformation[0].value == "1" &&
+      aws_cloudwatch_log_metric_filter.disable_key_rotation.metric_transformation[0].default_value == "0"
+    )
+    error_message = "DisableKeyRotation metric filter must use kms.amazonaws.com DisableKeyRotation and LogMetrics 1/0 values"
+  }
+}
+
+run "security_metric_alarms_exact_contracts" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for alarm in [
+        aws_cloudwatch_metric_alarm.root_login,
+        aws_cloudwatch_metric_alarm.iam_policy_changes,
+        aws_cloudwatch_metric_alarm.security_group_changes,
+        aws_cloudwatch_metric_alarm.disable_key_rotation,
+        ] : (
+        alarm.namespace == "LogMetrics" &&
+        alarm.statistic == "Sum" &&
+        alarm.period == 300 &&
+        alarm.evaluation_periods == 1 &&
+        alarm.threshold == 1 &&
+        alarm.comparison_operator == "GreaterThanOrEqualToThreshold" &&
+        alarm.treat_missing_data == "notBreaching" &&
+        length(alarm.alarm_actions) == 1 &&
+        contains(alarm.alarm_actions, "arn:aws:sns:us-east-1:111122223333:fleetsec-staging-security-alerts")
+      )
+    ])
+    error_message = "all four alarms must use LogMetrics, Sum, 300 s, threshold 1, GreaterThanOrEqualToThreshold, notBreaching and the alerts topic action"
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.root_login.alarm_name == "fleetsec-staging-cloudwatch-1-root-login-alarm" &&
+      aws_cloudwatch_metric_alarm.root_login.metric_name == "fleetsec-staging-root-login-events" &&
+      aws_cloudwatch_metric_alarm.iam_policy_changes.alarm_name == "fleetsec-staging-cloudwatch-4-iam-policy-changes-alarm" &&
+      aws_cloudwatch_metric_alarm.iam_policy_changes.metric_name == "fleetsec-staging-iam-policy-changes-events" &&
+      aws_cloudwatch_metric_alarm.security_group_changes.alarm_name == "fleetsec-staging-cloudwatch-10-security-group-changes-alarm" &&
+      aws_cloudwatch_metric_alarm.security_group_changes.metric_name == "fleetsec-staging-security-group-changes-events" &&
+      aws_cloudwatch_metric_alarm.disable_key_rotation.alarm_name == "fleetsec-staging-disable-key-rotation-alarm" &&
+      aws_cloudwatch_metric_alarm.disable_key_rotation.metric_name == "fleetsec-staging-disable-key-rotation-events"
+    )
+    error_message = "each alarm and metric must carry the module prefix and its control"
+  }
+}
+
+run "rejects_invalid_security_alert_email" {
+  command = plan
+
+  variables {
+    security_alert_email = "not-an-email"
+  }
+
+  expect_failures = [var.security_alert_email]
+}
+
+run "rejects_security_alert_email_with_consecutive_dots" {
+  command = plan
+
+  variables {
+    security_alert_email = "alerts..ops@example.com"
+  }
+
+  expect_failures = [var.security_alert_email]
 }

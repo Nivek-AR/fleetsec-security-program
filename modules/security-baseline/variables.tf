@@ -198,3 +198,13 @@ variable "image_tag" {
     error_message = "image_tag must be a non-empty immutable tag (letters, digits, '.', '_' or '-') and must not be latest."
   }
 }
+
+variable "security_alert_email" {
+  description = "Mandatory email endpoint for the security alerts SNS topic subscription (validated email format)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$", var.security_alert_email)) && !strcontains(var.security_alert_email, "..")
+    error_message = "security_alert_email must be a valid email address (local-part@domain.tld) without consecutive dots."
+  }
+}
