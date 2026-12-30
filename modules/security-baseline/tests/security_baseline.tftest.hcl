@@ -137,6 +137,14 @@ override_resource {
 }
 
 override_resource {
+  target = aws_cloudfront_distribution.main
+  values = {
+    domain_name    = "d111111abcdef8.cloudfront.net"
+    hosted_zone_id = "Z2FDTNDATAQYW2"
+  }
+}
+
+override_resource {
   target = aws_wafv2_web_acl.cloudfront
   values = {
     arn = "arn:aws:wafv2:us-east-1:111122223333:global/webacl/fleetsec-staging-cloudfront/11111111-1111-1111-1111-111111111111"
@@ -2309,4 +2317,102 @@ run "rejects_geo_exception_without_reason_or_owner" {
   }
 
   expect_failures = [var.geo_exceptions]
+}
+
+# ---- CloudFront (block 4b-2b) ------------------------------------------------------------------
+
+run "cloudfront_vpc_origin_contract" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_cloudfront_vpc_origin.alb.vpc_origin_endpoint_config[0].arn == aws_lb.main.arn &&
+      aws_cloudfront_vpc_origin.alb.vpc_origin_endpoint_config[0].name == "fleetsec-staging-alb" &&
+      aws_cloudfront_vpc_origin.alb.vpc_origin_endpoint_config[0].origin_protocol_policy == "https-only" &&
+      aws_cloudfront_vpc_origin.alb.vpc_origin_endpoint_config[0].https_port == 443 &&
+      aws_cloudfront_vpc_origin.alb.vpc_origin_endpoint_config[0].http_port == 80 &&
+      aws_cloudfront_vpc_origin.alb.vpc_origin_endpoint_config[0].origin_ssl_protocols[0].quantity == 1 &&
+      jsonencode(aws_cloudfront_vpc_origin.alb.vpc_origin_endpoint_config[0].origin_ssl_protocols[0].items) == jsonencode(["TLSv1.2"])
+    )
+    error_message = "VPC origin must point to the internal ALB with https-only, https_port 443, the required http_port and TLSv1.2"
+  }
+}
+
+run "cloudfront_distribution_and_route53_contract" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_cloudfront_distribution.main.enabled == true &&
+      aws_cloudfront_distribution.main.is_ipv6_enabled == false &&
+      jsonencode(aws_cloudfront_distribution.main.aliases) == jsonencode(["app.fleetsec.example.test"]) &&
+      aws_cloudfront_distribution.main.web_acl_id == aws_wafv2_web_acl.cloudfront.arn
+    )
+    error_message = "distribution must be enabled for the viewer alias with IPv6 disabled and the CloudFront WAF attached"
+  }
+  assert {
+    condition = (
+      length(aws_cloudfront_distribution.main.origin) == 1 &&
+      length([
+        for o in aws_cloudfront_distribution.main.origin : o
+        if o.origin_id == "alb" &&
+        o.domain_name == "origin.fleetsec.example.test" &&
+        length(o.vpc_origin_config) == 1 &&
+        o.vpc_origin_config[0].vpc_origin_id == aws_cloudfront_vpc_origin.alb.id
+      ]) == 1
+    )
+    error_message = "the single origin must use origin_domain_name and the VPC origin toward the internal ALB"
+  }
+  assert {
+    condition = (
+      length(aws_cloudfront_distribution.main.viewer_certificate) == 1 &&
+      aws_cloudfront_distribution.main.viewer_certificate[0].acm_certificate_arn == aws_acm_certificate_validation.viewer.certificate_arn &&
+      aws_cloudfront_distribution.main.viewer_certificate[0].ssl_support_method == "sni-only" &&
+      aws_cloudfront_distribution.main.viewer_certificate[0].minimum_protocol_version == "TLSv1.2_2025"
+    )
+    error_message = "viewer certificate must be the validated viewer ACM certificate with sni-only and TLSv1.2_2025"
+  }
+  assert {
+    condition = (
+      aws_cloudfront_distribution.main.default_cache_behavior[0].target_origin_id == "alb" &&
+      aws_cloudfront_distribution.main.default_cache_behavior[0].viewer_protocol_policy == "redirect-to-https" &&
+      jsonencode(sort(aws_cloudfront_distribution.main.default_cache_behavior[0].allowed_methods)) == jsonencode(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]) &&
+      jsonencode(sort(aws_cloudfront_distribution.main.default_cache_behavior[0].cached_methods)) == jsonencode(["GET", "HEAD"]) &&
+      aws_cloudfront_distribution.main.default_cache_behavior[0].cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" &&
+      aws_cloudfront_distribution.main.default_cache_behavior[0].origin_request_policy_id == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+    )
+    error_message = "default cache behavior must redirect to HTTPS, allow the seven methods including OPTIONS, cache GET/HEAD and use the managed CachingDisabled and AllViewerExceptHostHeader policies by ID"
+  }
+  assert {
+    condition = (
+      length(aws_cloudfront_distribution.main.restrictions) == 1 &&
+      length(aws_cloudfront_distribution.main.restrictions[0].geo_restriction) == 1 &&
+      aws_cloudfront_distribution.main.restrictions[0].geo_restriction[0].restriction_type == "none"
+    )
+    error_message = "distribution geo restriction must be declared explicitly as none (geo is enforced in the WAF)"
+  }
+  assert {
+    condition = (
+      aws_route53_record.viewer_alias.zone_id == "Z0123456789ABCDEFGHIJ" &&
+      aws_route53_record.viewer_alias.name == "app.fleetsec.example.test" &&
+      aws_route53_record.viewer_alias.type == "A" &&
+      length(aws_route53_record.viewer_alias.alias) == 1 &&
+      aws_route53_record.viewer_alias.alias[0].name == "d111111abcdef8.cloudfront.net" &&
+      aws_route53_record.viewer_alias.alias[0].zone_id == "Z2FDTNDATAQYW2" &&
+      aws_route53_record.viewer_alias.alias[0].evaluate_target_health == false
+    )
+    error_message = "viewer alias must be an IPv4 A alias to the distribution in the supplied hosted zone with evaluate_target_health false"
+  }
+  assert {
+    condition = (
+      alltrue([
+        for r in [aws_route53_record.viewer_validation, aws_route53_record.origin_validation, aws_route53_record.viewer_alias] : r.type != "AAAA"
+      ]) &&
+      length([
+        for r in [aws_route53_record.viewer_validation, aws_route53_record.origin_validation, aws_route53_record.viewer_alias] :
+        r if r.name == "origin.fleetsec.example.test" || r.name == "origin.fleetsec.example.test."
+      ]) == 0
+    )
+    error_message = "no AAAA record and no DNS record toward the ALB or origin_domain_name may exist"
+  }
 }
