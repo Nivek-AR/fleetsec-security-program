@@ -176,6 +176,34 @@ locals {
         }
       },
       {
+        # Amazon CloudWatch Logs User Guide - Encrypt log data in CloudWatch Logs using AWS KMS
+        # (Condition: kms:EncryptionContext:aws:logs:arn restricted to the WAF CloudFront log group).
+        Sid       = "AllowCloudWatchLogsWafCloudfront"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.waf_cloudfront_log_group_arn
+          }
+        }
+      },
+      {
+        # Amazon CloudWatch Logs User Guide - Encrypt log data in CloudWatch Logs using AWS KMS
+        # (Condition: kms:EncryptionContext:aws:logs:arn restricted to the WAF ALB log group).
+        Sid       = "AllowCloudWatchLogsWafAlb"
+        Effect    = "Allow"
+        Principal = { Service = local.logs_endpoint }
+        Action    = local.kms_service_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.waf_alb_log_group_arn
+          }
+        }
+      },
+      {
         # CloudWatch Logs User Guide - permissions on the calling IAM principal: the ECS
         # execution role that writes awslogs needs KMS use via logs.<region>.amazonaws.com,
         # restricted to the exact ECS task log group encryption context.

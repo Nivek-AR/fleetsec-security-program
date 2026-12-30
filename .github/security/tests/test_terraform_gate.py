@@ -170,6 +170,41 @@ class TerraformGateTests(unittest.TestCase):
         missing = sorted(defined_rules - set(triggered))
         self.assertEqual(missing, [], f"gate rules without a negative fixture: {missing}")
 
+    def test_sg_inline_invariant_is_always_active_without_a_switch(self) -> None:
+        # A base-like policy (without the managed aws_security_group tolerances, only the base
+        # default-SG tolerance) used to disable the invariant through the retired
+        # sg_inline_invariant_enabled switch. All five negatives must still fail with the rule.
+        base_like = dict(self.gate_cfg)
+        base_like["tolerated_unknowns"] = [
+            entry
+            for entry in self.gate_cfg["tolerated_unknowns"]
+            if not (
+                ".aws_security_group." in str(entry.get("address") or "")
+                and {"ingress", "egress"} <= set(entry.get("fields") or [])
+                and {"ingress", "egress"} <= set(entry.get("require_unset_arguments") or [])
+            )
+        ]
+        self.assertTrue(
+            any(
+                str(entry.get("address") or "") == "module.security_baseline.aws_default_security_group.default"
+                for entry in base_like["tolerated_unknowns"]
+            )
+        )
+        negatives = [
+            "sg-separate-rule-inline-ingress-empty",
+            "sg-separate-rule-inline-egress-empty",
+            "sg-separate-rule-inline-ingress-populated",
+            "sg-separate-rule-inline-egress-populated",
+            "sg-rule-resource-inline-empty",
+        ]
+        for name in negatives:
+            with self.subTest(variant=name):
+                result = terraform_gate.evaluate_plan(fixtures.build_plan(name), base_like)
+                self.assertIn(
+                    "SG_INLINE_WITH_SEPARATE_RULES",
+                    {item["rule"] for item in result["findings"]},
+                )
+
     def test_cloudfront_prefix_list_invariant_covers_every_rule_form(self) -> None:
         variants = {str(v["name"]): v for v in self.manifest["variants"]}
         expected = {

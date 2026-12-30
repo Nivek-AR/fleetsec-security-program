@@ -1,0 +1,196 @@
+{
+  "blocking": [],
+  "commit": "5990ec5e15647bcac2618bf1dc08c4f3461940c5",
+  "complete": true,
+  "errors": [],
+  "findings": [],
+  "generated_at": "2026-12-30T01:34:31Z",
+  "metadata": {
+    "fixture_checks": [
+      "CKV_AWS_24",
+      "CKV_AWS_25"
+    ],
+    "fixture_dir": ".github/security/fixtures/terraform",
+    "fixtures": [
+      {
+        "actual": [
+          "CKV_AWS_24"
+        ],
+        "case": "unsafe-22.tf",
+        "expected": [
+          "CKV_AWS_24"
+        ],
+        "ok": true
+      },
+      {
+        "actual": [
+          "CKV_AWS_25"
+        ],
+        "case": "unsafe-3389.tf",
+        "expected": [
+          "CKV_AWS_25"
+        ],
+        "ok": true
+      },
+      {
+        "actual": [
+          "CKV_AWS_24"
+        ],
+        "case": "unsafe-22-ipv6.tf",
+        "expected": [
+          "CKV_AWS_24"
+        ],
+        "ok": true
+      },
+      {
+        "actual": [
+          "CKV_AWS_25"
+        ],
+        "case": "unsafe-3389-ipv6.tf",
+        "expected": [
+          "CKV_AWS_25"
+        ],
+        "ok": true
+      },
+      {
+        "actual": "clean",
+        "case": "safe.tf",
+        "expected": "clean",
+        "ok": true
+      }
+    ],
+    "real_terraform": {
+      "failed": 0,
+      "inline_skips": [
+        {
+          "check_id": "CKV2_AWS_10",
+          "resource": "aws_cloudtrail.main"
+        },
+        {
+          "check_id": "CKV2_AWS_10",
+          "resource": "module.security_baseline.aws_cloudtrail.main"
+        },
+        {
+          "check_id": "CKV2_AWS_32",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV2_AWS_32",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV2_AWS_47",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV2_AWS_47",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV2_AWS_57",
+          "resource": "aws_secretsmanager_secret.auth_account_hmac_key"
+        },
+        {
+          "check_id": "CKV2_AWS_57",
+          "resource": "aws_secretsmanager_secret.jwt_signing_key"
+        },
+        {
+          "check_id": "CKV2_AWS_57",
+          "resource": "module.security_baseline.aws_secretsmanager_secret.auth_account_hmac_key"
+        },
+        {
+          "check_id": "CKV2_AWS_57",
+          "resource": "module.security_baseline.aws_secretsmanager_secret.jwt_signing_key"
+        },
+        {
+          "check_id": "CKV2_AWS_62",
+          "resource": "aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV2_AWS_62",
+          "resource": "module.security_baseline.aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_144",
+          "resource": "aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_144",
+          "resource": "module.security_baseline.aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_18",
+          "resource": "aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_18",
+          "resource": "module.security_baseline.aws_s3_bucket.logs"
+        },
+        {
+          "check_id": "CKV_AWS_252",
+          "resource": "aws_cloudtrail.main"
+        },
+        {
+          "check_id": "CKV_AWS_252",
+          "resource": "module.security_baseline.aws_cloudtrail.main"
+        },
+        {
+          "check_id": "CKV_AWS_305",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_305",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_310",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_310",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_374",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_374",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_86",
+          "resource": "aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_86",
+          "resource": "module.security_baseline.aws_cloudfront_distribution.main"
+        },
+        {
+          "check_id": "CKV_AWS_91",
+          "resource": "aws_lb.main"
+        },
+        {
+          "check_id": "CKV_AWS_91",
+          "resource": "module.security_baseline.aws_lb.main"
+        }
+      ],
+      "passed": 517,
+      "resources": 218,
+      "roots": [
+        "modules/security-baseline",
+        "infra/staging"
+      ],
+      "skipped": 28,
+      "status": "clean"
+    },
+    "real_terraform_coverage": "scanned:218",
+    "real_terraform_roots": [
+      "modules/security-baseline",
+      "infra/staging"
+    ]
+  },
+  "schema": "fleetsec.scan-report.v1",
+  "tool": "checkov",
+  "tool_version": "checkov-3.4.17"
+}

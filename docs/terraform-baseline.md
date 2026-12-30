@@ -1,6 +1,6 @@
 # Base Terraform del bloque 4a — `modules/security-baseline`
 
-Estado: 4a implementado en el PR 4a, 4b-1 en el PR 4b-1 y 4b-2a en el PR 4b-2a (entregable 03, borde parte 1: ALB, servicio ECS, proxies y certificados). 4b-2b (CloudFront, los dos web ACL de WAF con su logging y ADR-0002) queda fuera de este PR.
+Estado: 4a implementado en el PR 4a, 4b-1 en el PR 4b-1, 4b-2a en el PR 4b-2a (entregable 03, borde parte 1: ALB, servicio ECS, proxies y certificados) y 4b-2b en el PR 4b-2b (entregable 03.C, borde parte 2: CloudFront y los dos web ACL de WAF con su logging; ADR-0002 al día).
 **Sin cuenta ni credenciales AWS**: nada de este bloque se aplicó en AWS; todo lo que se verifica sin cuenta
 está listado al final.
 
@@ -15,7 +15,10 @@ FleetSec.Api.Secure, certificados ACM con validación DNS, ALB interno con HTTPS
 servicio ECS Fargate con TRUSTED_PROXY_NETWORKS/FORWARDED_HEADERS_LIMIT, invariantes del plan gate
 (prefix list de CloudFront y conflicto de reglas inline con reglas separadas en security groups),
 rechazo de gate_policy_source distinto de base en el evaluador y skip CKV_AWS_91 del ALB. 4b-2b
-(PR 4b-2): CloudFront, los dos web ACL de WAF con su logging y ADR-0002. Los access logs de ALB y
+(este PR): CloudFront con VPC origin hacia el ALB interno, web ACL de CloudFront y web ACL regional
+del ALB con sus reglas, data protection, logging y excepciones geográficas temporales, seis skips
+nuevos de Checkov, retiro del interruptor de la invariante de SG inline del gate, documentación
+(ADR-0002, ADR-0008, `docs/security-pipeline.md`, matriz de trazabilidad). Los access logs de ALB y
 CloudFront, la prueba de paridad OpenAPI-código, la prueba con dos usuarios a través de CloudFront
 real y las subredes dedicadas para el ALB son Próximos Pasos, no 4b-2b. metric filters/alarmas,
 Config, GuardDuty, Security Hub y tabla de cumplimiento son del 4c.
@@ -524,7 +527,11 @@ Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group
   Se agregó la invariante genérica `SG_INLINE_WITH_SEPARATE_RULES`: un `aws_security_group` que es
   el `security_group_id` de alguna regla separada no puede configurar `ingress` ni `egress` en
   línea, ni siquiera vacíos; la relación se resuelve por la referencia de cada regla a su SG, no
-  por la mera presencia de ambos tipos en el plan.
+  por la mera presencia de ambos tipos en el plan. En 4b-2a la invariante estaba detrás del
+  interruptor `sg_inline_invariant_enabled` (sólo se aplicaba con la política corregida, para no
+  romper fixtures base anteriores a la corrección). **El interruptor se retiró en 4b-2b:** los
+  fixtures de `main` ya están corregidos y `SG_INLINE_WITH_SEPARATE_RULES` queda siempre activa; los
+  cinco negativos siguen fallando con esa regla exacta.
 
 ### Servicio ECS y task definition
 
@@ -557,7 +564,7 @@ Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group
   `cloudfront-prefix-egress-rule-non-cloudfront-allowed`; y sus cuatro `*-misuse` negativos con
   `CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED`). Los demás contratos de ALB, certificados y servicio ECS se
   asertan en `terraform test`, no en el gate.
-- El plan offline real tiene 97 recursos y el gate queda limpio con las tolerancias nuevas de abajo.
+- El plan offline real de 4b-2a tenía 97 recursos y el gate quedaba limpio con las tolerancias nuevas de abajo.
 - Fixtures propios: **104 variantes** (10 positivas + 94 negativas) más la raíz HCL `port-variable`
   (total 105 casos). Un test falla si alguna regla definida en `terraform_gate.py` no tiene fixture
   negativo que la dispare. Las variantes nuevas de la corrección de SGs cubren PASS para un SG solo
@@ -754,7 +761,210 @@ y `aws_kms_key.secrets.arn`. En la task definition, `execution_role_arn`, `task_
 `aws_iam_role.ecs_task.arn` y los dos secretos de la app; los log groups de ECS con
 `aws_kms_key.logs.arn`.
 
+El 4b-2b agrega solo dos tolerancias nuevas, ambas de `kms_key_id` en los log groups de WAF
+(`aws_cloudwatch_log_group.waf_cloudfront` y `aws_cloudwatch_log_group.waf_alb`) con referencia
+exacta a `aws_kms_key.logs.arn`, razón y fuente (tabla en la sección 4b-2b); el plan real queda
+limpio con 109 recursos.
+
 Cualquier otro valor de seguridad desconocido (`after_unknown`) falla con `UNKNOWN_SECURITY_VALUE`.
+
+## 4b-2b — CloudFront y WAF del borde
+
+Todo en us-east-1 (región fija del módulo): el ALB, ambos web ACL, el certificado del visor y los
+dos log groups de WAF. Sin cuenta AWS ni apply: lo verificable sin cuenta está en esta sección y al
+final.
+
+### CloudFront hacia el ALB interno (VPC origin)
+
+- **`aws_cloudfront_vpc_origin.alb`** apunta al ALB interno (`arn = aws_lb.main.arn`),
+  `origin_protocol_policy = "https-only"`, `https_port = 443` y `origin_ssl_protocols`
+  `["TLSv1.2"]`. El recurso del provider exige `http_port` (registro del provider
+  `aws_cloudfront_vpc_origin`, `vpc_origin_endpoint_config`: `http_port` *Required*,
+  `https://registry.terraform.io/providers/hashicorp/aws/6.75.0/docs/resources/cloudfront_vpc_origin`);
+  se declara `http_port = 80` para satisfacer el esquema y **no abre el puerto 80**: la política de
+  protocolo es `https-only`, el ALB no tiene listener HTTP y su SG solo acepta TCP/443 desde la
+  prefix list de CloudFront.
+- **`aws_cloudfront_distribution.main`**:
+  - `aliases = [var.viewer_domain_name]`; `enabled = true`; `is_ipv6_enabled = false` (el IP set de
+    excepciones geográficas es IPv4; documentado); `web_acl_id = aws_wafv2_web_acl.cloudfront.arn`.
+  - Un solo `origin` (`origin_id = "alb"`), `domain_name = var.origin_domain_name` (cubierto por el
+    certificado del listener HTTPS del ALB) y `vpc_origin_config.vpc_origin_id =
+    aws_cloudfront_vpc_origin.alb.id`.
+  - `viewer_certificate` con `acm_certificate_arn = aws_acm_certificate_validation.viewer.certificate_arn`,
+    `ssl_support_method = "sni-only"` y `minimum_protocol_version = "TLSv1.2_2025"`
+    (`https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/secure-connections-supported-viewer-protocols-ciphers.html`).
+  - `default_cache_behavior`: `viewer_protocol_policy = "redirect-to-https"`; `allowed_methods` los
+    siete métodos (`DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST`, `PUT`; incluye `OPTIONS`
+    para el preflight) y `cached_methods = ["GET", "HEAD"]`; `cache_policy_id =
+    "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"` (CachingDisabled) y `origin_request_policy_id =
+    "b689b0a8-53d0-40ab-baf2-68738e2966ac"` (AllViewerExceptHostHeader), por ID constante y sin data
+    sources. Fuentes oficiales de los IDs: *Use managed cache policies*
+    (`https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html`,
+    CachingDisabled) y *Use managed origin request policies*
+    (`https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html`,
+    AllViewerExceptHostHeader).
+  - **Con la caché desactivada, AllViewerExceptHostHeader reenvía `Authorization`, `Origin` y los
+    encabezados de preflight** (`Access-Control-Request-Method` / `Access-Control-Request-Headers`
+    y demás headers del visor): la política incluye todos los headers del visor **excepto** `Host`,
+    todas las cookies y todas las query strings, y añade los headers de CloudFront de protocolo,
+    versión HTTP, TLS y ubicación del visor. **CloudFront envía como `Host` el nombre del origen**:
+    la misma fuente oficial indica que al quitar el `Host` del visor CloudFront agrega un nuevo
+    `Host` con el dominio del origen. **Esa política es amplia**: reenvía todos los headers, cookies
+    y query strings del visor, y **el WAF no impide que lleguen al origen**. Es una **decisión de
+    diseño** de esta pareja de políticas administradas (no una limitación de AWS), documentada en
+    B4-20 de `docs/security-pipeline.md`.
+  - `restrictions.geo_restriction` declarada explícitamente con `restriction_type = "none"`: la
+    geolocalización se aplica en la web ACL de CloudFront para poder admitir excepciones temporales
+    por IP.
+- **`aws_route53_record.viewer_alias`**: único registro de la distribución, alias `A` (sin `AAAA`)
+  de `viewer_domain_name` hacia la distribución en `hosted_zone_id`, con
+  `evaluate_target_health = false`. **Ningún registro DNS hacia el ALB ni para `origin_domain_name`**
+  (los únicos otros registros son los CNAME de validación ACM).
+
+### Web ACL de CloudFront (scope `CLOUDFRONT`)
+
+`aws_wafv2_web_acl.cloudfront`, `default_action` allow, `visibility_config` por web ACL y por regla
+con métricas y sampled requests habilitados. **Todas las reglas van inline dentro de
+`aws_wafv2_web_acl`** (no `aws_wafv2_web_acl_rule`): se acepta la limitación conocida del provider
+con reglas en línea y las prioridades son explícitas y probadas en `terraform test`. En orden:
+
+- **a) Geo (prioridad 1, `geo-block`, acción BLOCK):** `and_statement` de
+  `not_statement(geo_match_statement country_codes = ["CO", "PE", "US"])` y
+  `not_statement(ip_set_reference_statement arn = aws_wafv2_ip_set.geo_exceptions.arn)`. Bloquea si
+  la petición no viene de CO, PE o US **y** su IP no está en el IP set de excepciones.
+- **b) Rate limit (prioridad 2, `login-rate-limit`, acción BLOCK):** `rate_based_statement` con
+  `limit = 1000`, `evaluation_window_sec = 300` y `aggregate_key_type = "IP"`; `scope_down_statement`
+  con `and_statement` de `byte_match_statement` `POST` sobre `method` y `/api/v1/auth/login` sobre
+  `uri_path`, ambos `positional_constraint = "EXACTLY"` y `text_transformation NONE`.
+- **c) `AWSManagedRulesSQLiRuleSet Version_2.7` (prioridad 3, `managed-sqli`):** `override_action {
+  none {} }` y override a BLOCK, regla por regla, de las cuatro reglas `Count` de esa versión:
+  `SQLiMultibyteEscapeBypass_URIPATH`, `SQLiMultibyteEscapeBypass_QUERYARGUMENTS`,
+  `SQLiMultibyteEscapeBypass_BODY` y `SQLiMultibyteEscapeBypass_HEADER`. Versión fijada y lista de
+  reglas `Count` según *Use-case specific rule groups* (SQL database managed rule group)
+  (`https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-use-case.html`) y
+  *AWS Managed Rules changelog* (versión estática 2.7, 2026-12-17)
+  (`https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-changelog.html`).
+- **d) `AWSManagedRulesKnownBadInputsRuleSet Version_1.30` (prioridad 4,
+  `managed-known-bad-inputs`):** `override_action { none {} }` y override a BLOCK, regla por regla
+  (sin override global), de sus ocho reglas `Count`: `ApacheMod_HTTP2`, `Java4Shell_BODY`,
+  `Java4Shell_QUERYARGUMENTS`, `Java4Shell_HEADER`, `Java4Shell_AUTHORIZATION_HEADER`,
+  `Ruby2Shell_METHODOVERRIDE_HEADER`, `Ruby2Shell_MethodOverride_BODY` y
+  `Ruby2Shell_MULTIPARTMETHOD`. Fuentes: *Baseline rule groups* (Known bad inputs managed rule
+  group) (`https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-baseline.html`)
+  y el *changelog* (versión estática 1.30, 2026-12-17).
+- **e) `AWSManagedRulesCommonRuleSet Version_1.24` (prioridad 5, `managed-common-rule-set`):**
+  `override_action { none {} }` y **sin overrides**: todas las reglas vienen en Block y ninguna pasa
+  a COUNT porque ninguna bloquea una petición legítima del contrato OpenAPI con ruta y parámetro
+  concretos (revisión por regla abajo). `SizeRestrictions_BODY` y `NoUserAgent_HEADER` siempre en
+  BLOCK. Versión y acciones por regla según *Baseline rule groups* (Core rule set managed rule
+  group) y el *changelog* (versión estática 1.24, 2026-12-17).
+
+Tabla por regla de `AWSManagedRulesCommonRuleSet Version_1.24` (acción y justificación; todas en
+BLOCK, sin override):
+
+| Regla | Acción | Justificación |
+|---|---|---|
+| `NoUserAgent_HEADER` | BLOCK | Obligatoria en BLOCK; un cliente legítimo del contrato envía `User-Agent`. |
+| `UserAgent_BadBots_HEADER` | BLOCK | Firmas de bots (p. ej. `nessus`, `nmap`); ningún cliente legítimo las envía. |
+| `SizeRestrictions_QUERYSTRING` | BLOCK | Los query args del contrato (`plate`, `next`, `file`, `url`) son cortos; >2048 bytes no es legítimo. |
+| `SizeRestrictions_Cookie_HEADER` | BLOCK | Una cookie >10.240 bytes no es legítima para esta API. |
+| `SizeRestrictions_BODY` | BLOCK | Obligatoria en BLOCK; coincide con el límite Kestrel de 8192 bytes (413). |
+| `SizeRestrictions_URIPATH` | BLOCK | Las rutas del contrato son fijas y cortas; >1024 bytes no es legítimo. |
+| `EC2MetaDataSSRF_BODY` | BLOCK | Ningún cuerpo del contrato lleva la dirección de metadatos EC2. |
+| `EC2MetaDataSSRF_COOKIE` | BLOCK | Ninguna cookie del contrato lleva la dirección de metadatos EC2. |
+| `EC2MetaDataSSRF_URIPATH` | BLOCK | Las rutas del contrato no llevan la dirección de metadatos EC2. |
+| `EC2MetaDataSSRF_QUERYARGUMENTS` | BLOCK | `/api/v1/diagnostics/fetch?url=` rechaza literales IP y solo admite el host allowlisted `diag-sim`; la dirección de metadatos no es legítima. |
+| `GenericLFI_QUERYARGUMENTS` | BLOCK | `file` (regex `^[a-z0-9][a-z0-9-]*\.csv$`), `next` (ruta local) y `url` no admiten `../` legítimo. |
+| `GenericLFI_URIPATH` | BLOCK | Las rutas del contrato no tienen `../`. |
+| `GenericLFI_BODY` | BLOCK | Ningún cuerpo del contrato lleva patrones LFI legítimos. |
+| `RestrictedExtensions_URIPATH` | BLOCK | Las rutas del contrato no terminan en extensiones restringidas (`.log`, `.ini`, etc.). |
+| `RestrictedExtensions_QUERYARGUMENTS` | BLOCK | `file` debe terminar en `.csv` (extensión no restringida); el resto de query args no lleva extensiones restringidas. |
+| `GenericRFI_QUERYARGUMENTS` | BLOCK | Coincide con URLs que contienen un host IPv4; `url` en `/api/v1/diagnostics/fetch` rechaza literales IP (solo hosts allowlisted). |
+| `GenericRFI_BODY` | BLOCK | Ningún cuerpo del contrato incrusta una URL con host IPv4. |
+| `GenericRFI_URIPATH` | BLOCK | Las rutas del contrato no incrustan URLs RFI. |
+| `CrossSiteScripting_COOKIE` | BLOCK | El contrato no admite payloads XSS en cookies. |
+| `CrossSiteScripting_HEADER` | BLOCK | El contrato no admite payloads XSS en headers. |
+| `CrossSiteScripting_QUERYARGUMENTS` | BLOCK | `plate` es `^[A-Z0-9-]{3,10}$`, `file` es `.csv` allowlisted, `next` es ruta local, `url` es host allowlisted; ninguno lleva XSS legítimo. |
+| `CrossSiteScripting_BODY` | BLOCK | Ningún cuerpo del contrato (login, usuarios, XML de telemetría) lleva payloads XSS legítimos. |
+| `CrossSiteScripting_URIPATH` | BLOCK | Las rutas del contrato son fijas. |
+
+### Web ACL del ALB (scope `REGIONAL`)
+
+`aws_wafv2_web_acl.alb`, `default_action` allow, métricas y sampled requests habilitados, con las
+**mismas reglas c), d) y e)** (mismos versiones fijadas y mismos overrides por regla) y prioridades
+1..3, y asociada al ALB con `aws_wafv2_web_acl_association.alb` (`resource_arn = aws_lb.main.arn`,
+`web_acl_arn = aws_wafv2_web_acl.alb.arn`). **Sin geo ni rate limit:** ese WAF ve la IP de
+CloudFront, no la del usuario, y el ALB solo recibe tráfico de CloudFront por su SG.
+
+### Datos personales en ambos web ACL
+
+`data_protection_config` con acción `SUBSTITUTION` (`https://docs.aws.amazon.com/waf/latest/APIReference/API_DataProtection.html`)
+y `FieldToProtect` (`https://docs.aws.amazon.com/waf/latest/APIReference/API_FieldToProtect.html`):
+`SINGLE_HEADER` `authorization`, `SINGLE_HEADER` `cookie` y `SINGLE_QUERY_ARGUMENT` `plate`, `file`,
+`url`, `next`. **Solo enmascara las salidas del WAF (logs y sampled requests):** los valores siguen
+llegando al origen y **no es una sanitización de otros logs**.
+
+### Logging de ambos web ACL
+
+- Log groups **`aws-waf-logs-fleetsec-staging-cloudfront`** y
+  **`aws-waf-logs-fleetsec-staging-alb`** (`aws-waf-logs-<prefijo>-cloudfront` y
+  `aws-waf-logs-<prefijo>-alb`), prefijo obligatorio de AWS WAF
+  (`https://docs.aws.amazon.com/waf/latest/developerguide/logging-cw-logs.html`), retención 365 días y
+  cifrado con la CMK `aws_kms_key.logs` del módulo. La key policy agrega una declaración por log group
+  con `Principal = logs.us-east-1.amazonaws.com` y `ArnEquals
+  kms:EncryptionContext:aws:logs:arn` igual al ARN exacto de ese log group
+  (`https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html`).
+- `aws_wafv2_web_acl_logging_configuration` por web ACL **sin `logging_filter`**: per
+  `LoggingConfiguration` de WAFv2 (`https://docs.aws.amazon.com/waf/latest/APIReference/API_LoggingConfiguration.html`)
+  `LoggingFilter` es `Required: No`; al omitirlo no hay filtro y se registran todas las peticiones
+  inspeccionadas.
+- `aws_cloudwatch_log_resource_policy.waf_logs` explícita para `delivery.logs.amazonaws.com` con
+  `logs:CreateLogStream` y `logs:PutLogEvents`, `Resource` de los dos log groups (`<arn>:*`) y
+  condiciones `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn =
+  arn:aws:logs:us-east-1:<cuenta>:*`, forma oficial del *Log group resource policy* de CloudWatch
+  Logs (`https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-CloudWatchLogs.html#AWS-logs-infrastructure-V2-CloudWatchLogs-log-group-resource-policy`).
+- Estos logs son **telemetría de seguridad** y **no reemplazan los access logs del ALB ni de
+  CloudFront** (Próximos Pasos; B4-13 sigue como riesgo residual).
+
+### Excepciones geográficas temporales
+
+- Variable **`geo_exceptions`**: lista de objetos `{ cidr, expires, reason, owner }`, por defecto
+  vacía. Validaciones con `can()`: `cidr` IPv4 (`can(cidrnetmask(...))`) **y con prefijo /24 a
+  /32** (la estrategia es una excepción temporal por IP; un rango más amplio como `/0` o `/16`
+  desactivaría la geo-restricción para todos y se rechaza), `expires` RFC 3339 (`can(regex(...))` y
+  `can(timeadd(..., "0s"))`), `reason` y `owner` no vacíos, y vencimiento con
+  `timecmp(expires, plantimestamp()) > 0`. Terraform 1.17.3 **sí** evalúa `plantimestamp()` en la
+  validación durante el plan (probado), así que no hace falta precondition; **nunca check block**.
+  Pruebas: `accepts_valid_geo_exception` (/24), `accepts_host_geo_exception_32` (/32),
+  `rejects_geo_exception_slash_0`, `rejects_geo_exception_slash_16` y los rechazos de vencimiento,
+  formato, IPv6 y motivo/responsable vacíos.
+- `aws_wafv2_ip_set.geo_exceptions`: scope `CLOUDFRONT`, `ip_address_version = "IPV4"`,
+  `addresses = [for item in var.geo_exceptions : item.cidr]`.
+- **Impacto en VPN:** la geolocalización usa la IP de salida de la VPN; un usuario con VPN cuya
+  salida esté fuera de CO/PE/US queda bloqueado. **Estrategia:** excepción temporal por IP con
+  motivo, responsable y vencimiento, limitada a prefijos IPv4 de **/24 a /32** (por IP o, como
+  máximo, su /24). El vencimiento se controla en cada plan, pero **no retira la IP del WAF
+  desplegado por sí solo**: la retirada requiere un cambio aplicado. `AnonymousIpList` no se usa
+  porque puede bloquear a usuarios legítimos que salen por VPN, proxies o proveedores de
+  alojamiento.
+
+### Gate y Checkov (4b-2b)
+
+- **Gate:** el plan offline tiene 109 recursos y queda limpio con solo **dos tolerancias nuevas**
+  (log groups de WAF), cada una con referencia exacta, razón y fuente en `policy.json`
+  (`tolerated_unknowns[].source`). El resto de los contratos (reglas, orden, versiones, overrides,
+  acciones, scope-down, data protection, logging, asociación, distribución, certificado y alias) los
+  aserta `terraform test`. Además se **retiró el interruptor** `sg_inline_invariant_enabled` de
+  `terraform_gate.py`: `SG_INLINE_WITH_SEPARATE_RULES` queda siempre activa (ver ADR-0017).
+
+| Dirección (módulo `security_baseline`) | Campos | Referencia exacta | Razón | Fuente |
+|---|---|---|---|---|
+| `aws_cloudwatch_log_group.waf_cloudfront` | `kms_key_id` | `aws_kms_key.logs.arn` | ARN de CMK calculado al aplicar; el log group de WAF referencia la CMK de logs del mismo plan | `encrypt-log-data-kms.html` (Encrypt log data in CloudWatch Logs using AWS KMS) |
+| `aws_cloudwatch_log_group.waf_alb` | `kms_key_id` | `aws_kms_key.logs.arn` | ARN de CMK calculado al aplicar; el log group de WAF referencia la CMK de logs del mismo plan | `encrypt-log-data-kms.html` (Encrypt log data in CloudWatch Logs using AWS KMS) |
+
+- **Checkov 3.4.17:** 218 recursos reales (109 por raíz: `modules/security-baseline` e
+  `infra/staging`), 0 findings; **seis skips nuevos** autorizados en `aws_cloudfront_distribution`,
+  listados en la tabla de skips con razón, fecha, responsable y referencia. Ningún otro skip.
 
 ## Reglas del gate sobre `plan.json` (`terraform_gate.py`)
 
@@ -785,7 +995,7 @@ negativos; ver sección 4b-2a),
 `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` o
 `aws_vpc_security_group_egress_rule` no puede configurar `ingress` ni `egress` en línea, ni
 siquiera vacíos; la relación se resuelve por la referencia de cada regla y no por la mera presencia
-de ambos tipos en el plan),
+de ambos tipos en el plan; siempre activa desde 4b-2b, sin interruptor),
 `RDS_SG_HAS_RULES` (el SG de RDS no tiene reglas inline ni recursos de regla sueltos),
 `ECS_TRUST_POLICY` (la trust policy de un rol ECS solo admite `Allow`, `Principal Service ecs-tasks.amazonaws.com`, `Action sts:AssumeRole`, `StringEquals aws:SourceAccount` y `ArnLike aws:SourceArn arn:aws:ecs:<region>:<cuenta>:*`; se valida en `validate_condition_arns` para el patrón documentado y rechaza principal, acción, cuenta o ARN distintos) y `SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT` (invariante genérica: toda declaración `Allow` de una trust policy de `aws_iam_role` con `Principal` de servicio exige `StringEquals aws:SourceAccount` exacto igual a la cuenta del plan; los roles de Flow Logs, ECS y monitoreo de RDS cumplen; fixture negativo exacto). Las tres reglas de SG cubren todas las formas de declarar reglas —`aws_security_group` inline, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule` y `aws_vpc_security_group_egress_rule`—, con un fixture negativo exacto por forma para cada regla.
 
@@ -891,11 +1101,20 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 | `CKV2_AWS_10` | `aws_cloudtrail.main` | integración CloudTrail → CloudWatch Logs y metric filters son del 4c | 4c |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.jwt_signing_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.auth_account_hmac_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
-| `CKV_AWS_91` | `aws_lb.main` | aceptación de riesgo (no falso positivo): no se habilitan access logs del ALB para no almacenar URIs con datos personales (Ley 1581) y porque la ficha no los exige; el logging del WAF (4b-2b) dará telemetría de seguridad pero no reemplaza los datos operativos del ALB, que quedan como riesgo residual. Responsable Kevin Avilez, aprobado 2026-12-29. Referencia: `docs/security-pipeline.md` B4-13; Ley 1581 de 2012 | retro con access logs filtrados/redactados o cuando la ficha lo exija (B4-13 abierto como riesgo residual; access logs en Próximos Pasos, no 4b-2b) |
+| `CKV_AWS_91` | `aws_lb.main` | aceptación de riesgo (no falso positivo): no se habilitan access logs del ALB para no almacenar URIs con datos personales (Ley 1581) y porque la ficha no los exige; el logging del WAF (4b-2b) da telemetría de seguridad pero no reemplaza los datos operativos del ALB, que quedan como riesgo residual. Responsable Kevin Avilez, aprobado 2026-12-29. Referencia: `docs/security-pipeline.md` B4-13; Ley 1581 de 2012 | retro con access logs filtrados/redactados o cuando la ficha lo exija (B4-13 abierto como riesgo residual; access logs en Próximos Pasos, no 4b-2b) |
+| `CKV_AWS_86` | `aws_cloudfront_distribution.main` | aceptación de riesgo (no falso positivo): sin access logs de CloudFront para no almacenar URIs con datos personales (Ley 1581); control distinto de `CKV_AWS_91` (ALB) con la misma razón de datos personales; el logging del WAF es telemetría de seguridad y no reemplaza los access logs operativos de CloudFront (riesgo residual). Responsable Kevin Avilez, 2026-12-29. Referencia: `docs/security-pipeline.md` B4-13 y B4-20; Ley 1581 de 2012 | B4-13 abierto como riesgo residual; access logs de CloudFront en Próximos Pasos |
+| `CKV_AWS_374` | `aws_cloudfront_distribution.main` | decisión de diseño (no falso positivo): la geo se aplica en el web ACL de CloudFront (CO/PE/US) para admitir excepciones temporales por IP; la restricción de CloudFront se declara explícitamente `restriction_type = "none"`. Responsable Kevin Avilez, 2026-12-29. Referencia: `docs/terraform-baseline.md` 4b-2b; `docs/security-pipeline.md` B4-20 | no aplica (la geo vive en el WAF) |
+| `CKV_AWS_305` | `aws_cloudfront_distribution.main` | aceptación de riesgo (no falso positivo): la distribución sirve la API REST, que no tiene objeto raíz por defecto; no forma parte del contrato. Responsable Kevin Avilez, 2026-12-29. Referencia: `docs/openapi/fleetsec-openapi-v1.yaml`; `docs/terraform-baseline.md` 4b-2b | no aplica (API sin objeto raíz) |
+| `CKV_AWS_310` | `aws_cloudfront_distribution.main` | aceptación de riesgo (no falso positivo): un solo origen (el ALB interno por VPC origin) sin grupo de origin failover; el target group del ALB cubre las dos AZ app. Responsable Kevin Avilez, 2026-12-29. Referencia: `docs/terraform-baseline.md` 4b-2b | failover a un segundo origen fuera de alcance (4b-2) |
+| `CKV2_AWS_47` | `aws_cloudfront_distribution.main` | aceptación de riesgo (no falso positivo): el control exige `AWSManagedRulesAnonymousIpList` además de `AWSManagedRulesKnownBadInputsRuleSet`; `AnonymousIpList` no se usa porque puede bloquear usuarios legítimos que salen por VPN, proxies o proveedores de alojamiento, y `KnownBadInputs` sí está en el web ACL adjunto. Responsable Kevin Avilez, 2026-12-29. Referencia: `docs/terraform-baseline.md` 4b-2b; `docs/adr/0008-rate-limiting-and-client-ip.md`; `https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-ip-rep.html` | no aplica (AnonymousIpList no se usa por la estrategia VPN) |
+| `CKV2_AWS_32` | `aws_cloudfront_distribution.main` | aceptación de riesgo (no falso positivo): los headers de seguridad los emite la app (`Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options` en `src/FleetSec.Api.Secure/Program.cs`), con pruebas sobre sus respuestas (`poc/tests/secure_hardening_check.py`); las respuestas generadas por CloudFront o por el WAF, como un 403, no los llevan (riesgo residual documentado). Responsable Kevin Avilez, 2026-12-29. Referencia: `docs/terraform-baseline.md` 4b-2b; `docs/security-pipeline.md` B4-13 | respuesta de borde sin headers de la app (riesgo residual) |
 
 El skip temporal `CKV2_AWS_5` de `aws_security_group.tasks` (4b-1) **se retiró en 4b-2a**: el SG se
-adjunta al `aws_ecs_service` por `network_configuration` y Checkov pasa sin el skip; no hay otros
-skips nuevos autorizados en este PR.
+adjunta al `aws_ecs_service` por `network_configuration` y Checkov pasa sin el skip. En 4b-2a se
+agregó `CKV_AWS_91` (ALB) y en 4b-2b los seis skips nuevos autorizados de
+`aws_cloudfront_distribution` de la tabla; no hay otros skips nuevos. Los ocho skips vigentes al
+cierre de 4b-2a (cinco de 4a, `CKV2_AWS_57` en los dos secretos y `CKV_AWS_91`) se mantienen sin
+cambios; en total quedan 14.
 
 Nota de comportamiento verificado con Checkov 3.4.17: los comentarios `#checkov:skip` en Terraform
 sólo aplican cuando están **dentro** del bloque del recurso (antes del primer atributo); colocados
@@ -925,36 +1144,50 @@ antes o al final de la línea `resource` no se aplican.
   Route 53; creación real del ALB, listener, target group y servicio ECS Fargate; digest definitivo
   de la imagen (el tag inmutable `var.image_tag` sí está fijado y validado, pero no se publica ni
   despliega en AWS en este PR).
+- 4b-2b: creación real del VPC origin, la distribución de CloudFront, el registro alias `A` en
+  Route 53, los dos web ACL de WAF, el IP set de excepciones geográficas, la asociación del web ACL
+  regional al ALB, los dos log groups de WAF, las dos configuraciones de logging y la resource policy
+  de entrega; que AWS acepte la resource policy de `delivery.logs.amazonaws.com`, las asociaciones
+  WAF→CloudFront y WAF→ALB, las versiones fijadas de los managed rule groups y los overrides a
+  BLOCK; geolocalización real de IPs, aplicación real de la geo y del rate limit, y entrega real de
+  los logs de WAF.
 - **Precondición de despliegue (N/A operativo):** `viewer_domain_name` y `origin_domain_name` son
   nombres propios dentro de la zona pública de `hosted_zone_id`; `origin_domain_name` no es el
   nombre DNS que AWS genera para el ALB.
 
 
-## Backlog del Bloque 4 — condiciones del 4b-2b (fuera de este PR)
+## Cumplimiento de las condiciones del 4b-2b
 
-El borde (CloudFront, los dos web ACL de WAF con su logging y ADR-0002) queda para el PR 4b-2b. Sus
-condiciones registradas en el backlog de `docs/security-pipeline.md` (B4-20) son:
+El borde (CloudFront, los dos web ACL de WAF con su logging y ADR-0002) se implementó en este PR
+(4b-2b). Las condiciones registradas en el backlog de `docs/security-pipeline.md` (B4-20) quedan
+cumplidas:
 
-- **SQLi 2.7 y KnownBadInputs 1.30** con versiones fijadas y sus reglas `COUNT` por defecto en
-  `BLOCK`.
-- **Common Rule Set** con `COUNT` o `BLOCK` justificado por regla; `SizeRestrictions_BODY` y
-  `NoUserAgent_HEADER` en `BLOCK`.
-- **Rate limiting** de 1.000 req/5 min por IP en el login.
-- **Geo** Colombia, Perú y USA con impacto VPN y excepciones con vencimiento (validación de
-  variable, nunca check block).
-- **`data_protection_config`** en ambos web ACL (`Authorization`, `Cookie`, `plate`, `file`, `url`,
+- **SQLi 2.7 y KnownBadInputs 1.30** con versiones fijadas y sus reglas `Count` por defecto
+  sobreescritas a BLOCK regla por regla.
+- **Common Rule Set 1.24** con la tabla `COUNT`/`BLOCK` justificada por regla de la sección 4b-2b;
+  `SizeRestrictions_BODY` y `NoUserAgent_HEADER` en BLOCK.
+- **Rate limiting** de 1.000 req/300 s por IP en `POST /api/v1/auth/login`.
+- **Geo** Colombia, Perú y USA con impacto VPN y excepciones con vencimiento validado en la
+  variable (nunca check block).
+- **`data_protection_config`** en ambos web ACL (`authorization`, `cookie`, `plate`, `file`, `url`,
   `next`) con las reglas dentro de `aws_wafv2_web_acl`.
-- **Logging de ambos web ACL** que conserve todas las peticiones.
+- **Logging de ambos web ACL** que conserva todas las peticiones (sin `logging_filter`).
 - **Excepciones de Checkov previstas** `CKV_AWS_86`, `CKV_AWS_374`, `CKV_AWS_305`, `CKV_AWS_310`,
-  `CKV2_AWS_47` y `CKV2_AWS_32`, cada una con su razón.
-- **Origin request policy** con `Authorization` y `Origin`, `OPTIONS` permitido.
+  `CKV2_AWS_47` y `CKV2_AWS_32`, cada una con razón, fecha, responsable y referencia; ningún otro
+  skip.
+- **Pareja de políticas administradas** CachingDisabled (`4135ea2d-6df8-44a3-9df3-4b5a84be39ad`) +
+  AllViewerExceptHostHeader (`b689b0a8-53d0-40ab-baf2-68738e2966ac`) por ID constante, con
+  `Authorization`, `Origin` y encabezados de preflight reenviados y `OPTIONS` permitido,
+  documentada como decisión de diseño (no como limitación de AWS).
 - **B4-13 sigue abierto como riesgo residual (Próximos Pasos, no 4b-2b):** el ALB no tiene access
-  logs (skip `CKV_AWS_91` aceptado como riesgo residual); el logging del WAF dará telemetría de
-  seguridad pero no reemplaza los datos operativos del ALB.
+  logs (skip `CKV_AWS_91`) y CloudFront tampoco (skip `CKV_AWS_86`); el logging del WAF es
+  telemetría de seguridad y no reemplaza los datos operativos del ALB ni de CloudFront.
 
 ### Próximos pasos fuera de la ficha
 
-- Access logs del ALB y de CloudFront.
+- Access logs del ALB y de CloudFront (B4-13).
+- Matriz de ruta + método + autenticación + query strings de la OpenAPI contra la configuración de
+  CloudFront (B4-18).
 - Prueba de paridad OpenAPI-código.
 - Prueba de dos usuarios a través de CloudFront real.
 - Subredes dedicadas para el ALB.

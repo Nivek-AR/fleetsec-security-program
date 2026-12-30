@@ -1,7 +1,8 @@
 # ADR-0008 — Rate limiting por capas y resolución de IP del cliente detrás de proxies
 
 - **Estado:** aceptado (ronda de revisión de bloques 1-2); topología AWS del ALB implementada en 4b-2a
-- **Fecha:** 2026-12-24 (actualizado 2026-12-29 en 4b-2a)
+  y WAF del borde (dos web ACL, geo, rate limit y logging) implementado en 4b-2b
+- **Fecha:** 2026-12-24 (actualizado 2026-12-29 en 4b-2a y 4b-2b)
 - **Decisores:** Kevin Avilez (candidato)
 
 ## Contexto
@@ -54,7 +55,45 @@ Orden: **CloudFront → ALB interno → ECS Fargate**. El ALB es el proxy inmedi
   alternativa documentada si VPC Origins no está disponible en la cuenta/plan (ADR-0004).
 - **WAF:** la regla de rate limit por IP (1000 req/5 min en login) es complementaria en el borde;
   **no detiene un ataque distribuido** con muchas IPs contra una misma cuenta. Por eso existe la
-  capa por cuenta en la aplicación. El WAF y su logging van en 4b-2b.
+  capa por cuenta en la aplicación. El WAF y su logging se implementaron en 4b-2b (ver sección
+  "WAF en el borde").
+
+### WAF en el borde (implementado en 4b-2b)
+
+- **Dos web ACL en us-east-1:** `fleetsec-staging-cloudfront` (scope `CLOUDFRONT`, asociada a la
+  distribución por `web_acl_id`) y `fleetsec-staging-alb` (scope `REGIONAL`, asociada al ALB con
+  `aws_wafv2_web_acl_association`). Reglas inline dentro de `aws_wafv2_web_acl` (no
+  `aws_wafv2_web_acl_rule`), con prioridades explícitas y probadas.
+- **Web ACL de CloudFront, en orden:** (1) geo: bloquea si la petición no viene de CO, PE o US y su
+  IP no está en el IP set de excepciones temporales; (2) rate limit: 1.000 peticiones por 300 s
+  agregado por IP, scope-down a `POST` con URI exacta `/api/v1/auth/login`, acción BLOCK;
+  (3) `AWSManagedRulesSQLiRuleSet Version_2.7`; (4) `AWSManagedRulesKnownBadInputsRuleSet
+  Version_1.30`; (5) `AWSManagedRulesCommonRuleSet Version_1.24`. Las reglas `Count` de SQLi 2.7
+  (cuatro `SQLiMultibyteEscapeBypass_*`) y de KnownBadInputs 1.30 (ocho) se sobreescriben a BLOCK
+  regla por regla, sin override global; CommonRuleSet queda sin overrides (todas en Block; ver
+  tabla por regla en `docs/terraform-baseline.md`).
+- **Web ACL del ALB:** solo los tres managed rule groups con los mismos overrides. **Sin geo ni
+  rate limit**: ese WAF ve la IP de CloudFront, no la del usuario, y el ALB solo recibe tráfico de
+  CloudFront por su security group (la geo y el rate limit por IP de usuario viven en la web ACL
+  de CloudFront).
+- **Geo y VPN:** la geolocalización usa la IP de salida de la VPN; un usuario con VPN cuya salida
+  esté fuera de CO/PE/US queda bloqueado salvo que su IP esté en la lista de excepciones
+  temporales (`geo_exceptions`: CIDR IPv4 de /24 a /32 —la excepción es por IP y un rango más
+  amplio como /0 o /16 desactivaría la geo-restricción para todos—, expira RFC 3339, motivo,
+  responsable). El vencimiento se controla en cada plan (`timecmp(expira, plantimestamp()) > 0`),
+  pero no retira la IP del WAF desplegado por sí solo: la retirada requiere un cambio aplicado.
+  `AnonymousIpList` no se usa porque puede bloquear a usuarios legítimos que salen por VPN, proxies
+  o proveedores de alojamiento.
+- **Datos personales:** `data_protection_config` con `SUBSTITUTION` para los headers `authorization`
+  y `cookie` y los query args `plate`, `file`, `url` y `next`. Solo enmascara las salidas del WAF
+  (logs y sampled requests); los valores siguen llegando al origen y no es una sanitización de
+  otros logs.
+- **Logging:** log groups `aws-waf-logs-<prefijo>-cloudfront` y `aws-waf-logs-<prefijo>-alb`
+  cifrados con la CMK de logs del módulo (contexto de cifrado de cada ARN exacto), retención 365
+  días, `aws_wafv2_web_acl_logging_configuration` sin `logging_filter` (registra todas las
+  peticiones inspeccionadas) y `aws_cloudwatch_log_resource_policy` explícita para
+  `delivery.logs.amazonaws.com` con `aws:SourceAccount` y `aws:SourceArn`. Es telemetría de
+  seguridad y **no reemplaza los access logs del ALB ni de CloudFront** (Próximos Pasos).
 
 ## Decisión — capas de rate limiting
 

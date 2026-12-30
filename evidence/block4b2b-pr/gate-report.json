@@ -1,0 +1,1556 @@
+{
+  "blocking": [],
+  "commit": "5990ec5e15647bcac2618bf1dc08c4f3461940c5",
+  "complete": true,
+  "errors": [],
+  "findings": [],
+  "generated_at": "2026-12-30T01:37:48Z",
+  "metadata": {
+    "checkov_port_variable": {
+      "errors": [],
+      "failed_checks": [],
+      "raw_output": "{\n    \"check_type\": \"terraform\",\n    \"results\": {\n        \"failed_checks\": []\n    },\n    \"summary\": {\n        \"passed\": 2,\n        \"failed\": 0,\n        \"skipped\": 0,\n        \"parsing_errors\": 0,\n        \"resource_count\": 1,\n        \"checkov_version\": \"3.4.17\"\n    }\n}\n",
+      "returncode": 0,
+      "stderr": "",
+      "summary": {
+        "checkov_version": "3.4.17",
+        "failed": 0,
+        "parsing_errors": 0,
+        "passed": 2,
+        "resource_count": 1,
+        "skipped": 0
+      }
+    },
+    "fixtures": [
+      {
+        "actual_rules": [],
+        "case": "positive",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "complete 4a baseline plan passes every gate rule",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "positive-exception-order",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "exception resources and policy resources in reversed order still match one-to-one",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "case": "port-22-literal",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "match": "exact",
+        "note": "literal port 22 open to 0.0.0.0/0",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "case": "port-variable",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "match": "exact",
+        "note": "plan resolves var.ssh_port=22; Checkov 3.4.17 misses it",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "case": "sg-open-ipv6",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "match": "exact",
+        "note": "IPv6 ::/0 ingress on 22",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "DEFAULT_SG_HAS_RULES"
+        ],
+        "case": "default-sg-rules",
+        "expect": "fail",
+        "expected_rules": [
+          "DEFAULT_SG_HAS_RULES"
+        ],
+        "match": "exact",
+        "note": "default security group with rules",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NACL_DATA_HAS_RULES"
+        ],
+        "case": "nacl-data-rules",
+        "expect": "fail",
+        "expected_rules": [
+          "NACL_DATA_HAS_RULES"
+        ],
+        "match": "exact",
+        "note": "data tier NACL with an allow rule",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "wildcard-action",
+        "expect": "fail",
+        "expected_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Action s3:* outside the exception list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "wildcard-resource",
+        "expect": "fail",
+        "expected_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Resource * in an IAM policy remains a wildcard outside the exception list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ADMINISTRATOR_ACCESS"
+        ],
+        "case": "administrator-access",
+        "expect": "fail",
+        "expected_rules": [
+          "ADMINISTRATOR_ACCESS"
+        ],
+        "match": "exact",
+        "note": "AdministratorAccess attached",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "KEY_POLICY_WILDCARD_PRINCIPAL"
+        ],
+        "case": "key-policy-wildcard-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "KEY_POLICY_WILDCARD_PRINCIPAL"
+        ],
+        "match": "exact",
+        "note": "key policy Principal AWS * (blocked in all policies)",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "key-policy-wildcard-action",
+        "expect": "fail",
+        "expected_rules": [
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "unauthorized wildcard Action kms:Create* in the s3 key policy; Resource \"*\" alone is KMS key semantics and not a wildcard",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "UNKNOWN_SECURITY_VALUE"
+        ],
+        "case": "unknown-security-value",
+        "expect": "fail",
+        "expected_rules": [
+          "UNKNOWN_SECURITY_VALUE"
+        ],
+        "match": "exact",
+        "note": "security group rules unknown at plan without tolerance",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "PASSWORD_POLICY_WEAK"
+        ],
+        "case": "password-policy-weak",
+        "expect": "fail",
+        "expected_rules": [
+          "PASSWORD_POLICY_WEAK"
+        ],
+        "match": "exact",
+        "note": "max_password_age 365 instead of 90",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "PUBLIC_ACCESS_BLOCK_INCOMPLETE"
+        ],
+        "case": "bpa-flag",
+        "expect": "fail",
+        "expected_rules": [
+          "PUBLIC_ACCESS_BLOCK_INCOMPLETE"
+        ],
+        "match": "exact",
+        "note": "bucket public access block flag false",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "KMS_ROTATION_DISABLED"
+        ],
+        "case": "kms-rotation",
+        "expect": "fail",
+        "expected_rules": [
+          "KMS_ROTATION_DISABLED"
+        ],
+        "match": "exact",
+        "note": "key rotation disabled",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "case": "igw-route-app",
+        "expect": "fail",
+        "expected_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "match": "exact",
+        "note": "internet route attached to app route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "FLOW_LOGS_MISSING"
+        ],
+        "case": "flow-logs-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "FLOW_LOGS_MISSING"
+        ],
+        "match": "exact",
+        "note": "S3 flow log missing",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_TLS_DENY_MISSING",
+          "WILDCARD_EXCEPTION_MISMATCH"
+        ],
+        "case": "tls-deny-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_TLS_DENY_MISSING",
+          "WILDCARD_EXCEPTION_MISMATCH"
+        ],
+        "match": "exact",
+        "note": "TLS deny statement removed; the deny wildcard exception becomes unused",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDTRAIL_HARDENING"
+        ],
+        "case": "cloudtrail-multi-region-false",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDTRAIL_HARDENING"
+        ],
+        "match": "exact",
+        "note": "trail not multi-region",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ROUTE_TABLE_ASSOCIATION_MISMATCH"
+        ],
+        "case": "subnet-app-public-table",
+        "expect": "fail",
+        "expected_rules": [
+          "ROUTE_TABLE_ASSOCIATION_MISMATCH"
+        ],
+        "match": "exact",
+        "note": "app subnet associated with the public route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ROUTE_TABLE_ASSOCIATION_DUPLICATE",
+          "ROUTE_TABLE_ASSOCIATION_MISSING"
+        ],
+        "case": "association-cross-index",
+        "expect": "fail",
+        "expected_rules": [
+          "ROUTE_TABLE_ASSOCIATION_DUPLICATE",
+          "ROUTE_TABLE_ASSOCIATION_MISSING"
+        ],
+        "match": "exact",
+        "note": "count association resolves crossed explicit index [1], duplicating one subnet and omitting another",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "case": "route-block-app",
+        "expect": "fail",
+        "expected_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "match": "exact",
+        "note": "inline route block in the app route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "case": "route-aws-route-data",
+        "expect": "fail",
+        "expected_rules": [
+          "IGW_ROUTE_NOT_PUBLIC",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "match": "exact",
+        "note": "explicit aws_route targeting the data route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NAT_NOT_ALLOWED",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "case": "route-nat-app",
+        "expect": "fail",
+        "expected_rules": [
+          "NAT_NOT_ALLOWED",
+          "ROUTE_IN_PRIVATE_TABLE"
+        ],
+        "match": "exact",
+        "note": "route to a NAT gateway in the app route table: NAT is prohibited and private tables have no explicit routes",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ROUTE_TABLE_ASSOCIATION_MISSING"
+        ],
+        "case": "subnet-data-missing-association",
+        "expect": "fail",
+        "expected_rules": [
+          "ROUTE_TABLE_ASSOCIATION_MISSING"
+        ],
+        "match": "exact",
+        "note": "data subnet [1] without an explicit route table association",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NACL_DATA_MISSING"
+        ],
+        "case": "data-nacl-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "NACL_DATA_MISSING"
+        ],
+        "match": "exact",
+        "note": "data tier NACL absent",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NACL_DATA_ASSOCIATION_MISMATCH"
+        ],
+        "case": "data-nacl-missing-subnet",
+        "expect": "fail",
+        "expected_rules": [
+          "NACL_DATA_ASSOCIATION_MISMATCH"
+        ],
+        "match": "exact",
+        "note": "data tier NACL missing data subnet [1]",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NACL_DATA_WRONG_ASSOCIATION"
+        ],
+        "case": "data-subnet-other-nacl",
+        "expect": "fail",
+        "expected_rules": [
+          "NACL_DATA_WRONG_ASSOCIATION"
+        ],
+        "match": "exact",
+        "note": "data subnet associated with another NACL through aws_network_acl_association",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "DEFAULT_SG_MISSING"
+        ],
+        "case": "vpc-without-default-sg",
+        "expect": "fail",
+        "expected_rules": [
+          "DEFAULT_SG_MISSING"
+        ],
+        "match": "exact",
+        "note": "VPC without aws_default_security_group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_VERSIONING_MISSING"
+        ],
+        "case": "second-bucket-missing-control",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_VERSIONING_MISSING"
+        ],
+        "match": "exact",
+        "note": "second bucket without versioning control",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDTRAIL_HARDENING"
+        ],
+        "case": "cloudtrail-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDTRAIL_HARDENING"
+        ],
+        "match": "exact",
+        "note": "CloudTrail absent",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED",
+          "WILDCARD_EXCEPTION_MISMATCH",
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "exception-condition-other-account",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED",
+          "WILDCARD_EXCEPTION_MISMATCH",
+          "WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "delivery statement with another aws:SourceAccount: exact statement context fails (H-19) and the wildcard exception becomes unused",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING"
+        ],
+        "case": "key-policy-missing-describe",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDTRAIL_KEY_POLICY_DESCRIBE_MISSING"
+        ],
+        "match": "exact",
+        "note": "CloudTrail key policy without DescribeKey (no wildcard exception remains for key-policy Resource \"*\")",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NON_CREATE_ACTION"
+        ],
+        "case": "plan-non-create-action",
+        "expect": "fail",
+        "expected_rules": [
+          "NON_CREATE_ACTION"
+        ],
+        "match": "exact",
+        "note": "plan with an action other than create",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_SSE_MISSING"
+        ],
+        "case": "s3-sse-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_SSE_MISSING"
+        ],
+        "match": "exact",
+        "note": "bucket without SSE-KMS configuration related by reference",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_OBJECT_LOCK_MISSING"
+        ],
+        "case": "s3-object-lock-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_OBJECT_LOCK_MISSING"
+        ],
+        "match": "exact",
+        "note": "bucket without Object Lock COMPLIANCE configuration related by reference",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_LIFECYCLE_MISSING"
+        ],
+        "case": "s3-lifecycle-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_LIFECYCLE_MISSING"
+        ],
+        "match": "exact",
+        "note": "bucket without Enabled 180-day GLACIER lifecycle related by reference",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "S3_BUCKET_MISSING"
+        ],
+        "case": "s3-bucket-missing",
+        "expect": "fail",
+        "expected_rules": [
+          "S3_BUCKET_MISSING"
+        ],
+        "match": "exact",
+        "note": "no aws_s3_bucket in plan",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "policy-unparseable",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "IAM policy document is not valid JSON",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "WILDCARD_PRINCIPAL"
+        ],
+        "case": "wildcard-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "WILDCARD_PRINCIPAL"
+        ],
+        "match": "exact",
+        "note": "Allow statement with Principal * in an IAM policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_CONDITION_MISMATCH"
+        ],
+        "case": "arn-condition-mismatch",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_CONDITION_MISMATCH"
+        ],
+        "match": "exact",
+        "note": "condition ARN in another region than the plan",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "arn-wildcard-not-allowed",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "condition ARN wildcard outside the two documented Flow Logs/vended-log patterns",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "FLOW_LOGS_TRUST_POLICY",
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+        ],
+        "case": "flow-logs-trust-policy",
+        "expect": "fail",
+        "expected_rules": [
+          "FLOW_LOGS_TRUST_POLICY",
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+        ],
+        "match": "exact",
+        "note": "Flow Logs trust policy without aws:SourceAccount: wildcard context and generic service-principal SourceAccount invariant both fail",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "DEFAULT_SG_DUPLICATE"
+        ],
+        "case": "default-sg-duplicate",
+        "expect": "fail",
+        "expected_rules": [
+          "DEFAULT_SG_DUPLICATE"
+        ],
+        "match": "exact",
+        "note": "two aws_default_security_group resources linked to the same VPC",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "RELATION_UNRESOLVED"
+        ],
+        "case": "relation-unresolved",
+        "expect": "fail",
+        "expected_rules": [
+          "RELATION_UNRESOLVED"
+        ],
+        "match": "exact",
+        "note": "plan instance with no configuration resource to resolve relations",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SUBNET_TIER_COVERAGE"
+        ],
+        "case": "subnet-tier-coverage",
+        "expect": "fail",
+        "expected_rules": [
+          "SUBNET_TIER_COVERAGE"
+        ],
+        "match": "exact",
+        "note": "data tier subnets collapse to one Availability Zone ID",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "positive-not-elements",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "Deny with NotAction/NotResource in an IAM policy, Deny with NotPrincipal in a bucket policy, and a single-object Statement are accepted",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "logs-pattern-iam-policy",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "arn:aws:logs:<region>:<account>:* pattern inside an unrelated IAM policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "logs-pattern-other-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "logs delivery pattern in a key policy statement with another service principal",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "FLOW_LOGS_TRUST_POLICY"
+        ],
+        "case": "flow-logs-trust-other-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "FLOW_LOGS_TRUST_POLICY"
+        ],
+        "match": "exact",
+        "note": "vpc-flow-log/* in trust policy with a principal other than vpc-flow-logs.amazonaws.com",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "delivery-source-account-extra",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "delivery statement aws:SourceAccount has an additional account value",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "delivery-extra-condition",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "delivery statement has an extra condition operator",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "delivery-invalid-action",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "delivery key policy statement has an action outside the published kms set",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "delivery-key-policy-resource",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "delivery key policy statement uses a concrete Resource instead of \"*\" key-policy semantics",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "case": "bucket-acl-extra-condition",
+        "expect": "fail",
+        "expected_rules": [
+          "ARN_WILDCARD_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "bucket ACL delivery statement has an extra condition operator",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_ACTION_NOT_ALLOWED"
+        ],
+        "case": "not-action-allow",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_ACTION_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Allow statement with NotAction in an IAM policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_RESOURCE_NOT_ALLOWED"
+        ],
+        "case": "not-resource-allow",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_RESOURCE_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Allow statement with NotResource in an IAM policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "not-principal-allow",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Allow statement with NotPrincipal is invalid per AWS",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "mutually-exclusive-action",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Action and NotAction in the same statement",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "mutually-exclusive-resource",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Resource and NotResource in the same statement",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "mutually-exclusive-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Principal and NotPrincipal in the same statement",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "case": "not-principal-deny-identity",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Deny NotPrincipal in an IAM identity policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "case": "not-principal-deny-trust",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Deny NotPrincipal in a role trust policy",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "case": "not-principal-deny-key-policy",
+        "expect": "fail",
+        "expected_rules": [
+          "NOT_PRINCIPAL_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "Deny NotPrincipal in a KMS key policy (not a documented compatible resource-based type)",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "statement-non-object-element",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Statement list mixes a valid object with a non-object element; invalid element is never skipped",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "statement-empty-list",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Statement is an empty list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "case": "statement-not-object",
+        "expect": "fail",
+        "expected_rules": [
+          "POLICY_UNPARSEABLE"
+        ],
+        "match": "exact",
+        "note": "Statement is a string instead of object or list of objects",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "case": "sg-rule-cidr",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "standalone SG rule with a non-open CIDR instead of a security group or approved prefix list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "case": "sg-rule-target-not-sg",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "SG rule referenced_security_group_id points to a VPC endpoint instead of a security group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "case": "sg-rule-prefix-list-not-approved",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "SG rule prefix_list_id points to an interface endpoint instead of an approved gateway endpoint",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "NAT_NOT_ALLOWED"
+        ],
+        "case": "nat-gateway",
+        "expect": "fail",
+        "expected_rules": [
+          "NAT_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "NAT gateway present in the plan",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP"
+        ],
+        "case": "gateway-endpoint-public-route-table",
+        "expect": "fail",
+        "expected_rules": [
+          "GATEWAY_ENDPOINT_ROUTE_TABLE_NOT_APP"
+        ],
+        "match": "exact",
+        "note": "gateway endpoint associated with the public route table instead of the app route table",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "RDS_SG_HAS_RULES"
+        ],
+        "case": "rds-sg-with-rules",
+        "expect": "fail",
+        "expected_rules": [
+          "RDS_SG_HAS_RULES"
+        ],
+        "match": "exact",
+        "note": "RDS security group with an ingress rule",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ECS_TRUST_POLICY"
+        ],
+        "case": "ecs-trust-other-principal",
+        "expect": "fail",
+        "expected_rules": [
+          "ECS_TRUST_POLICY"
+        ],
+        "match": "exact",
+        "note": "ECS task trust policy with a different service principal",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ECS_TRUST_POLICY",
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+        ],
+        "case": "ecs-trust-other-account",
+        "expect": "fail",
+        "expected_rules": [
+          "ECS_TRUST_POLICY",
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+        ],
+        "match": "exact",
+        "note": "ECS task trust policy with a different aws:SourceAccount: ECS context and generic service-principal SourceAccount invariant both fail",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ECS_TRUST_POLICY"
+        ],
+        "case": "ecs-trust-other-action",
+        "expect": "fail",
+        "expected_rules": [
+          "ECS_TRUST_POLICY"
+        ],
+        "match": "exact",
+        "note": "ECS task trust policy with a different action",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "ECS_TRUST_POLICY"
+        ],
+        "case": "ecs-trust-other-arn",
+        "expect": "fail",
+        "expected_rules": [
+          "ECS_TRUST_POLICY"
+        ],
+        "match": "exact",
+        "note": "ECS task trust policy with a non-wildcard cluster ARN instead of the documented arn:aws:ecs:<region>:<account>:*",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+        ],
+        "case": "service-trust-missing-source-account",
+        "expect": "fail",
+        "expected_rules": [
+          "SERVICE_PRINCIPAL_TRUST_SOURCE_ACCOUNT"
+        ],
+        "match": "exact",
+        "note": "service-principal trust policy without exact StringEquals aws:SourceAccount",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "case": "sg-rule-inline-cidr",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "inline aws_security_group ingress rule with a non-open CIDR instead of a security group or approved prefix list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "case": "sg-rule-inline-target-not-sg",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "inline aws_security_group rule security_groups references a gateway endpoint instead of a security group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "case": "sg-rule-inline-prefix-list-not-approved",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "inline aws_security_group rule prefix_list_ids references an interface endpoint instead of an approved gateway endpoint",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "case": "sg-rule-resource-cidr",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "aws_security_group_rule with a non-open CIDR instead of a security group or approved prefix list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "case": "sg-rule-resource-target-not-sg",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "aws_security_group_rule source_security_group_id references a gateway endpoint instead of a security group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "case": "sg-rule-resource-prefix-list-not-approved",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "aws_security_group_rule prefix_list_ids references an interface endpoint instead of an approved gateway endpoint",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "case": "sg-rule-ingress-cidr",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_CIDR_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "aws_vpc_security_group_ingress_rule with a non-open CIDR instead of a security group or approved prefix list",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "case": "sg-rule-ingress-target-not-sg",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_TARGET_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "aws_vpc_security_group_ingress_rule referenced_security_group_id points to a gateway endpoint instead of a security group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "case": "sg-rule-ingress-prefix-list-not-approved",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_RULE_PREFIX_LIST_NOT_APPROVED"
+        ],
+        "match": "exact",
+        "note": "aws_vpc_security_group_ingress_rule prefix_list_id points to an interface endpoint instead of an approved gateway endpoint",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "cloudfront-prefix-inline-allowed",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "inline aws_security_group ingress TCP/443 from the CloudFront prefix list on the ALB security group is allowed",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "cloudfront-prefix-sg-rule-allowed",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "aws_security_group_rule ingress TCP/443 from the CloudFront prefix list on the ALB security group is allowed",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "cloudfront-prefix-ingress-rule-allowed",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "aws_vpc_security_group_ingress_rule TCP/443 from the CloudFront prefix list on the ALB security group is allowed",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "cloudfront-prefix-egress-rule-non-cloudfront-allowed",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "egress rule form stays valid for approved gateway prefix lists; only the CloudFront prefix list is restricted",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+        ],
+        "case": "cloudfront-prefix-inline-misuse",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "inline aws_security_group uses the CloudFront prefix list outside the ALB security group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+        ],
+        "case": "cloudfront-prefix-sg-rule-misuse",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "aws_security_group_rule uses the CloudFront prefix list on the tasks security group instead of the ALB security group",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+        ],
+        "case": "cloudfront-prefix-ingress-rule-misuse",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "aws_vpc_security_group_ingress_rule uses the CloudFront prefix list on a port other than TCP/443",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+        ],
+        "case": "cloudfront-prefix-egress-rule-misuse",
+        "expect": "fail",
+        "expected_rules": [
+          "CLOUDFRONT_PREFIX_LIST_NOT_ALLOWED"
+        ],
+        "match": "exact",
+        "note": "aws_vpc_security_group_egress_rule uses the CloudFront prefix list as egress",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "sg-separate-rules-only-pass",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "security group with only separate rule resources and no inline ingress or egress",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "sg-no-rules-pass",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "security group without rules and without inline ingress or egress",
+        "ok": true
+      },
+      {
+        "actual_rules": [],
+        "case": "sg-inline-empty-other-sg-pass",
+        "expect": "pass",
+        "expected_rules": [],
+        "match": "exact",
+        "note": "security group with inline empty ingress/egress whose separate rules belong to other security groups",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-separate-rule-inline-ingress-empty",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by a separate rule with inline ingress = []",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-separate-rule-inline-egress-empty",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by a separate rule with inline egress = []",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-separate-rule-inline-ingress-populated",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by a separate rule with populated inline ingress",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-separate-rule-inline-egress-populated",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by a separate rule with populated inline egress",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "case": "sg-rule-resource-inline-empty",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_INLINE_WITH_SEPARATE_RULES"
+        ],
+        "match": "exact",
+        "note": "security group referenced by aws_security_group_rule with inline empty ingress",
+        "ok": true
+      },
+      {
+        "actual_rules": [
+          "CLOUDTRAIL_HARDENING",
+          "DEFAULT_SG_MISSING",
+          "FLOW_LOGS_MISSING",
+          "KMS_ROTATION_DISABLED",
+          "PASSWORD_POLICY_WEAK",
+          "PUBLIC_ACCESS_BLOCK_INCOMPLETE",
+          "S3_BUCKET_MISSING",
+          "SG_OPEN_WORLD",
+          "SUBNET_TIER_COVERAGE",
+          "WILDCARD_EXCEPTION_MISMATCH"
+        ],
+        "case": "hcl-port-variable",
+        "expect": "fail",
+        "expected_rules": [
+          "SG_OPEN_WORLD"
+        ],
+        "match": "contains",
+        "note": "committed HCL root planned offline in CI; Checkov 3.4.17 reports zero failed checks for it",
+        "ok": true
+      }
+    ],
+    "gate_policy_source": "base",
+    "mode": "plan",
+    "policy_additions": {
+      "tolerated_unknowns": [
+        {
+          "address": "module.security_baseline.aws_cloudwatch_log_group.waf_cloudfront",
+          "allow_reference": "aws_kms_key.logs.arn",
+          "fields": [
+            "kms_key_id"
+          ],
+          "reason": "CMK ARN is computed at apply; the WAF CloudFront log group references aws_kms_key.logs.arn created in the same plan.",
+          "source": {
+            "section": "Encrypt log data in CloudWatch Logs using AWS KMS",
+            "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html"
+          }
+        },
+        {
+          "address": "module.security_baseline.aws_cloudwatch_log_group.waf_alb",
+          "allow_reference": "aws_kms_key.logs.arn",
+          "fields": [
+            "kms_key_id"
+          ],
+          "reason": "CMK ARN is computed at apply; the WAF ALB log group references aws_kms_key.logs.arn created in the same plan.",
+          "source": {
+            "section": "Encrypt log data in CloudWatch Logs using AWS KMS",
+            "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html"
+          }
+        }
+      ],
+      "wildcard_exceptions": []
+    },
+    "policy_source": "base-trusted-with-candidate-additions",
+    "resources_by_type": {
+      "aws_acm_certificate": 2,
+      "aws_acm_certificate_validation": 2,
+      "aws_cloudfront_distribution": 1,
+      "aws_cloudfront_vpc_origin": 1,
+      "aws_cloudtrail": 1,
+      "aws_cloudwatch_log_group": 6,
+      "aws_cloudwatch_log_resource_policy": 1,
+      "aws_db_instance": 1,
+      "aws_db_parameter_group": 1,
+      "aws_db_subnet_group": 1,
+      "aws_default_security_group": 1,
+      "aws_dynamodb_table": 1,
+      "aws_ecr_repository": 1,
+      "aws_ecs_cluster": 1,
+      "aws_ecs_service": 1,
+      "aws_ecs_task_definition": 1,
+      "aws_flow_log": 2,
+      "aws_iam_account_password_policy": 1,
+      "aws_iam_role": 4,
+      "aws_iam_role_policy": 4,
+      "aws_iam_role_policy_attachment": 1,
+      "aws_internet_gateway": 1,
+      "aws_kms_alias": 7,
+      "aws_kms_key": 7,
+      "aws_lb": 1,
+      "aws_lb_listener": 1,
+      "aws_lb_target_group": 1,
+      "aws_network_acl": 1,
+      "aws_route": 1,
+      "aws_route53_record": 3,
+      "aws_route_table": 3,
+      "aws_route_table_association": 6,
+      "aws_s3_account_public_access_block": 1,
+      "aws_s3_bucket": 1,
+      "aws_s3_bucket_lifecycle_configuration": 1,
+      "aws_s3_bucket_object_lock_configuration": 1,
+      "aws_s3_bucket_ownership_controls": 1,
+      "aws_s3_bucket_policy": 1,
+      "aws_s3_bucket_public_access_block": 1,
+      "aws_s3_bucket_server_side_encryption_configuration": 1,
+      "aws_s3_bucket_versioning": 1,
+      "aws_secretsmanager_secret": 2,
+      "aws_secretsmanager_secret_rotation": 1,
+      "aws_security_group": 4,
+      "aws_subnet": 6,
+      "aws_vpc": 1,
+      "aws_vpc_endpoint": 6,
+      "aws_vpc_security_group_egress_rule": 4,
+      "aws_vpc_security_group_ingress_rule": 3,
+      "aws_wafv2_ip_set": 1,
+      "aws_wafv2_web_acl": 2,
+      "aws_wafv2_web_acl_association": 1,
+      "aws_wafv2_web_acl_logging_configuration": 2
+    },
+    "resources_checked": 109,
+    "status": "clean",
+    "tolerated_unknowns_used": [
+      "module.security_baseline.aws_acm_certificate_validation.origin#certificate_arn",
+      "module.security_baseline.aws_acm_certificate_validation.origin#validation_record_fqdns",
+      "module.security_baseline.aws_acm_certificate_validation.viewer#certificate_arn",
+      "module.security_baseline.aws_acm_certificate_validation.viewer#validation_record_fqdns",
+      "module.security_baseline.aws_cloudtrail.main#kms_key_id",
+      "module.security_baseline.aws_cloudwatch_log_group.ecs_app#kms_key_id",
+      "module.security_baseline.aws_cloudwatch_log_group.ecs_exec#kms_key_id",
+      "module.security_baseline.aws_cloudwatch_log_group.flow_logs#kms_key_id",
+      "module.security_baseline.aws_cloudwatch_log_group.rds_postgresql#kms_key_id",
+      "module.security_baseline.aws_cloudwatch_log_group.waf_alb#kms_key_id",
+      "module.security_baseline.aws_cloudwatch_log_group.waf_cloudfront#kms_key_id",
+      "module.security_baseline.aws_db_instance.main#kms_key_id",
+      "module.security_baseline.aws_db_instance.main#master_user_secret_kms_key_id",
+      "module.security_baseline.aws_db_instance.main#monitoring_role_arn",
+      "module.security_baseline.aws_db_instance.main#performance_insights_kms_key_id",
+      "module.security_baseline.aws_db_instance.main#vpc_security_group_ids",
+      "module.security_baseline.aws_db_subnet_group.data#subnet_ids",
+      "module.security_baseline.aws_default_security_group.default#egress",
+      "module.security_baseline.aws_default_security_group.default#ingress",
+      "module.security_baseline.aws_dynamodb_table.rate_limits#server_side_encryption",
+      "module.security_baseline.aws_ecr_repository.api#encryption_configuration",
+      "module.security_baseline.aws_ecs_service.app#cluster",
+      "module.security_baseline.aws_ecs_service.app#load_balancer",
+      "module.security_baseline.aws_ecs_service.app#network_configuration",
+      "module.security_baseline.aws_ecs_service.app#task_definition",
+      "module.security_baseline.aws_ecs_task_definition.app#container_definitions",
+      "module.security_baseline.aws_ecs_task_definition.app#execution_role_arn",
+      "module.security_baseline.aws_ecs_task_definition.app#task_role_arn",
+      "module.security_baseline.aws_iam_role.ecs_execution#managed_policy_arns",
+      "module.security_baseline.aws_iam_role.ecs_task#managed_policy_arns",
+      "module.security_baseline.aws_iam_role.flow_logs#managed_policy_arns",
+      "module.security_baseline.aws_iam_role.rds_monitoring#managed_policy_arns",
+      "module.security_baseline.aws_iam_role_policy.ecs_execution_secrets#policy",
+      "module.security_baseline.aws_lb.main#security_groups",
+      "module.security_baseline.aws_lb.main#subnets",
+      "module.security_baseline.aws_lb_listener.https#certificate_arn",
+      "module.security_baseline.aws_lb_listener.https#default_action",
+      "module.security_baseline.aws_lb_listener.https#load_balancer_arn",
+      "module.security_baseline.aws_lb_target_group.app#vpc_id",
+      "module.security_baseline.aws_network_acl.data#egress",
+      "module.security_baseline.aws_network_acl.data#ingress",
+      "module.security_baseline.aws_route53_record.origin_validation#name",
+      "module.security_baseline.aws_route53_record.origin_validation#records",
+      "module.security_baseline.aws_route53_record.origin_validation#type",
+      "module.security_baseline.aws_route53_record.viewer_validation#name",
+      "module.security_baseline.aws_route53_record.viewer_validation#records",
+      "module.security_baseline.aws_route53_record.viewer_validation#type",
+      "module.security_baseline.aws_s3_bucket_server_side_encryption_configuration.logs#rule",
+      "module.security_baseline.aws_secretsmanager_secret.auth_account_hmac_key#kms_key_id",
+      "module.security_baseline.aws_secretsmanager_secret.jwt_signing_key#kms_key_id",
+      "module.security_baseline.aws_secretsmanager_secret_rotation.rds_master#secret_id",
+      "module.security_baseline.aws_security_group.alb#egress",
+      "module.security_baseline.aws_security_group.alb#ingress",
+      "module.security_baseline.aws_security_group.endpoints#egress",
+      "module.security_baseline.aws_security_group.endpoints#ingress",
+      "module.security_baseline.aws_security_group.tasks#egress",
+      "module.security_baseline.aws_security_group.tasks#ingress",
+      "module.security_baseline.aws_vpc_security_group_egress_rule.alb_to_tasks_http#referenced_security_group_id",
+      "module.security_baseline.aws_vpc_security_group_egress_rule.alb_to_tasks_http#security_group_id",
+      "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway#prefix_list_id",
+      "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_dynamodb_gateway#security_group_id",
+      "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_endpoints_https#referenced_security_group_id",
+      "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_endpoints_https#security_group_id",
+      "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_s3_gateway#prefix_list_id",
+      "module.security_baseline.aws_vpc_security_group_egress_rule.tasks_to_s3_gateway#security_group_id",
+      "module.security_baseline.aws_vpc_security_group_ingress_rule.alb_https_from_cloudfront#security_group_id",
+      "module.security_baseline.aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks#referenced_security_group_id",
+      "module.security_baseline.aws_vpc_security_group_ingress_rule.endpoints_https_from_tasks#security_group_id",
+      "module.security_baseline.aws_vpc_security_group_ingress_rule.tasks_http_from_alb#referenced_security_group_id",
+      "module.security_baseline.aws_vpc_security_group_ingress_rule.tasks_http_from_alb#security_group_id"
+    ],
+    "wildcard_exceptions_used": {
+      "iam-ecs-ecr-authorization-token": 1,
+      "iam-ecs-log-streams": 1,
+      "iam-flow-logs-describe-groups": 1,
+      "iam-flow-logs-log-streams": 1,
+      "kms-key-administration": 2,
+      "kms-key-administration-4b": 5,
+      "s3-cloudtrail-write": 1,
+      "s3-deny-insecure-transport": 1,
+      "s3-vended-logs-delivery-write": 1
+    }
+  },
+  "schema": "fleetsec.scan-report.v1",
+  "tool": "terraform-gate",
+  "tool_version": "terraform-gate-1"
+}

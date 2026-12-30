@@ -1102,6 +1102,30 @@
           "egress"
         ],
         "reason": "The tasks security group omits inline ingress/egress blocks (defect inherited from 4b-1) so separate aws_vpc_security_group_*_rule resources own its ingress and egress rules; the provider computes the empty rule sets (hashicorp/aws 6.75.0 aws_security_group)."
+      },
+      {
+        "address": "module.security_baseline.aws_cloudwatch_log_group.waf_cloudfront",
+        "fields": [
+          "kms_key_id"
+        ],
+        "reason": "CMK ARN is computed at apply; the WAF CloudFront log group references aws_kms_key.logs.arn created in the same plan.",
+        "allow_reference": "aws_kms_key.logs.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+          "section": "Encrypt log data in CloudWatch Logs using AWS KMS"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_cloudwatch_log_group.waf_alb",
+        "fields": [
+          "kms_key_id"
+        ],
+        "reason": "CMK ARN is computed at apply; the WAF ALB log group references aws_kms_key.logs.arn created in the same plan.",
+        "allow_reference": "aws_kms_key.logs.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+          "section": "Encrypt log data in CloudWatch Logs using AWS KMS"
+        }
       }
     ]
   }

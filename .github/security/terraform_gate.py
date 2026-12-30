@@ -1083,36 +1083,6 @@ def validate_condition_arns(
                         f"ARN wildcard is not admitted in conditions: {value}",
                     )
 
-def sg_inline_invariant_enabled(gate_cfg: dict) -> bool:
-    """Keep the corrected 4b-2a SG invariant active for policies that configure the corrected SGs.
-
-    Legacy base fixtures from before the 4b-2a correction still describe the old inline-empty
-    representation; the trusted base policy used by the base-rule regression harness has the
-    base default-SG tolerance but no managed aws_security_group unknown-argument tolerance,
-    while the corrected policy adds the three managed-SG tolerances.
-    """
-    tolerances = gate_cfg.get("tolerated_unknowns") if isinstance(gate_cfg, dict) else None
-    if not isinstance(tolerances, list):
-        return True
-    if any(
-        isinstance(entry, dict)
-        and ".aws_security_group." in str(entry.get("address") or "")
-        and {"ingress", "egress"} <= {str(field) for field in entry.get("fields") or []}
-        and {"ingress", "egress"} <= {str(field) for field in entry.get("require_unset_arguments") or []}
-        for entry in tolerances
-    ):
-        return True
-    has_base_default_sg_tolerance = any(
-        isinstance(entry, dict)
-        and str(entry.get("address") or "") == "module.security_baseline.aws_default_security_group.default"
-        and {"ingress", "egress"} <= {str(field) for field in entry.get("fields") or []}
-        and {"ingress", "egress"} <= {str(field) for field in entry.get("require_unset_arguments") or []}
-        and "Provider computes the default security group rules" in str(entry.get("reason") or "")
-        for entry in tolerances
-    )
-    return not has_base_default_sg_tolerance
-
-
 def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
     findings: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -1950,22 +1920,21 @@ def evaluate_plan(plan: dict, gate_cfg: dict) -> dict[str, Any]:
             sg_addr = resolver.single(rule, "security_group_id", required=False)
             if sg_addr is not None:
                 sg_rule_owners[sg_addr].append(rule.address)
-    if sg_inline_invariant_enabled(gate_cfg):
-        for sg_addr in sorted(sg_rule_owners):
-            sg = model.instances.get(sg_addr)
-            if sg is None or sg.type != "aws_security_group":
-                continue
-            expressions = (sg.config or {}).get("expressions") or {}
-            inline_configured = "ingress" in expressions or "egress" in expressions
-            inline_present = bool(sg.after.get("ingress")) or bool(sg.after.get("egress"))
-            if inline_configured or inline_present:
-                add(
-                    "SG_INLINE_WITH_SEPARATE_RULES",
-                    sg.address,
-                    "aws_security_group is the security_group_id of separate rule resources and must not "
-                    "configure inline ingress or egress, even empty: "
-                    + ", ".join(sorted(sg_rule_owners[sg_addr])),
-                )
+    for sg_addr in sorted(sg_rule_owners):
+        sg = model.instances.get(sg_addr)
+        if sg is None or sg.type != "aws_security_group":
+            continue
+        expressions = (sg.config or {}).get("expressions") or {}
+        inline_configured = "ingress" in expressions or "egress" in expressions
+        inline_present = bool(sg.after.get("ingress")) or bool(sg.after.get("egress"))
+        if inline_configured or inline_present:
+            add(
+                "SG_INLINE_WITH_SEPARATE_RULES",
+                sg.address,
+                "aws_security_group is the security_group_id of separate rule resources and must not "
+                "configure inline ingress or egress, even empty: "
+                + ", ".join(sorted(sg_rule_owners[sg_addr])),
+            )
 
     # ---- RDS security groups must have no rules -------------------------------------------
     rds_sg_addresses: set[str] = set()

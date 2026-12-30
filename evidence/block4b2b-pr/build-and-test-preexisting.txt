@@ -1,0 +1,36 @@
+Pre-existing build-and-test failure in test_watchdog (not caused by PR 4b-2b) — resolved in PR #47
+
+History:
+  CI run 52644071867 (pull_request, head 2ddc691d68e70ffd1906178ad5e4ee74045451b9):
+    job build-and-test: failure; "Ran 335 tests" / "FAILED (failures=46)"; all 46 failure entries
+    (17 test methods, with their subtests) are in test_watchdog.RealWatchdogRunFixtureTests
+    (damaged/incomplete watchdog run record cases).
+    The other 12 jobs were success, including terraform, checkov and policy-evaluator.
+    security-policy status on that head: failure "blocked: build-and-test failed (never skipped)".
+
+  Reproduced locally on a clean tree of origin/main (700b1fa3fd17659785aac88f099b7a2f723edafb):
+    python -m unittest discover -s .github/security/tests -p 'test_watchdog.py'
+    -> Ran 140 tests / FAILED (failures=46)
+
+Cause (pre-existing, clock-dependent test):
+  .github/security/fixtures/watchdog_run_52151666408.json (the recorded run) has
+  created_at = 2026-12-27T18:21:37Z.
+  publish_policy.list_validated_watchdog_runs() lists runs through list_watchdog_runs(),
+  which drops completed runs created before now - inventory window.
+  watchdog_inventory_window_hours(policy) = 24 (max_lifetime_hours) + 5*330/60 (max chunks) + 2
+  (margin) = 53.5 h, so the fixture left the window at 2026-12-29T23:51:37Z.
+  RealWatchdogRunFixtureTests (test_watchdog.py) called list_validated_watchdog_runs without a
+  fixed now (utcnow()), so from that instant the damaged fixture was filtered out and the
+  "run_identity_incomplete" assertions failed.
+  CI on the base commit ran at 2026-12-29T21:45Z (before the boundary) and passed.
+
+Resolution (separate PR #47, merged into main as 753d4346508bded25710569392bda1364fa633af):
+  PR #47 (commit d03e68c) pins every clock read in RealWatchdogRunFixtureTests to the single
+  fixed instant 2026-12-27T19:00:00Z (mock.patch.object on common.utcnow and publish_policy.utcnow
+  restored with addCleanup, plus self.start_now and self.clock). No production code was changed:
+  publish_policy.py, the watchdog, the policy (53.5 h window) and the recorded fixture are
+  untouched.
+  Resolution evidence: PR #47 Security Scan run 52651402621 (13/13 jobs success, build-and-test
+  included) and Security Policy Publisher run 52651696039 (security-policy status success
+  "security gate passed" on d03e68c).
+  This branch merges main at 753d434 in merge commit b70d9c7.
