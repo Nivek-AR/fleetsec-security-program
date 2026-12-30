@@ -1,0 +1,28 @@
+title: CloudTrail DeleteTrail attempt (including denied attempts)
+id: c5c70674-d96b-47c4-b8b8-89081458543d
+status: test
+description: >-
+  Detects any cloudtrail:DeleteTrail call, whether it succeeds or is denied
+  (for example by an SCP). The selection intentionally does not filter on
+  errorCode so denied anti-forensics attempts are included. The ATT&CK tag uses
+  the technique id validated by sigma-cli 4.2.0 bundled data (T1685.002); the
+  v14.1 mapping in docs/incident-response/mitre-attack.md verifies T1562.008.
+references:
+  - https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_DeleteTrail.html
+  - https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-record-contents.html
+author: FleetSec Security
+date: 2026-12-30
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: cloudtrail.amazonaws.com
+    eventName: DeleteTrail
+  condition: selection
+falsepositives:
+  - Authorized decommissioning or migration of a CloudTrail trail with an approved change ticket
+level: critical
+tags:
+  - attack.defense-impairment
+  - attack.t1685.002

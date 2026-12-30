@@ -1,0 +1,38 @@
+title: FleetSec API SQL Injection indicator telemetry in query-string values
+id: 5707dee0-dd66-4815-8569-a06046e6560f
+status: test
+description: >-
+  Detects the structured security event emitted by FleetSec.Api.Secure when a
+  query-string parameter value on an /api/v1 route contains an SQL Injection
+  indicator from the fixed documented list. The application logs only the
+  constant indicator id (UNION_SELECT, QUOTE_BOOLEAN, SQL_COMMENT,
+  STACKED_QUERY, SLEEP_CALL, INFORMATION_SCHEMA), the endpoint route template
+  and the normalized parameter name; it never logs the value or matched
+  fragment. Log format is the JSON console output (Category, EventId, Message).
+references:
+  - https://owasp.org/www-community/attacks/SQL_Injection
+  - https://sigmahq.io/sigma-specification/specification/sigma-rules-specification.html
+author: FleetSec Security
+date: 2026-12-30
+logsource:
+  product: fleetsec
+  service: api
+detection:
+  selection:
+    Category: FleetSec.Security.SqlInjection
+    EventId: 9001
+  keywords:
+    - 'indicator=UNION_SELECT'
+    - 'indicator=QUOTE_BOOLEAN'
+    - 'indicator=SQL_COMMENT'
+    - 'indicator=STACKED_QUERY'
+    - 'indicator=SLEEP_CALL'
+    - 'indicator=INFORMATION_SCHEMA'
+  condition: selection and keywords
+falsepositives:
+  - Security tests or authorized DAST scans that intentionally send SQL Injection payloads
+  - Legitimate query values that contain strings such as two consecutive hyphens
+level: high
+tags:
+  - attack.initial-access
+  - attack.t1190

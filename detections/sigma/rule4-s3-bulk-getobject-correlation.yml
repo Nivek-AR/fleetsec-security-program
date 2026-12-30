@@ -1,0 +1,31 @@
+title: Bulk S3 GetObject by the same IAM user on the same bucket
+id: c1877175-1a70-4973-b59d-a238973b01dc
+status: test
+description: >-
+  Correlates the base S3 GetObject rule (event_count > 100 in 5 minutes)
+  grouped by the real CloudTrail fields userIdentity.arn (IAM user ARN) and
+  requestParameters.bucketName (bucket). Requires CloudTrail S3 data events,
+  which the Terraform in this repository does not enable: telemetry GAP, not a
+  deployed detection.
+references:
+  - https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-data-events-with-cloudtrail.html
+  - https://sigmahq.io/sigma-specification/specification/sigma-correlation-rules-specification.html
+author: FleetSec Security
+date: 2026-12-30
+tags:
+  - attack.collection
+  - attack.exfiltration
+  - attack.t1530
+level: high
+falsepositives:
+  - Legitimate bulk downloads, backups, analytics exports and batch jobs
+correlation:
+  type: event_count
+  rules:
+    - 42e9b8d7-acd4-4579-a93f-5cbde16bd335
+  group-by:
+    - userIdentity.arn
+    - requestParameters.bucketName
+  timespan: 5m
+  condition:
+    gt: 100
