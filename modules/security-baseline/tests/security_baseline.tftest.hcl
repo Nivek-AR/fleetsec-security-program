@@ -191,6 +191,25 @@ variables {
   origin_domain_name         = "origin.fleetsec.example.test"
   cloudfront_prefix_list_id  = "pl-0a1b2c3d4e5f67890"
   security_alert_email       = "security-alerts@example.com"
+  guardduty_regions = [
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-south-1",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-north-1",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "sa-east-1",
+    "us-east-1",
+    "us-east-2",
+    "us-west-1",
+    "us-west-2",
+  ]
 }
 
 # ---- IAM password policy (14 / 90 / 24) -------------------------------------------------------
@@ -3079,4 +3098,243 @@ run "securityhub_account_and_standards" {
     )
     error_message = "Security Hub must subscribe to FSBP v1.0.0 and CIS AWS Foundations Benchmark v1.4.0 by official ARN"
   }
+}
+
+# ---- Block 4c: GuardDuty across Regions and EventBridge HIGH+ alerting -----------------------
+
+run "guardduty_detectors_and_features_all_regions" {
+  command = apply
+
+  assert {
+    condition = (
+      length(aws_guardduty_detector.main) == 17 &&
+      jsonencode(sort(keys(aws_guardduty_detector.main))) == jsonencode(sort([
+        "ap-northeast-1",
+        "ap-northeast-2",
+        "ap-northeast-3",
+        "ap-south-1",
+        "ap-southeast-1",
+        "ap-southeast-2",
+        "ca-central-1",
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3",
+        "sa-east-1",
+        "us-east-1",
+        "us-east-2",
+        "us-west-1",
+        "us-west-2",
+      ]))
+    )
+    error_message = "GuardDuty must have one detector in each of the 17 explicit commercial Regions"
+  }
+  assert {
+    condition = alltrue([
+      for region in keys(aws_guardduty_detector.main) : (
+        aws_guardduty_detector.main[region].region == region &&
+        aws_guardduty_detector.main[region].enable == true &&
+        aws_guardduty_detector.main[region].finding_publishing_frequency == "FIFTEEN_MINUTES" &&
+        try(length(aws_guardduty_detector.main[region].datasources), 0) == 0
+      )
+    ])
+    error_message = "every detector must be enabled with FIFTEEN_MINUTES publishing and no deprecated datasources block"
+  }
+  assert {
+    condition = (
+      length(aws_guardduty_detector_feature.s3_protection) == 17 &&
+      length(aws_guardduty_detector_feature.malware_protection) == 17 &&
+      jsonencode(sort(keys(aws_guardduty_detector_feature.s3_protection))) == jsonencode(sort(keys(aws_guardduty_detector.main))) &&
+      jsonencode(sort(keys(aws_guardduty_detector_feature.malware_protection))) == jsonencode(sort(keys(aws_guardduty_detector.main)))
+    )
+    error_message = "each of the 17 Regions must have both GuardDuty feature resources"
+  }
+  assert {
+    condition = alltrue([
+      for region in keys(aws_guardduty_detector_feature.s3_protection) : (
+        aws_guardduty_detector_feature.s3_protection[region].region == region &&
+        aws_guardduty_detector_feature.s3_protection[region].name == "S3_DATA_EVENTS" &&
+        aws_guardduty_detector_feature.s3_protection[region].status == "ENABLED" &&
+        aws_guardduty_detector_feature.s3_protection[region].detector_id != null
+      )
+    ])
+    error_message = "S3_DATA_EVENTS must be ENABLED in every one of the 17 Regions"
+  }
+  assert {
+    condition = alltrue([
+      for region in keys(aws_guardduty_detector_feature.malware_protection) : (
+        aws_guardduty_detector_feature.malware_protection[region].region == region &&
+        aws_guardduty_detector_feature.malware_protection[region].name == "EBS_MALWARE_PROTECTION" &&
+        aws_guardduty_detector_feature.malware_protection[region].status == "ENABLED" &&
+        aws_guardduty_detector_feature.malware_protection[region].detector_id != null
+      )
+    ])
+    error_message = "EBS_MALWARE_PROTECTION must be ENABLED in every one of the 17 Regions"
+  }
+}
+
+run "guardduty_high_findings_eventbridge_forwarding" {
+  command = apply
+
+  assert {
+    condition = (
+      length(aws_cloudwatch_event_rule.guardduty_forward) == 16 &&
+      length(aws_cloudwatch_event_target.guardduty_forward) == 16 &&
+      !contains(keys(aws_cloudwatch_event_rule.guardduty_forward), "us-east-1") &&
+      length([for region in keys(aws_cloudwatch_event_rule.guardduty_forward) : region if region == "us-east-1"]) == 0
+    )
+    error_message = "forwarding rules must exist only in the 16 Regions other than us-east-1"
+  }
+  assert {
+    condition = alltrue([
+      for region in keys(aws_cloudwatch_event_rule.guardduty_forward) : (
+        aws_cloudwatch_event_rule.guardduty_forward[region].region == region &&
+        aws_cloudwatch_event_rule.guardduty_forward[region].name == "fleetsec-staging-guardduty-high-forward" &&
+        aws_cloudwatch_event_rule.guardduty_forward[region].state == "ENABLED" &&
+        jsondecode(aws_cloudwatch_event_rule.guardduty_forward[region].event_pattern).source == ["aws.guardduty"] &&
+        jsondecode(aws_cloudwatch_event_rule.guardduty_forward[region].event_pattern)["detail-type"] == ["GuardDuty Finding"] &&
+        jsondecode(aws_cloudwatch_event_rule.guardduty_forward[region].event_pattern).detail.severity[0].numeric == [">=", 7]
+      )
+    ])
+    error_message = "each forwarding rule must match aws.guardduty GuardDuty Finding severity >= 7"
+  }
+  assert {
+    condition = alltrue([
+      for region in keys(aws_cloudwatch_event_target.guardduty_forward) : (
+        aws_cloudwatch_event_target.guardduty_forward[region].region == region &&
+        aws_cloudwatch_event_target.guardduty_forward[region].rule == "fleetsec-staging-guardduty-high-forward" &&
+        aws_cloudwatch_event_target.guardduty_forward[region].arn == "arn:aws:events:us-east-1:111122223333:event-bus/default" &&
+        aws_cloudwatch_event_target.guardduty_forward[region].role_arn == "arn:aws:iam::111122223333:role/fleetsec-staging-guardduty-events-forward"
+      )
+    ])
+    error_message = "each forwarding target must point to the us-east-1 default event bus with the shared role"
+  }
+}
+
+run "guardduty_central_rule_and_sns_target" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_cloudwatch_event_rule.guardduty_central.region == "us-east-1" &&
+      aws_cloudwatch_event_rule.guardduty_central.name == "fleetsec-staging-guardduty-high-alerts" &&
+      aws_cloudwatch_event_rule.guardduty_central.state == "ENABLED" &&
+      jsondecode(aws_cloudwatch_event_rule.guardduty_central.event_pattern).source == ["aws.guardduty"] &&
+      jsondecode(aws_cloudwatch_event_rule.guardduty_central.event_pattern)["detail-type"] == ["GuardDuty Finding"] &&
+      jsondecode(aws_cloudwatch_event_rule.guardduty_central.event_pattern).detail.severity[0].numeric == [">=", 7]
+    )
+    error_message = "the single central rule in us-east-1 must match local and forwarded HIGH+ GuardDuty findings"
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_event_target.guardduty_central.region == "us-east-1" &&
+      aws_cloudwatch_event_target.guardduty_central.rule == "fleetsec-staging-guardduty-high-alerts" &&
+      aws_cloudwatch_event_target.guardduty_central.arn == "arn:aws:sns:us-east-1:111122223333:fleetsec-staging-security-alerts" &&
+      try(aws_cloudwatch_event_target.guardduty_central.role_arn, null) == null
+    )
+    error_message = "the central rule target must publish to the security alerts topic using the topic resource policy"
+  }
+}
+
+run "guardduty_eventbridge_role_trust_and_policy" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_iam_role.guardduty_forward.name == "fleetsec-staging-guardduty-events-forward" &&
+      one([
+        for s in jsondecode(aws_iam_role.guardduty_forward.assume_role_policy).Statement : s.Principal.Service
+      ]) == "events.amazonaws.com" &&
+      one([
+        for s in jsondecode(aws_iam_role.guardduty_forward.assume_role_policy).Statement : s.Action
+      ]) == "sts:AssumeRole" &&
+      one([
+        for s in jsondecode(aws_iam_role.guardduty_forward.assume_role_policy).Statement : s.Condition.StringEquals["aws:SourceAccount"]
+      ]) == "111122223333"
+    )
+    error_message = "EventBridge forwarding role trust must allow events.amazonaws.com to assume it with aws:SourceAccount"
+  }
+  assert {
+    condition = (
+      jsonencode(sort(one([
+        for s in jsondecode(aws_iam_role.guardduty_forward.assume_role_policy).Statement : s.Condition.ArnEquals["aws:SourceArn"]
+        ]))) == jsonencode(sort([
+        "arn:aws:events:ap-northeast-1:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:ap-northeast-2:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:ap-northeast-3:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:ap-south-1:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:ap-southeast-1:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:ap-southeast-2:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:ca-central-1:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:eu-central-1:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:eu-north-1:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:eu-west-1:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:eu-west-2:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:eu-west-3:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:sa-east-1:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:us-east-2:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:us-west-1:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+        "arn:aws:events:us-west-2:111122223333:rule/fleetsec-staging-guardduty-high-forward",
+      ])) &&
+      alltrue([
+        for arn in one([
+          for s in jsondecode(aws_iam_role.guardduty_forward.assume_role_policy).Statement : s.Condition.ArnEquals["aws:SourceArn"]
+        ]) : !strcontains(arn, "*")
+      ])
+    )
+    error_message = "trust SourceArn must list exactly the 16 exact forwarding rule ARNs without wildcards"
+  }
+  assert {
+    condition = (
+      length(jsondecode(aws_iam_role_policy.guardduty_forward.policy).Statement) == 1 &&
+      one([
+        for s in jsondecode(aws_iam_role_policy.guardduty_forward.policy).Statement : s.Action
+      ]) == ["events:PutEvents"] &&
+      one([
+        for s in jsondecode(aws_iam_role_policy.guardduty_forward.policy).Statement : s.Resource
+      ]) == "arn:aws:events:us-east-1:111122223333:event-bus/default"
+    )
+    error_message = "EventBridge forwarding role policy must allow only events:PutEvents on the exact us-east-1 default bus ARN"
+  }
+}
+
+run "rejects_invalid_guardduty_region_code" {
+  command = plan
+
+  variables {
+    guardduty_regions = ["us-east-1", "not-a-region"]
+  }
+
+  expect_failures = [var.guardduty_regions]
+}
+
+run "rejects_duplicate_guardduty_regions" {
+  command = plan
+
+  variables {
+    guardduty_regions = ["us-east-1", "us-east-1"]
+  }
+
+  expect_failures = [var.guardduty_regions]
+}
+
+run "rejects_opt_in_guardduty_region" {
+  command = plan
+
+  variables {
+    guardduty_regions = ["us-east-1", "af-south-1"]
+  }
+
+  expect_failures = [var.guardduty_regions]
+}
+
+run "rejects_guardduty_regions_without_module_region" {
+  command = plan
+
+  variables {
+    guardduty_regions = ["us-east-2"]
+  }
+
+  expect_failures = [var.guardduty_regions]
 }

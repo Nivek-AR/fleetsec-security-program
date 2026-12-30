@@ -83,6 +83,16 @@ class TerraformStaticControlsTests(unittest.TestCase):
         for required in ("Accepted risk", "Kevin Avilez", "2026-12-29", "B4-03"):
             self.assertIn(required, skip_line)
 
+    def test_no_event_bus_policy_and_no_deprecated_guardduty_datasources(self) -> None:
+        sources = module_sources()
+        self.assertNotIn("aws_cloudwatch_event_bus_policy", sources)
+        guardduty = (MODULE_DIR / "guardduty.tf").read_text(encoding="utf-8")
+        code = "\n".join(line.split("#", 1)[0] for line in guardduty.splitlines())
+        self.assertNotIn("datasources", code)
+        self.assertIn("S3_DATA_EVENTS", code)
+        self.assertIn("EBS_MALWARE_PROTECTION", code)
+        self.assertIn('finding_publishing_frequency = "FIFTEEN_MINUTES"', code)
+
 
 if __name__ == "__main__":
     unittest.main()
