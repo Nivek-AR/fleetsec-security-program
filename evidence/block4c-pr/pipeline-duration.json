@@ -13,8 +13,8 @@
   "security_policy_published_at": "2026-12-30T16:20:47Z",
   "security_policy_state": "success",
   "security_policy_description": "security gate passed",
-  "duration_seconds": 332.0,
-  "duration_minutes": 5.53,
+  "duration_seconds": 358.0,
+  "duration_minutes": 5.97,
   "jobs": [
     {
       "name": "checkov",
@@ -80,6 +80,26 @@
       "name": "policy-evaluator",
       "conclusion": "success",
       "duration_seconds": 7.0
+    }
+  ],
+  "publisher_job_id": 163401864307,
+  "publisher_job_started_at": "2026-12-30T16:20:44Z",
+  "publisher_job_completed_at": "2026-12-30T16:20:49Z",
+  "publisher_jobs": [
+    {
+      "name": "evaluate",
+      "conclusion": "success",
+      "duration_seconds": 9.0
+    },
+    {
+      "name": "publish-status",
+      "conclusion": "success",
+      "duration_seconds": 5.0
+    },
+    {
+      "name": "dispatch-watchdog",
+      "conclusion": "skipped",
+      "duration_seconds": 0.0
     }
   ]
 }
