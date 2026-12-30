@@ -111,9 +111,11 @@ código real y la salida completa.
    raíces declaradas; clasificación por ejecución en hallazgos / sin hallazgos / error (código de
    salida inesperado, JSON ausente o incompleto, errores de parseo o timeout nunca dan verde);
    fixtures con conjunto exacto de checks esperados; se elimina `allow_deferred_real_terraform` y
-   `evaluate_core` rechaza `DEFERRED`. Los ocho skips inline vigentes (cinco de 4a, `CKV2_AWS_57` en
-   los dos secretos y `CKV_AWS_91` en el ALB; `CKV2_AWS_5` se retiró en 4b-2a) están justificados en
-   el código y listados en `docs/terraform-baseline.md`.
+   `evaluate_core` rechaza `DEFERRED`. Los 14 skips inline vigentes (cinco de 4a, `CKV2_AWS_57` en
+   los dos secretos, `CKV_AWS_91` en el ALB y los seis nuevos de 4b-2b en
+   `aws_cloudfront_distribution`: `CKV_AWS_86`, `CKV_AWS_374`, `CKV_AWS_305`, `CKV_AWS_310`,
+   `CKV2_AWS_47` y `CKV2_AWS_32`; `CKV2_AWS_5` se retiró en 4b-2a) están justificados en el código
+   y listados en `docs/terraform-baseline.md`.
 6. **Artefactos con retención limitada (14 días), nunca en Git:** `terraform-report` (reporte del
    gate, requerido), `terraform-plan-artifacts` (`plan.tfplan`, `plan.json`, resumen del plan sin
    valores, salida de `validate` y de `terraform test`) y `terraform-gate-fixtures`; el job `checkov`

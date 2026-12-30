@@ -1,7 +1,9 @@
 # ADR-0002 — Acceso de GitHub Actions a AWS por OIDC, sin claves de larga duración
 
-- **Estado:** aceptado (bloque 1); implementación en bloques 3-5
-- **Fecha:** 2026-12-24
+- **Estado:** aceptado (bloque 1); implementación en bloques 3-5. En el bloque 4 (4b-2b) la
+  decisión OIDC se mantiene, pero como la ficha no exige una cuenta AWS real el proveedor OIDC, el
+  rol IAM y el environment de GitHub no se crean: **N/A operativo y Próximos Pasos**.
+- **Fecha:** 2026-12-24 (actualizado 2026-12-29 en 4b-2b)
 - **Decisores:** Kevin Avilez (candidato)
 
 ## Contexto
@@ -42,7 +44,11 @@ problema que la prueba pide evitar.
 ## Consecuencias
 
 - El rol IAM, el OIDC provider y el environment de GitHub se crean una vez en la fase de red/OIDC
-  (bloque 5) y se documentan con su trust policy exacta.
+  (bloque 5) y se documentan con su trust policy exacta. **Estado en el bloque 4 (4b-2b):** la
+  decisión OIDC se mantiene sin cambios y el pipeline de los bloques 3-4 corre sin credenciales
+  AWS; como la ficha no exige cuenta AWS real, los tres objetos (proveedor OIDC, rol IAM y
+  environment protegido) no se crean en este bloque y quedan como **N/A operativo** y en
+  **Próximos Pasos** (bloque 5).
 - Si el environment protegido no está disponible en el plan gratuito de GitHub para repos públicos, se
   usa un environment sin reviewers pero con `deployment branches` limitado a `main` y se declara.
 - Los PR creados con `GITHUB_TOKEN` no disparan workflows automáticamente; la verificación del
