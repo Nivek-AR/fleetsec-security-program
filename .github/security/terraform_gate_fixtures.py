@@ -399,6 +399,21 @@ def logs_key_policy() -> dict[str, Any]:
                 "Resource": "*",
                 "Condition": {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": CLOUDTRAIL_LOG_GROUP_ARN}},
             },
+        ],
+    }
+
+
+def alerts_key_policy() -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "KeyAdministration4c",
+                "Effect": "Allow",
+                "Principal": {"AWS": ROOT_ARN},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
             {
                 "Sid": "AllowCloudWatchAlarmsSnsPublish",
                 "Effect": "Allow",
@@ -835,6 +850,17 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         },
         {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
         {"policy": {"references": ["local.logs_key_policy"]}},
+    )
+    add(
+        "aws_kms_key.alerts",
+        "aws_kms_key",
+        {
+            "enable_key_rotation": True,
+            "deletion_window_in_days": 30,
+            "policy": json.dumps(alerts_key_policy(), sort_keys=True),
+        },
+        {"arn": True, "id": True, "key_id": True, "multi_region": True, "rotation_period_in_days": True},
+        {"policy": {"references": ["local.alerts_key_policy"]}},
     )
     add(
         "aws_cloudtrail.main",

@@ -41,6 +41,7 @@ class TerraformGateTests(unittest.TestCase):
                 "iam-flow-logs-log-streams": 1,
                 "kms-key-administration": 2,
                 "kms-key-administration-4b": 5,
+                "kms-key-administration-4c": 1,
                 "kms-sns-cloudwatch-alarm-generate-data-key": 1,
                 "kms-sns-eventbridge-generate-data-key": 1,
                 "s3-cloudtrail-write": 1,

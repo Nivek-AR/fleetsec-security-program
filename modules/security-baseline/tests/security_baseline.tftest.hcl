@@ -17,6 +17,14 @@ override_resource {
 }
 
 override_resource {
+  target = aws_kms_key.alerts
+  values = {
+    arn    = "arn:aws:kms:us-east-1:111122223333:key/88888888-8888-8888-8888-888888888888"
+    key_id = "88888888-8888-8888-8888-888888888888"
+  }
+}
+
+override_resource {
   target = aws_kms_key.ecs
   values = {
     arn    = "arn:aws:kms:us-east-1:111122223333:key/77777777-7777-7777-7777-777777777777"
@@ -408,6 +416,10 @@ run "kms_keys_rotate_annually" {
     error_message = "Logs CMK must enable key rotation"
   }
   assert {
+    condition     = aws_kms_key.alerts.enable_key_rotation == true
+    error_message = "Alerts CMK must enable key rotation"
+  }
+  assert {
     condition     = aws_kms_key.rds.enable_key_rotation == true
     error_message = "RDS CMK must enable key rotation"
   }
@@ -434,7 +446,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
 
   assert {
     condition = alltrue(flatten([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy), jsondecode(aws_kms_key.ecs.policy)] : [
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.alerts.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy), jsondecode(aws_kms_key.ecs.policy)] : [
         for s in key.Statement : (
           !can(s.Principal) ? true :
           try(s.Principal.AWS, null) == null ? true :
@@ -446,7 +458,7 @@ run "kms_key_policies_never_allow_aws_wildcard_principal" {
   }
   assert {
     condition = alltrue([
-      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy), jsondecode(aws_kms_key.ecs.policy)] : alltrue([
+      for key in [jsondecode(aws_kms_key.s3.policy), jsondecode(aws_kms_key.logs.policy), jsondecode(aws_kms_key.alerts.policy), jsondecode(aws_kms_key.rds.policy), jsondecode(aws_kms_key.secrets.policy), jsondecode(aws_kms_key.ecr.policy), jsondecode(aws_kms_key.dynamodb.policy), jsondecode(aws_kms_key.ecs.policy)] : alltrue([
         for s in key.Statement : !(try(s.Principal == "*", false))
       ])
     ])
@@ -2495,8 +2507,12 @@ run "sns_security_alerts_topic_and_subscription" {
     error_message = "security alerts topic name must include the module prefix"
   }
   assert {
-    condition     = aws_sns_topic.security_alerts.kms_master_key_id == "arn:aws:kms:us-east-1:111122223333:key/22222222-2222-2222-2222-222222222222"
-    error_message = "security alerts topic must be encrypted with the module logs CMK"
+    condition     = aws_sns_topic.security_alerts.kms_master_key_id == aws_kms_key.alerts.arn
+    error_message = "security alerts topic must be encrypted with the dedicated alerts CMK"
+  }
+  assert {
+    condition     = aws_sns_topic.security_alerts.kms_master_key_id != aws_kms_key.logs.arn
+    error_message = "security alerts topic must not use the logs CMK"
   }
   assert {
     condition = (
@@ -2626,24 +2642,91 @@ run "kms_logs_new_statements_and_existing_intact" {
   }
   assert {
     condition = (
+      length(jsondecode(aws_kms_key.logs.policy).Statement) == 10 &&
+      alltrue([
+        for sid in [
+          "KeyAdministration",
+          "AllowCloudWatchLogsService",
+          "AllowFlowLogsRole",
+          "AllowCloudWatchLogsRds",
+          "AllowCloudWatchLogsEcsApp",
+          "AllowCloudWatchLogsEcsExec",
+          "AllowCloudWatchLogsWafCloudfront",
+          "AllowCloudWatchLogsWafAlb",
+          "AllowEcsExecutionRoleLogs",
+          "AllowCloudWatchLogsCloudTrail",
+          ] : length([
+            for s in jsondecode(aws_kms_key.logs.policy).Statement : s if s.Sid == sid
+        ]) == 1
+      ])
+    )
+    error_message = "existing logs key policy statements must remain unchanged"
+  }
+  assert {
+    condition = length([
+      for s in jsondecode(aws_kms_key.logs.policy).Statement :
+      s if contains(try(keys(s.Principal), []), "Service") && contains(["cloudwatch.amazonaws.com", "events.amazonaws.com"], try(s.Principal.Service, ""))
+    ]) == 0
+    error_message = "logs CMK must no longer contain cloudwatch.amazonaws.com or events.amazonaws.com statements"
+  }
+}
+
+run "kms_alerts_key_policy_rotation_and_alias" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_kms_key.alerts.policy).Statement) == 3
+    error_message = "alerts CMK key policy must contain exactly the administration statement and the two service statements"
+  }
+  assert {
+    condition = (
+      length([
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s
+        if s.Sid == "KeyAdministration4c"
+      ]) == 1 &&
       one([
-        for s in jsondecode(aws_kms_key.logs.policy).Statement : s
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s
+        if s.Sid == "KeyAdministration4c"
+      ]).Effect == "Allow" &&
+      one([
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s
+        if s.Sid == "KeyAdministration4c"
+      ]).Principal.AWS == "arn:aws:iam::111122223333:root" &&
+      one([
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s
+        if s.Sid == "KeyAdministration4c"
+      ]).Action == "kms:*" &&
+      one([
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s
+        if s.Sid == "KeyAdministration4c"
+      ]).Resource == "*"
+    )
+    error_message = "alerts CMK must keep the module key administration statement scoped to the account root"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s
+        if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
+      ]).Effect == "Allow" &&
+      one([
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s
         if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
       ]).Principal.Service == "cloudwatch.amazonaws.com" &&
       jsonencode(sort(one([
-        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Action
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s.Action
         if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
       ]))) == jsonencode(sort(["kms:GenerateDataKey*", "kms:Decrypt"])) &&
       one([
-        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Resource
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s.Resource
         if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
       ]) == "*" &&
       one([
-        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Condition.StringEquals["aws:SourceAccount"]
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s.Condition.StringEquals["aws:SourceAccount"]
         if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
       ]) == "111122223333" &&
       jsonencode(sort(one([
-        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Condition.ArnEquals["aws:SourceArn"]
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s.Condition.ArnEquals["aws:SourceArn"]
         if s.Sid == "AllowCloudWatchAlarmsSnsPublish"
         ]))) == jsonencode(sort([
         "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-cloudwatch-1-root-login-alarm",
@@ -2652,46 +2735,47 @@ run "kms_logs_new_statements_and_existing_intact" {
         "arn:aws:cloudwatch:us-east-1:111122223333:alarm:fleetsec-staging-disable-key-rotation-alarm",
       ]))
     )
-    error_message = "logs key policy must allow cloudwatch.amazonaws.com kms:GenerateDataKey* and kms:Decrypt limited by SourceAccount and the four alarm ARNs"
+    error_message = "alerts CMK must allow cloudwatch.amazonaws.com kms:GenerateDataKey* and kms:Decrypt limited by SourceAccount and the four alarm ARNs"
   }
   assert {
     condition = (
       one([
-        for s in jsondecode(aws_kms_key.logs.policy).Statement : s
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s
+        if s.Sid == "AllowEventBridgeSnsPublish"
+      ]).Effect == "Allow" &&
+      one([
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s
         if s.Sid == "AllowEventBridgeSnsPublish"
       ]).Principal.Service == "events.amazonaws.com" &&
       jsonencode(sort(one([
-        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Action
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s.Action
         if s.Sid == "AllowEventBridgeSnsPublish"
       ]))) == jsonencode(sort(["kms:GenerateDataKey*", "kms:Decrypt"])) &&
       one([
-        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Resource
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : s.Resource
         if s.Sid == "AllowEventBridgeSnsPublish"
       ]) == "*" &&
       alltrue([
-        for s in jsondecode(aws_kms_key.logs.policy).Statement : try(s.Condition, null) == null
+        for s in jsondecode(aws_kms_key.alerts.policy).Statement : try(s.Condition, null) == null
         if s.Sid == "AllowEventBridgeSnsPublish"
       ])
     )
-    error_message = "logs key policy must allow events.amazonaws.com kms:GenerateDataKey* and kms:Decrypt without SourceAccount, SourceArn or SourceOrgID conditions"
+    error_message = "alerts CMK must allow events.amazonaws.com kms:GenerateDataKey* and kms:Decrypt without SourceAccount, SourceArn or SourceOrgID conditions"
   }
   assert {
-    condition = alltrue([
-      for sid in [
-        "KeyAdministration",
-        "AllowCloudWatchLogsService",
-        "AllowFlowLogsRole",
-        "AllowCloudWatchLogsRds",
-        "AllowCloudWatchLogsEcsApp",
-        "AllowCloudWatchLogsEcsExec",
-        "AllowCloudWatchLogsWafCloudfront",
-        "AllowCloudWatchLogsWafAlb",
-        "AllowEcsExecutionRoleLogs",
-        ] : length([
-          for s in jsondecode(aws_kms_key.logs.policy).Statement : s if s.Sid == sid
-      ]) == 1
-    ])
-    error_message = "existing logs key policy statements must remain unchanged"
+    condition = (
+      aws_kms_key.alerts.enable_key_rotation == true &&
+      aws_kms_alias.alerts.target_key_id == aws_kms_key.alerts.key_id &&
+      aws_kms_alias.alerts.name == "alias/fleetsec-staging-alerts"
+    )
+    error_message = "alerts CMK must enable annual rotation and its deterministic alias must target its key_id"
+  }
+  assert {
+    condition = (
+      aws_sns_topic.security_alerts.kms_master_key_id == aws_kms_key.alerts.arn &&
+      aws_sns_topic.security_alerts.kms_master_key_id != aws_kms_key.logs.arn
+    )
+    error_message = "security alerts topic must use the dedicated alerts CMK and not the logs CMK"
   }
 }
 

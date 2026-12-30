@@ -1,10 +1,10 @@
 # Block 4c: security alerts topic, CloudTrail metric filters and alarms.
-# The topic is encrypted with the module logs CMK. The KMS key policy grants
-# cloudwatch.amazonaws.com (conditional on the four alarm ARNs) and events.amazonaws.com
-# (without source conditions, which SNS documents are not supported for EventBridge-to-
-# encrypted topics). The topic policy allows SNS:Publish only for those two services,
-# scoped by aws:SourceAccount and aws:SourceArn, and keeps topic administration for the
-# owning account.
+# The topic is encrypted with its dedicated alerts CMK (aws_kms_key.alerts). The alerts key
+# policy grants cloudwatch.amazonaws.com (conditional on the four alarm ARNs) and
+# events.amazonaws.com (without source conditions, which SNS documents are not supported for
+# EventBridge-to-encrypted topics). The topic policy allows SNS:Publish only for those two
+# services, scoped by aws:SourceAccount and aws:SourceArn, and keeps topic administration for
+# the owning account.
 
 locals {
   security_alerts_topic_policy = jsonencode({
@@ -75,7 +75,7 @@ locals {
 
 resource "aws_sns_topic" "security_alerts" {
   name              = local.security_alert_topic_name
-  kms_master_key_id = aws_kms_key.logs.arn
+  kms_master_key_id = aws_kms_key.alerts.arn
   tags              = merge(local.block4c_tags, { Name = local.security_alert_topic_name })
 }
 

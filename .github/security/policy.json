@@ -518,6 +518,26 @@
         }
       },
       {
+        "id": "kms-key-administration-4c",
+        "resource_type": "aws_kms_key",
+        "policy_kind": "key_policy",
+        "sid": "KeyAdministration4c",
+        "effect": "Allow",
+        "actions": [
+          "kms:*"
+        ],
+        "resources": [
+          "*"
+        ],
+        "conditions": null,
+        "expected_uses": 1,
+        "reason": "Action kms:* for the block 4c dedicated security alerts CMK requires this exact exception. Resource \"*\" in the key policy is not a wildcard: AWS KMS Developer Guide, Key policies, states that in a key policy Resource \"*\" means this KMS key.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements",
+          "section": "Elements in a key policy"
+        }
+      },
+      {
         "id": "kms-sns-cloudwatch-alarm-generate-data-key",
         "resource_type": "aws_kms_key",
         "policy_kind": "key_policy",

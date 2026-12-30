@@ -250,6 +250,24 @@ locals {
           }
         }
       },
+    ]
+  })
+
+  # Dedicated AWS KMS key policy for the security alerts SNS topic (block 4c). It contains only
+  # the module key administration statement and the two service statements AWS documents for
+  # encrypted SNS topics: CloudWatch alarms (scoped by aws:SourceAccount and the four alarm
+  # ARNs) and EventBridge (no aws:SourceAccount, aws:SourceArn or aws:SourceOrgID because SNS
+  # documents those source conditions are not compatible with EventBridge to encrypted topics).
+  alerts_key_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "KeyAdministration4c"
+        Effect    = "Allow"
+        Principal = { AWS = local.account_root_arn }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
       {
         # Amazon SNS Developer Guide - Managing Amazon SNS encryption keys and costs, "Enable
         # compatibility between event sources from AWS services and encrypted topics" and
@@ -460,6 +478,19 @@ resource "aws_kms_key" "logs" {
 resource "aws_kms_alias" "logs" {
   name          = "alias/${var.name_prefix}-logs"
   target_key_id = aws_kms_key.logs.key_id
+}
+
+resource "aws_kms_key" "alerts" {
+  description             = "${var.name_prefix} security alerts SNS topic CMK (block 4c)"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = local.alerts_key_policy
+  tags                    = merge(local.block4c_tags, { Name = "${var.name_prefix}-alerts" })
+}
+
+resource "aws_kms_alias" "alerts" {
+  name          = "alias/${var.name_prefix}-alerts"
+  target_key_id = aws_kms_key.alerts.key_id
 }
 
 resource "aws_kms_key" "rds" {
