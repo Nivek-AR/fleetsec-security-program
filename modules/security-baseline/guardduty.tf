@@ -74,7 +74,7 @@ locals {
 }
 
 resource "aws_guardduty_detector" "main" {
-  #checkov:skip=CKV2_AWS_3:Not applicable (not a false positive): Checkov 3.4.17 GuardDutyIsEnabled.json requires a connection to aws_guardduty_organization_configuration with auto_enable or auto_enable_organization_members ALL/NEW, which only exists with AWS Organizations; this project is single-account without Organizations (ADR-0003). GuardDuty enablement in the 17 Regions is verified by terraform test (detector enable = true and features per Region). Owner Kevin Avilez, 2026-12-29. Reference: docs/adr/0003-single-account-no-organizations.md; checkov GuardDutyIsEnabled.json; docs/terraform-baseline.md block 4c.
+  #checkov:skip=CKV2_AWS_3:Not applicable (not a false positive): Checkov 3.4.17 GuardDutyIsEnabled.json requires a connection to aws_guardduty_organization_configuration with auto_enable or auto_enable_organization_members ALL/NEW, which only exists with AWS Organizations; this project is single-account without Organizations (ADR-0003). GuardDuty enablement in the 17 Regions is verified by terraform test (detector enable = true and features per Region). Owner Kevin Avilez, 2026-12-30. Reference: docs/adr/0003-single-account-no-organizations.md; checkov GuardDutyIsEnabled.json; docs/terraform-baseline.md block 4c.
   for_each                     = toset(var.guardduty_regions)
   region                       = each.key
   enable                       = true
