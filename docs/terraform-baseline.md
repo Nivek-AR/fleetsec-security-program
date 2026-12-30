@@ -929,17 +929,23 @@ llegando al origen y **no es una sanitización de otros logs**.
 ### Excepciones geográficas temporales
 
 - Variable **`geo_exceptions`**: lista de objetos `{ cidr, expires, reason, owner }`, por defecto
-  vacía. Validaciones con `can()`: `cidr` IPv4 (`can(cidrnetmask(...))`), `expires` RFC 3339
-  (`can(regex(...))` y `can(timeadd(..., "0s"))`), `reason` y `owner` no vacíos, y vencimiento con
+  vacía. Validaciones con `can()`: `cidr` IPv4 (`can(cidrnetmask(...))`) **y con prefijo /24 a
+  /32** (la estrategia es una excepción temporal por IP; un rango más amplio como `/0` o `/16`
+  desactivaría la geo-restricción para todos y se rechaza), `expires` RFC 3339 (`can(regex(...))` y
+  `can(timeadd(..., "0s"))`), `reason` y `owner` no vacíos, y vencimiento con
   `timecmp(expires, plantimestamp()) > 0`. Terraform 1.17.3 **sí** evalúa `plantimestamp()` en la
   validación durante el plan (probado), así que no hace falta precondition; **nunca check block**.
+  Pruebas: `accepts_valid_geo_exception` (/24), `accepts_host_geo_exception_32` (/32),
+  `rejects_geo_exception_slash_0`, `rejects_geo_exception_slash_16` y los rechazos de vencimiento,
+  formato, IPv6 y motivo/responsable vacíos.
 - `aws_wafv2_ip_set.geo_exceptions`: scope `CLOUDFRONT`, `ip_address_version = "IPV4"`,
   `addresses = [for item in var.geo_exceptions : item.cidr]`.
 - **Impacto en VPN:** la geolocalización usa la IP de salida de la VPN; un usuario con VPN cuya
   salida esté fuera de CO/PE/US queda bloqueado. **Estrategia:** excepción temporal por IP con
-  motivo, responsable y vencimiento. El vencimiento se controla en cada plan, pero **no retira la IP
-  del WAF desplegado por sí solo**: la retirada requiere un cambio aplicado. `AnonymousIpList` no se
-  usa porque puede bloquear a usuarios legítimos que salen por VPN, proxies o proveedores de
+  motivo, responsable y vencimiento, limitada a prefijos IPv4 de **/24 a /32** (por IP o, como
+  máximo, su /24). El vencimiento se controla en cada plan, pero **no retira la IP del WAF
+  desplegado por sí solo**: la retirada requiere un cambio aplicado. `AnonymousIpList` no se usa
+  porque puede bloquear a usuarios legítimos que salen por VPN, proxies o proveedores de
   alojamiento.
 
 ### Gate y Checkov (4b-2b)

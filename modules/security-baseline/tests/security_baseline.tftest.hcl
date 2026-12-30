@@ -2416,3 +2416,51 @@ run "cloudfront_distribution_and_route53_contract" {
     error_message = "no AAAA record and no DNS record toward the ALB or origin_domain_name may exist"
   }
 }
+
+run "accepts_host_geo_exception_32" {
+  command = apply
+
+  variables {
+    geo_exceptions = [{
+      cidr    = "203.0.113.7/32"
+      expires = "2037-01-01T00:00:00Z"
+      reason  = "VPN egress host during support window"
+      owner   = "Kevin Avilez"
+    }]
+  }
+
+  assert {
+    condition     = jsonencode(aws_wafv2_ip_set.geo_exceptions.addresses) == jsonencode(["203.0.113.7/32"])
+    error_message = "a valid temporary /32 host exception must be written to the CLOUDFRONT IPv4 IP set"
+  }
+}
+
+run "rejects_geo_exception_slash_0" {
+  command = plan
+
+  variables {
+    geo_exceptions = [{
+      cidr    = "0.0.0.0/0"
+      expires = "2037-01-01T00:00:00Z"
+      reason  = "would disable geo restriction for everyone"
+      owner   = "Kevin Avilez"
+    }]
+  }
+
+  expect_failures = [var.geo_exceptions]
+}
+
+run "rejects_geo_exception_slash_16" {
+  command = plan
+
+  variables {
+    geo_exceptions = [{
+      cidr    = "203.0.113.0/16"
+      expires = "2037-01-01T00:00:00Z"
+      reason  = "broader than a temporary per-IP exception"
+      owner   = "Kevin Avilez"
+    }]
+  }
+
+  expect_failures = [var.geo_exceptions]
+}

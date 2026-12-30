@@ -78,11 +78,12 @@ Orden: **CloudFront → ALB interno → ECS Fargate**. El ALB es el proxy inmedi
   de CloudFront).
 - **Geo y VPN:** la geolocalización usa la IP de salida de la VPN; un usuario con VPN cuya salida
   esté fuera de CO/PE/US queda bloqueado salvo que su IP esté en la lista de excepciones
-  temporales (`geo_exceptions`: CIDR IPv4, expira RFC 3339, motivo, responsable). El vencimiento se
-  controla en cada plan (`timecmp(expira, plantimestamp()) > 0`), pero no retira la IP del WAF
-  desplegado por sí solo: la retirada requiere un cambio aplicado. `AnonymousIpList` no se usa
-  porque puede bloquear a usuarios legítimos que salen por VPN, proxies o proveedores de
-  alojamiento.
+  temporales (`geo_exceptions`: CIDR IPv4 de /24 a /32 —la excepción es por IP y un rango más
+  amplio como /0 o /16 desactivaría la geo-restricción para todos—, expira RFC 3339, motivo,
+  responsable). El vencimiento se controla en cada plan (`timecmp(expira, plantimestamp()) > 0`),
+  pero no retira la IP del WAF desplegado por sí solo: la retirada requiere un cambio aplicado.
+  `AnonymousIpList` no se usa porque puede bloquear a usuarios legítimos que salen por VPN, proxies
+  o proveedores de alojamiento.
 - **Datos personales:** `data_protection_config` con `SUBSTITUTION` para los headers `authorization`
   y `cookie` y los query args `plate`, `file`, `url` y `next`. Solo enmascara las salidas del WAF
   (logs y sampled requests); los valores siguen llegando al origen y no es una sanitización de

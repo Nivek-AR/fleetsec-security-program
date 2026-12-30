@@ -139,7 +139,7 @@ variable "cloudfront_prefix_list_id" {
 }
 
 variable "geo_exceptions" {
-  description = "Temporary geographic exceptions for the CloudFront WAF geo rule: IPv4 CIDR, RFC 3339 expiry, reason and owner. Empty by default; every plan rejects expired entries."
+  description = "Temporary geographic exceptions for the CloudFront WAF geo rule: IPv4 CIDR (/24 to /32), RFC 3339 expiry, reason and owner. Empty by default; every plan rejects expired entries."
   type = list(object({
     cidr    = string
     expires = string
@@ -151,6 +151,14 @@ variable "geo_exceptions" {
   validation {
     condition     = alltrue([for item in var.geo_exceptions : can(cidrnetmask(item.cidr))])
     error_message = "geo_exceptions[].cidr must be an IPv4 CIDR block; the CloudFront WAF exception IP set is IPv4 only."
+  }
+
+  validation {
+    condition = alltrue([
+      for item in var.geo_exceptions :
+      !can(cidrnetmask(item.cidr)) || can(regex("/(2[4-9]|3[0-2])$", item.cidr))
+    ])
+    error_message = "geo_exceptions[].cidr must be an IPv4 prefix of /24 to /32: the documented strategy is a temporary per-IP exception, and a broader range such as /0 or /16 would disable geo restriction for every client."
   }
 
   validation {
