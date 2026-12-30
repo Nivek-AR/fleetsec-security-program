@@ -203,6 +203,17 @@ app.Use(async (ctx, next) =>
     await next();
 });
 
+app.UseRouting();
+
+// Rule 3: SQL Injection indicator telemetry on /api/v1 query-string values. Logging only:
+// the request continues to authentication/authorization and the response is never modified.
+var sqlInjectionLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("FleetSec.Security.SqlInjection");
+app.Use(async (ctx, next) =>
+{
+    SqlInjectionTelemetry.LogRequest(ctx, sqlInjectionLogger);
+    await next();
+});
+
 app.UseAuthentication();
 app.UseAuthorization();
 
