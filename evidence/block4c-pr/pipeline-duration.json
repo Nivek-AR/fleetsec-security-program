@@ -1,0 +1,105 @@
+{
+  "label": "PR 4c",
+  "pr": 48,
+  "head_sha": "e1c594ff5e78ac9c8047a439affc759246a1a6ef",
+  "scan_run_id": 52773735822,
+  "run_id": 52773735822,
+  "run_created_at": "2026-12-30T14:48:48Z",
+  "run_updated_at": "2026-12-30T14:55:05Z",
+  "publisher_run_id": 52774848865,
+  "publisher_run_created_at": "2026-12-30T14:55:08Z",
+  "publisher_run_updated_at": "2026-12-30T14:55:47Z",
+  "publisher_job_id": 163348872577,
+  "publisher_job_started_at": "2026-12-30T14:55:39Z",
+  "publisher_job_completed_at": "2026-12-30T14:55:46Z",
+  "security_policy_status_id": 62875187673,
+  "security_policy_published_at": "2026-12-30T14:55:43Z",
+  "security_policy_state": "success",
+  "security_policy_description": "security gate passed",
+  "duration_seconds": 415.0,
+  "duration_minutes": 6.92,
+  "jobs": [
+    {
+      "name": "trivy-image",
+      "conclusion": "success",
+      "duration_seconds": 56.0
+    },
+    {
+      "name": "dast-zap",
+      "conclusion": "success",
+      "duration_seconds": 101.0
+    },
+    {
+      "name": "terraform",
+      "conclusion": "success",
+      "duration_seconds": 346.0
+    },
+    {
+      "name": "image-pin-check",
+      "conclusion": "success",
+      "duration_seconds": 7.0
+    },
+    {
+      "name": "semgrep",
+      "conclusion": "success",
+      "duration_seconds": 24.0
+    },
+    {
+      "name": "checkov",
+      "conclusion": "success",
+      "duration_seconds": 60.0
+    },
+    {
+      "name": "build-and-test",
+      "conclusion": "success",
+      "duration_seconds": 40.0
+    },
+    {
+      "name": "expected-detection",
+      "conclusion": "success",
+      "duration_seconds": 17.0
+    },
+    {
+      "name": "trivy-fs",
+      "conclusion": "success",
+      "duration_seconds": 15.0
+    },
+    {
+      "name": "python-static",
+      "conclusion": "success",
+      "duration_seconds": 9.0
+    },
+    {
+      "name": "gitleaks",
+      "conclusion": "success",
+      "duration_seconds": 14.0
+    },
+    {
+      "name": "sbom",
+      "conclusion": "success",
+      "duration_seconds": 15.0
+    },
+    {
+      "name": "policy-evaluator",
+      "conclusion": "success",
+      "duration_seconds": 14.0
+    }
+  ],
+  "publisher_jobs": [
+    {
+      "name": "evaluate",
+      "conclusion": "success",
+      "duration_seconds": 17.0
+    },
+    {
+      "name": "publish-status",
+      "conclusion": "success",
+      "duration_seconds": 7.0
+    },
+    {
+      "name": "dispatch-watchdog",
+      "conclusion": "skipped",
+      "duration_seconds": 0.0
+    }
+  ]
+}

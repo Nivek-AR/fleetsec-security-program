@@ -1,0 +1,41 @@
+run_id=52773735822
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52773735822
+publisher_run_id=52774848865
+publisher_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52774848865
+security_policy_status_id=62875187673
+security_policy_published_at=2026-12-30T14:55:43Z
+head_sha=e1c594ff5e78ac9c8047a439affc759246a1a6ef
+tested_code_sha=e1c594ff5e78ac9c8047a439affc759246a1a6ef
+tested_code_run_id=52773735822
+tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52773735822
+evidence_commit_note=Evidence commit after tested code; final head CI run recorded in PR #48 description
+conclusion=success (13/13 jobs)
+started_at=2026-12-30T14:48:48Z
+updated_at=2026-12-30T14:55:05Z
+pipeline_duration_seconds=415.0
+pipeline_duration_minutes=6.92
+gate_policy_source=base
+policy_source=base-trusted-with-candidate-additions
+policy_additions=7 (4 wildcard_exceptions + 3 tolerated_unknowns)
+gate_resources=224
+gate_findings=0
+gate_fixtures=105
+checkov_real_resources=388
+checkov_passed=629 checkov_failed=0 checkov_skipped=60
+terraform_test=93/93
+python_tests=340 OK
+dotnet_tests=209/209
+jobs:
+  trivy-image	success	2026-12-30T14:48:54Z	2026-12-30T14:49:50Z
+  dast-zap	success	2026-12-30T14:48:56Z	2026-12-30T14:50:37Z
+  terraform	success	2026-12-30T14:48:55Z	2026-12-30T14:54:41Z
+  image-pin-check	success	2026-12-30T14:48:54Z	2026-12-30T14:49:01Z
+  semgrep	success	2026-12-30T14:48:55Z	2026-12-30T14:49:19Z
+  checkov	success	2026-12-30T14:48:56Z	2026-12-30T14:49:56Z
+  build-and-test	success	2026-12-30T14:48:55Z	2026-12-30T14:49:35Z
+  expected-detection	success	2026-12-30T14:48:54Z	2026-12-30T14:49:11Z
+  trivy-fs	success	2026-12-30T14:48:56Z	2026-12-30T14:49:11Z
+  python-static	success	2026-12-30T14:48:54Z	2026-12-30T14:49:03Z
+  gitleaks	success	2026-12-30T14:49:06Z	2026-12-30T14:49:20Z
+  sbom	success	2026-12-30T14:48:54Z	2026-12-30T14:49:09Z
+  policy-evaluator	success	2026-12-30T14:54:51Z	2026-12-30T14:55:05Z

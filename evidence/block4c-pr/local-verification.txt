@@ -1,0 +1,26 @@
+Local verification for PR 4c (tested code e1c594ff5e78ac9c8047a439affc759246a1a6ef, branch
+feat/block4c-monitoring-compliance from origin/main 7a9819a9a55e302d25b48c525fb9be94521799ee)
+
+terraform fmt -check -recursive modules/security-baseline infra/staging: exit 0
+terraform validate (modules/security-baseline and infra/staging): valid
+terraform test (mock_provider): 93 passed, 0 failed (local Windows run 18m11s; CI terraform job pass)
+plan offline (HTTPS_PROXY=127.0.0.1:9, fictitious AWS_ACCESS_KEY_ID/SECRET, -refresh=false):
+  224 resources
+gate over the offline plan:
+  status clean, findings 0, errors 0, resources 224, fixtures 105
+  policy_source=base-trusted-with-candidate-additions, gate_policy_source=base, additions=7
+  (4 wildcard exceptions: kms-sns-cloudwatch-alarm-generate-data-key,
+  kms-sns-eventbridge-generate-data-key, iam-cloudtrail-log-streams, s3-config-delivery-write;
+  3 tolerated unknowns: aws_cloudwatch_log_group.cloudtrail.kms_key_id,
+  aws_iam_role.cloudtrail_logs.managed_policy_arns, aws_iam_role.guardduty_forward.managed_policy_arns)
+checkov 3.4.17: 388 resources real (194 per root), passed 629, failed 0, skipped 60 (30 per root:
+  14 inline skip directives; CKV2_AWS_3 on aws_guardduty_detector covers 17 instances per root;
+  CKV2_AWS_10 retired; CKV_AWS_252 accepted with delivery notification by file in Next Steps;
+  CKV2_AWS_3 unique new authorized skip: not applicable single-account without Organizations,
+  ADR-0003, Kevin Avilez 2026-12-29)
+python -m unittest discover -s .github/security/tests -p 'test_*.py': Ran 340 tests, OK
+dotnet test tests/FleetSec.Api.Secure.Tests: 209 passed, 0 failed
+docker compose fleetsec-lab (pre-existing stack): all 8 containers up/healthy; secure
+  /api/v1/health/ready HTTP 200; /api/v1/health HTTP 200; docker compose config -q OK
+  (only the fleetsec project was inspected/queried)
+No AWS calls, no apply/destroy, no force push, no new required jobs, watchdog unchanged.
