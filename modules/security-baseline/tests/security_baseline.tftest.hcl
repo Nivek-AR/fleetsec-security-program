@@ -136,6 +136,41 @@ override_resource {
   }
 }
 
+override_resource {
+  target = aws_wafv2_web_acl.cloudfront
+  values = {
+    arn = "arn:aws:wafv2:us-east-1:111122223333:global/webacl/fleetsec-staging-cloudfront/11111111-1111-1111-1111-111111111111"
+  }
+}
+
+override_resource {
+  target = aws_wafv2_web_acl.alb
+  values = {
+    arn = "arn:aws:wafv2:us-east-1:111122223333:regional/webacl/fleetsec-staging-alb/22222222-2222-2222-2222-222222222222"
+  }
+}
+
+override_resource {
+  target = aws_wafv2_ip_set.geo_exceptions
+  values = {
+    arn = "arn:aws:wafv2:us-east-1:111122223333:global/ipset/fleetsec-staging-geo-exceptions/33333333-3333-3333-3333-333333333333"
+  }
+}
+
+override_resource {
+  target = aws_cloudwatch_log_group.waf_cloudfront
+  values = {
+    arn = "arn:aws:logs:us-east-1:111122223333:log-group:aws-waf-logs-fleetsec-staging-cloudfront"
+  }
+}
+
+override_resource {
+  target = aws_cloudwatch_log_group.waf_alb
+  values = {
+    arn = "arn:aws:logs:us-east-1:111122223333:log-group:aws-waf-logs-fleetsec-staging-alb"
+  }
+}
+
 variables {
   aws_region                 = "us-east-1"
   account_id                 = "111122223333"
@@ -1946,4 +1981,332 @@ run "rejects_invalid_image_tag" {
   }
 
   expect_failures = [var.image_tag]
+}
+
+# ---- WAF (block 4b-2b) ------------------------------------------------------------------------
+
+run "waf_cloudfront_web_acl_contract" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_wafv2_web_acl.cloudfront.name == "fleetsec-staging-cloudfront" &&
+      aws_wafv2_web_acl.cloudfront.scope == "CLOUDFRONT" &&
+      length(aws_wafv2_web_acl.cloudfront.default_action) == 1 &&
+      length(aws_wafv2_web_acl.cloudfront.default_action[0].allow) == 1 &&
+      aws_wafv2_web_acl.cloudfront.visibility_config[0].cloudwatch_metrics_enabled == true &&
+      aws_wafv2_web_acl.cloudfront.visibility_config[0].sampled_requests_enabled == true
+    )
+    error_message = "CloudFront web ACL must have default allow and metrics/sampled requests enabled"
+  }
+  assert {
+    condition = (
+      length(aws_wafv2_web_acl.cloudfront.rule) == 5 &&
+      { for r in aws_wafv2_web_acl.cloudfront.rule : r.name => r.priority } == {
+        "geo-block"                = 1
+        "login-rate-limit"         = 2
+        "managed-sqli"             = 3
+        "managed-known-bad-inputs" = 4
+        "managed-common-rule-set"  = 5
+      } &&
+      alltrue([for r in aws_wafv2_web_acl.cloudfront.rule : r.visibility_config[0].cloudwatch_metrics_enabled && r.visibility_config[0].sampled_requests_enabled])
+    )
+    error_message = "CloudFront web ACL must declare its five rules inline with explicit priorities 1..5 and per-rule metrics/sampled requests"
+  }
+  assert {
+    condition = (
+      length(one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "geo-block"]).action[0].block) == 1 &&
+      jsonencode([for r in aws_wafv2_web_acl.cloudfront.rule : sort(r.statement[0].and_statement[0].statement[0].not_statement[0].statement[0].geo_match_statement[0].country_codes) if r.name == "geo-block"]) == jsonencode([["CO", "PE", "US"]]) &&
+      [for r in aws_wafv2_web_acl.cloudfront.rule : r.statement[0].and_statement[0].statement[1].not_statement[0].statement[0].ip_set_reference_statement[0].arn if r.name == "geo-block"] == [aws_wafv2_ip_set.geo_exceptions.arn]
+    )
+    error_message = "geo rule must block outside CO/PE/US unless the IP is in the exceptions IP set"
+  }
+  assert {
+    condition = (
+      [for r in aws_wafv2_web_acl.cloudfront.rule : r.statement[0].rate_based_statement[0].limit if r.name == "login-rate-limit"] == [1000] &&
+      [for r in aws_wafv2_web_acl.cloudfront.rule : r.statement[0].rate_based_statement[0].evaluation_window_sec if r.name == "login-rate-limit"] == [300] &&
+      [for r in aws_wafv2_web_acl.cloudfront.rule : r.statement[0].rate_based_statement[0].aggregate_key_type if r.name == "login-rate-limit"] == ["IP"] &&
+      [for r in aws_wafv2_web_acl.cloudfront.rule : r.statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement[0].byte_match_statement[0].search_string if r.name == "login-rate-limit"] == ["POST"] &&
+      [for r in aws_wafv2_web_acl.cloudfront.rule : r.statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement[0].byte_match_statement[0].positional_constraint if r.name == "login-rate-limit"] == ["EXACTLY"] &&
+      length([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "login-rate-limit" && length(r.statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement[0].byte_match_statement[0].field_to_match[0].method) == 1]) == 1 &&
+      [for r in aws_wafv2_web_acl.cloudfront.rule : r.statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement[1].byte_match_statement[0].search_string if r.name == "login-rate-limit"] == ["/api/v1/auth/login"] &&
+      [for r in aws_wafv2_web_acl.cloudfront.rule : r.statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement[1].byte_match_statement[0].positional_constraint if r.name == "login-rate-limit"] == ["EXACTLY"] &&
+      length([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "login-rate-limit" && length(r.statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement[1].byte_match_statement[0].field_to_match[0].uri_path) == 1]) == 1 &&
+      length(one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "login-rate-limit"]).action[0].block) == 1
+    )
+    error_message = "login rate limit must be 1000 per 300 s aggregated by IP, scope-down to POST on the exact /api/v1/auth/login URI, action block"
+  }
+  assert {
+    condition = (
+      one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-sqli"]).statement[0].managed_rule_group_statement[0].name == "AWSManagedRulesSQLiRuleSet" &&
+      one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-sqli"]).statement[0].managed_rule_group_statement[0].vendor_name == "AWS" &&
+      one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-sqli"]).statement[0].managed_rule_group_statement[0].version == "Version_2.7" &&
+      length(one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-sqli"]).override_action[0].none) == 1 &&
+      jsonencode(sort([for o in one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-sqli"]).statement[0].managed_rule_group_statement[0].rule_action_override : o.name])) == jsonencode([
+        "SQLiMultibyteEscapeBypass_BODY",
+        "SQLiMultibyteEscapeBypass_HEADER",
+        "SQLiMultibyteEscapeBypass_QUERYARGUMENTS",
+        "SQLiMultibyteEscapeBypass_URIPATH",
+      ]) &&
+      alltrue([for o in one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-sqli"]).statement[0].managed_rule_group_statement[0].rule_action_override : length(o.action_to_use) == 1 && length(o.action_to_use[0].block) == 1])
+    )
+    error_message = "SQLi rule must pin Version_2.7 and override the four Count rules to BLOCK by name"
+  }
+  assert {
+    condition = (
+      one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-known-bad-inputs"]).statement[0].managed_rule_group_statement[0].name == "AWSManagedRulesKnownBadInputsRuleSet" &&
+      one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-known-bad-inputs"]).statement[0].managed_rule_group_statement[0].version == "Version_1.30" &&
+      length(one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-known-bad-inputs"]).override_action[0].none) == 1 &&
+      jsonencode(sort([for o in one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-known-bad-inputs"]).statement[0].managed_rule_group_statement[0].rule_action_override : o.name])) == jsonencode([
+        "ApacheMod_HTTP2",
+        "Java4Shell_AUTHORIZATION_HEADER",
+        "Java4Shell_BODY",
+        "Java4Shell_HEADER",
+        "Java4Shell_QUERYARGUMENTS",
+        "Ruby2Shell_METHODOVERRIDE_HEADER",
+        "Ruby2Shell_MULTIPARTMETHOD",
+        "Ruby2Shell_MethodOverride_BODY",
+      ]) &&
+      alltrue([for o in one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-known-bad-inputs"]).statement[0].managed_rule_group_statement[0].rule_action_override : length(o.action_to_use) == 1 && length(o.action_to_use[0].block) == 1])
+    )
+    error_message = "KnownBadInputs rule must pin Version_1.30 and override the eight Count rules to BLOCK by name without a global override"
+  }
+  assert {
+    condition = (
+      one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-common-rule-set"]).statement[0].managed_rule_group_statement[0].name == "AWSManagedRulesCommonRuleSet" &&
+      one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-common-rule-set"]).statement[0].managed_rule_group_statement[0].version == "Version_1.24" &&
+      length(one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-common-rule-set"]).override_action[0].none) == 1 &&
+      length(one([for r in aws_wafv2_web_acl.cloudfront.rule : r if r.name == "managed-common-rule-set"]).statement[0].managed_rule_group_statement[0].rule_action_override) == 0
+    )
+    error_message = "CommonRuleSet must pin Version_1.24 with no override (every rule stays in Block)"
+  }
+  assert {
+    condition = (
+      length(aws_wafv2_web_acl.cloudfront.data_protection_config) == 1 &&
+      length(aws_wafv2_web_acl.cloudfront.data_protection_config[0].data_protection) == 3 &&
+      alltrue([for dp in aws_wafv2_web_acl.cloudfront.data_protection_config[0].data_protection : dp.action == "SUBSTITUTION"]) &&
+      jsonencode([for dp in aws_wafv2_web_acl.cloudfront.data_protection_config[0].data_protection : dp.field[0].field_type]) == jsonencode(["SINGLE_HEADER", "SINGLE_HEADER", "SINGLE_QUERY_ARGUMENT"]) &&
+      jsonencode([for dp in aws_wafv2_web_acl.cloudfront.data_protection_config[0].data_protection : dp.field[0].field_keys]) == jsonencode([["authorization"], ["cookie"], ["plate", "file", "url", "next"]])
+    )
+    error_message = "CloudFront web ACL data protection must substitute the authorization and cookie headers and the plate, file, url and next query arguments"
+  }
+}
+
+run "waf_alb_web_acl_and_association_contract" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_wafv2_web_acl.alb.name == "fleetsec-staging-alb" &&
+      aws_wafv2_web_acl.alb.scope == "REGIONAL" &&
+      length(aws_wafv2_web_acl.alb.default_action) == 1 &&
+      length(aws_wafv2_web_acl.alb.default_action[0].allow) == 1 &&
+      aws_wafv2_web_acl.alb.visibility_config[0].cloudwatch_metrics_enabled == true &&
+      aws_wafv2_web_acl.alb.visibility_config[0].sampled_requests_enabled == true
+    )
+    error_message = "ALB web ACL must be REGIONAL with default allow and metrics/sampled requests enabled"
+  }
+  assert {
+    condition = (
+      length(aws_wafv2_web_acl.alb.rule) == 3 &&
+      { for r in aws_wafv2_web_acl.alb.rule : r.name => r.priority } == {
+        "managed-sqli"             = 1
+        "managed-known-bad-inputs" = 2
+        "managed-common-rule-set"  = 3
+      } &&
+      alltrue([for r in aws_wafv2_web_acl.alb.rule : r.visibility_config[0].cloudwatch_metrics_enabled && r.visibility_config[0].sampled_requests_enabled])
+    )
+    error_message = "regional web ACL must have only the three managed rule groups (no geo, no rate limit) with explicit priorities 1..3"
+  }
+  assert {
+    condition = (
+      one([for r in aws_wafv2_web_acl.alb.rule : r if r.name == "managed-sqli"]).statement[0].managed_rule_group_statement[0].name == "AWSManagedRulesSQLiRuleSet" &&
+      one([for r in aws_wafv2_web_acl.alb.rule : r if r.name == "managed-sqli"]).statement[0].managed_rule_group_statement[0].version == "Version_2.7" &&
+      jsonencode(sort([for o in one([for r in aws_wafv2_web_acl.alb.rule : r if r.name == "managed-sqli"]).statement[0].managed_rule_group_statement[0].rule_action_override : o.name])) == jsonencode([
+        "SQLiMultibyteEscapeBypass_BODY",
+        "SQLiMultibyteEscapeBypass_HEADER",
+        "SQLiMultibyteEscapeBypass_QUERYARGUMENTS",
+        "SQLiMultibyteEscapeBypass_URIPATH",
+      ]) &&
+      one([for r in aws_wafv2_web_acl.alb.rule : r if r.name == "managed-known-bad-inputs"]).statement[0].managed_rule_group_statement[0].version == "Version_1.30" &&
+      jsonencode(sort([for o in one([for r in aws_wafv2_web_acl.alb.rule : r if r.name == "managed-known-bad-inputs"]).statement[0].managed_rule_group_statement[0].rule_action_override : o.name])) == jsonencode([
+        "ApacheMod_HTTP2",
+        "Java4Shell_AUTHORIZATION_HEADER",
+        "Java4Shell_BODY",
+        "Java4Shell_HEADER",
+        "Java4Shell_QUERYARGUMENTS",
+        "Ruby2Shell_METHODOVERRIDE_HEADER",
+        "Ruby2Shell_MULTIPARTMETHOD",
+        "Ruby2Shell_MethodOverride_BODY",
+      ]) &&
+      one([for r in aws_wafv2_web_acl.alb.rule : r if r.name == "managed-common-rule-set"]).statement[0].managed_rule_group_statement[0].version == "Version_1.24" &&
+      length(one([for r in aws_wafv2_web_acl.alb.rule : r if r.name == "managed-common-rule-set"]).statement[0].managed_rule_group_statement[0].rule_action_override) == 0 &&
+      alltrue([for r in aws_wafv2_web_acl.alb.rule : length(r.override_action[0].none) == 1])
+    )
+    error_message = "regional web ACL must keep the same managed rule groups, versions and per-rule BLOCK overrides as the CloudFront web ACL"
+  }
+  assert {
+    condition = (
+      length(aws_wafv2_web_acl.alb.data_protection_config) == 1 &&
+      length(aws_wafv2_web_acl.alb.data_protection_config[0].data_protection) == 3 &&
+      alltrue([for dp in aws_wafv2_web_acl.alb.data_protection_config[0].data_protection : dp.action == "SUBSTITUTION"]) &&
+      jsonencode([for dp in aws_wafv2_web_acl.alb.data_protection_config[0].data_protection : dp.field[0].field_type]) == jsonencode(["SINGLE_HEADER", "SINGLE_HEADER", "SINGLE_QUERY_ARGUMENT"]) &&
+      jsonencode([for dp in aws_wafv2_web_acl.alb.data_protection_config[0].data_protection : dp.field[0].field_keys]) == jsonencode([["authorization"], ["cookie"], ["plate", "file", "url", "next"]])
+    )
+    error_message = "regional web ACL data protection must substitute the authorization and cookie headers and the plate, file, url and next query arguments"
+  }
+  assert {
+    condition = (
+      aws_wafv2_web_acl_association.alb.resource_arn == aws_lb.main.arn &&
+      aws_wafv2_web_acl_association.alb.web_acl_arn == aws_wafv2_web_acl.alb.arn
+    )
+    error_message = "the regional web ACL must be associated with the internal ALB"
+  }
+  assert {
+    condition = (
+      aws_wafv2_ip_set.geo_exceptions.scope == "CLOUDFRONT" &&
+      aws_wafv2_ip_set.geo_exceptions.ip_address_version == "IPV4" &&
+      length(aws_wafv2_ip_set.geo_exceptions.addresses) == 0
+    )
+    error_message = "geo exceptions IP set must be CLOUDFRONT scope IPv4 and empty by default"
+  }
+}
+
+run "waf_logging_contract" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.waf_cloudfront.name == "aws-waf-logs-fleetsec-staging-cloudfront" &&
+      aws_cloudwatch_log_group.waf_cloudfront.retention_in_days == 365 &&
+      aws_cloudwatch_log_group.waf_cloudfront.kms_key_id == aws_kms_key.logs.arn &&
+      aws_cloudwatch_log_group.waf_alb.name == "aws-waf-logs-fleetsec-staging-alb" &&
+      aws_cloudwatch_log_group.waf_alb.retention_in_days == 365 &&
+      aws_cloudwatch_log_group.waf_alb.kms_key_id == aws_kms_key.logs.arn
+    )
+    error_message = "both WAF log groups must use the aws-waf-logs- prefix, 365 day retention and the logs CMK"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Principal.Service
+        if s.Sid == "AllowCloudWatchLogsWafCloudfront"
+      ]) == "logs.us-east-1.amazonaws.com" &&
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Condition.ArnEquals["kms:EncryptionContext:aws:logs:arn"]
+        if s.Sid == "AllowCloudWatchLogsWafCloudfront"
+      ]) == "arn:aws:logs:us-east-1:111122223333:log-group:aws-waf-logs-fleetsec-staging-cloudfront" &&
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Principal.Service
+        if s.Sid == "AllowCloudWatchLogsWafAlb"
+      ]) == "logs.us-east-1.amazonaws.com" &&
+      one([
+        for s in jsondecode(aws_kms_key.logs.policy).Statement : s.Condition.ArnEquals["kms:EncryptionContext:aws:logs:arn"]
+        if s.Sid == "AllowCloudWatchLogsWafAlb"
+      ]) == "arn:aws:logs:us-east-1:111122223333:log-group:aws-waf-logs-fleetsec-staging-alb"
+    )
+    error_message = "logs CMK policy must allow logs.us-east-1.amazonaws.com with the exact encryption context of each WAF log group"
+  }
+  assert {
+    condition = (
+      aws_wafv2_web_acl_logging_configuration.cloudfront.resource_arn == aws_wafv2_web_acl.cloudfront.arn &&
+      jsonencode(aws_wafv2_web_acl_logging_configuration.cloudfront.log_destination_configs) == jsonencode([aws_cloudwatch_log_group.waf_cloudfront.arn]) &&
+      (aws_wafv2_web_acl_logging_configuration.cloudfront.logging_filter == null || length(aws_wafv2_web_acl_logging_configuration.cloudfront.logging_filter) == 0) &&
+      aws_wafv2_web_acl_logging_configuration.alb.resource_arn == aws_wafv2_web_acl.alb.arn &&
+      jsonencode(aws_wafv2_web_acl_logging_configuration.alb.log_destination_configs) == jsonencode([aws_cloudwatch_log_group.waf_alb.arn]) &&
+      (aws_wafv2_web_acl_logging_configuration.alb.logging_filter == null || length(aws_wafv2_web_acl_logging_configuration.alb.logging_filter) == 0)
+    )
+    error_message = "both web ACL logging configurations must send to their log group with no logging_filter so every inspected request is logged"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_cloudwatch_log_resource_policy.waf_logs.policy_document).Statement[0].Principal.Service == "delivery.logs.amazonaws.com" &&
+      jsondecode(aws_cloudwatch_log_resource_policy.waf_logs.policy_document).Statement[0].Action == ["logs:CreateLogStream", "logs:PutLogEvents"] &&
+      jsondecode(aws_cloudwatch_log_resource_policy.waf_logs.policy_document).Statement[0].Resource == [
+        "arn:aws:logs:us-east-1:111122223333:log-group:aws-waf-logs-fleetsec-staging-cloudfront:*",
+        "arn:aws:logs:us-east-1:111122223333:log-group:aws-waf-logs-fleetsec-staging-alb:*",
+      ] &&
+      jsondecode(aws_cloudwatch_log_resource_policy.waf_logs.policy_document).Statement[0].Condition.StringEquals["aws:SourceAccount"] == "111122223333" &&
+      jsondecode(aws_cloudwatch_log_resource_policy.waf_logs.policy_document).Statement[0].Condition.ArnLike["aws:SourceArn"] == "arn:aws:logs:us-east-1:111122223333:*"
+    )
+    error_message = "log resource policy must follow the official delivery.logs.amazonaws.com form restricted to both WAF log groups"
+  }
+}
+
+run "accepts_valid_geo_exception" {
+  command = apply
+
+  variables {
+    geo_exceptions = [{
+      cidr    = "203.0.113.0/24"
+      expires = "2037-01-01T00:00:00Z"
+      reason  = "VPN egress during support window"
+      owner   = "Kevin Avilez"
+    }]
+  }
+
+  assert {
+    condition     = jsonencode(aws_wafv2_ip_set.geo_exceptions.addresses) == jsonencode(["203.0.113.0/24"])
+    error_message = "a valid temporary exception must be written to the CLOUDFRONT IPv4 IP set"
+  }
+}
+
+run "rejects_expired_geo_exception" {
+  command = plan
+
+  variables {
+    geo_exceptions = [{
+      cidr    = "203.0.113.0/24"
+      expires = "2020-01-01T00:00:00Z"
+      reason  = "expired"
+      owner   = "Kevin Avilez"
+    }]
+  }
+
+  expect_failures = [var.geo_exceptions]
+}
+
+run "rejects_non_ipv4_geo_exception" {
+  command = plan
+
+  variables {
+    geo_exceptions = [{
+      cidr    = "2001:db8::/32"
+      expires = "2037-01-01T00:00:00Z"
+      reason  = "IPv6 is not supported by the IPv4 IP set"
+      owner   = "Kevin Avilez"
+    }]
+  }
+
+  expect_failures = [var.geo_exceptions]
+}
+
+run "rejects_bad_geo_exception_expiry_format" {
+  command = plan
+
+  variables {
+    geo_exceptions = [{
+      cidr    = "203.0.113.0/24"
+      expires = "2037-01-01"
+      reason  = "date only is not RFC 3339"
+      owner   = "Kevin Avilez"
+    }]
+  }
+
+  expect_failures = [var.geo_exceptions]
+}
+
+run "rejects_geo_exception_without_reason_or_owner" {
+  command = plan
+
+  variables {
+    geo_exceptions = [{
+      cidr    = "203.0.113.0/24"
+      expires = "2037-01-01T00:00:00Z"
+      reason  = "  "
+      owner   = "Kevin Avilez"
+    }]
+  }
+
+  expect_failures = [var.geo_exceptions]
 }

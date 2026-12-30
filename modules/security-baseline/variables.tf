@@ -138,6 +138,48 @@ variable "cloudfront_prefix_list_id" {
   }
 }
 
+variable "geo_exceptions" {
+  description = "Temporary geographic exceptions for the CloudFront WAF geo rule: IPv4 CIDR, RFC 3339 expiry, reason and owner. Empty by default; every plan rejects expired entries."
+  type = list(object({
+    cidr    = string
+    expires = string
+    reason  = string
+    owner   = string
+  }))
+  default = []
+
+  validation {
+    condition     = alltrue([for item in var.geo_exceptions : can(cidrnetmask(item.cidr))])
+    error_message = "geo_exceptions[].cidr must be an IPv4 CIDR block; the CloudFront WAF exception IP set is IPv4 only."
+  }
+
+  validation {
+    condition = alltrue([
+      for item in var.geo_exceptions :
+      can(regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$", item.expires)) &&
+      can(timeadd(item.expires, "0s"))
+    ])
+    error_message = "geo_exceptions[].expires must be an RFC 3339 timestamp (for example 2027-01-31T23:59:59Z)."
+  }
+
+  validation {
+    condition = alltrue([
+      for item in var.geo_exceptions :
+      length(trimspace(item.reason)) > 0 && length(trimspace(item.owner)) > 0
+    ])
+    error_message = "geo_exceptions[].reason and geo_exceptions[].owner must not be empty."
+  }
+
+  validation {
+    condition = alltrue([
+      for item in var.geo_exceptions :
+      !can(regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$", item.expires)) ||
+      timecmp(item.expires, plantimestamp()) > 0
+    ])
+    error_message = "geo_exceptions[].expires must be in the future; the expiry is checked on every plan but removing a deployed exception still requires applying the change."
+  }
+}
+
 variable "image_tag" {
   description = "Immutable ECR image tag referenced by the ECS task definition. Must not be latest."
   type        = string
