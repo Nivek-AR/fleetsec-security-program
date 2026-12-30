@@ -74,6 +74,7 @@ tests/security_baseline.tftest.hcl... in progress
   run "sns_security_alerts_topic_and_subscription"... pass
   run "sns_security_alerts_topic_policy"... pass
   run "kms_logs_new_statements_and_existing_intact"... pass
+  run "kms_alerts_key_policy_rotation_and_alias"... pass
   run "cloudtrail_cloudwatch_logs_integration"... pass
   run "cloudtrail_logs_role_and_policy"... pass
   run "security_metric_filters_exact_contracts"... pass
@@ -89,10 +90,23 @@ tests/security_baseline.tftest.hcl... in progress
   run "guardduty_central_rule_and_sns_target"... pass
   run "guardduty_eventbridge_role_trust_and_policy"... pass
   run "rejects_invalid_guardduty_region_code"... pass
+  run "accepts_seventeen_guardduty_regions_in_any_order"... pass
+  run "rejects_single_guardduty_region"... pass
+  run "rejects_sixteen_guardduty_regions"... pass
   run "rejects_duplicate_guardduty_regions"... pass
-  run "rejects_opt_in_guardduty_region"... pass
+  run "rejects_unauthorized_guardduty_region"... pass
   run "rejects_guardduty_regions_without_module_region"... pass
 tests/security_baseline.tftest.hcl... tearing down
 tests/security_baseline.tftest.hcl... pass
 
-Success! 93 passed, 0 failed.
+Success! 97 passed, 0 failed.
+tests/guardduty_regions.tftest.hcl... in progress
+  run "accepts_seventeen_guardduty_regions_in_any_order"... pass
+  run "rejects_single_guardduty_region"... pass
+  run "rejects_sixteen_guardduty_regions"... pass
+  run "rejects_duplicate_guardduty_regions"... pass
+  run "rejects_unauthorized_guardduty_region"... pass
+tests/guardduty_regions.tftest.hcl... tearing down
+tests/guardduty_regions.tftest.hcl... pass
+
+Success! 5 passed, 0 failed.

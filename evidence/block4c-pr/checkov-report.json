@@ -1,10 +1,10 @@
 {
   "blocking": [],
-  "commit": "e1c594ff5e78ac9c8047a439affc759246a1a6ef",
+  "commit": "003e28792473288224b1786043e79e6c3e650648",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-30T14:49:51Z",
+  "generated_at": "2026-12-30T16:15:48Z",
   "metadata": {
     "fixture_checks": [
       "CKV_AWS_24",
@@ -303,8 +303,8 @@
           "resource": "module.security_baseline.aws_lb.main"
         }
       ],
-      "passed": 629,
-      "resources": 388,
+      "passed": 637,
+      "resources": 392,
       "roots": [
         "modules/security-baseline",
         "infra/staging"
@@ -312,7 +312,7 @@
       "skipped": 60,
       "status": "clean"
     },
-    "real_terraform_coverage": "scanned:388",
+    "real_terraform_coverage": "scanned:392",
     "real_terraform_roots": [
       "modules/security-baseline",
       "infra/staging"

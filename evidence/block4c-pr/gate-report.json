@@ -1,10 +1,10 @@
 {
   "blocking": [],
-  "commit": "e1c594ff5e78ac9c8047a439affc759246a1a6ef",
+  "commit": "003e28792473288224b1786043e79e6c3e650648",
   "complete": true,
   "errors": [],
   "findings": [],
-  "generated_at": "2026-12-30T14:54:37Z",
+  "generated_at": "2026-12-30T16:19:59Z",
   "metadata": {
     "checkov_port_variable": {
       "errors": [],
@@ -1425,6 +1425,26 @@
       "wildcard_exceptions": [
         {
           "actions": [
+            "kms:*"
+          ],
+          "conditions": null,
+          "effect": "Allow",
+          "expected_uses": 1,
+          "id": "kms-key-administration-4c",
+          "policy_kind": "key_policy",
+          "reason": "Action kms:* for the block 4c dedicated security alerts CMK requires this exact exception. Resource \"*\" in the key policy is not a wildcard: AWS KMS Developer Guide, Key policies, states that in a key policy Resource \"*\" means this KMS key.",
+          "resource_type": "aws_kms_key",
+          "resources": [
+            "*"
+          ],
+          "sid": "KeyAdministration4c",
+          "source": {
+            "section": "Elements in a key policy",
+            "url": "https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html#key-policy-elements"
+          }
+        },
+        {
+          "actions": [
             "kms:Decrypt",
             "kms:GenerateDataKey*"
           ],
@@ -1561,8 +1581,8 @@
       "aws_iam_role_policy_attachment": 1,
       "aws_iam_service_linked_role": 1,
       "aws_internet_gateway": 1,
-      "aws_kms_alias": 7,
-      "aws_kms_key": 7,
+      "aws_kms_alias": 8,
+      "aws_kms_key": 8,
       "aws_lb": 1,
       "aws_lb_listener": 1,
       "aws_lb_target_group": 1,
@@ -1598,7 +1618,7 @@
       "aws_wafv2_web_acl_association": 1,
       "aws_wafv2_web_acl_logging_configuration": 2
     },
-    "resources_checked": 224,
+    "resources_checked": 226,
     "status": "clean",
     "tolerated_unknowns_used": [
       "module.security_baseline.aws_acm_certificate_validation.origin#certificate_arn",
@@ -1683,6 +1703,7 @@
       "iam-flow-logs-log-streams": 1,
       "kms-key-administration": 2,
       "kms-key-administration-4b": 5,
+      "kms-key-administration-4c": 1,
       "kms-sns-cloudwatch-alarm-generate-data-key": 1,
       "kms-sns-eventbridge-generate-data-key": 1,
       "s3-cloudtrail-write": 1,

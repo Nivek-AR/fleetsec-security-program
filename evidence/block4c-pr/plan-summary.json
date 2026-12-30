@@ -33,8 +33,8 @@
     "aws_iam_role_policy_attachment": 1,
     "aws_iam_service_linked_role": 1,
     "aws_internet_gateway": 1,
-    "aws_kms_alias": 7,
-    "aws_kms_key": 7,
+    "aws_kms_alias": 8,
+    "aws_kms_key": 8,
     "aws_lb": 1,
     "aws_lb_listener": 1,
     "aws_lb_target_group": 1,
@@ -70,5 +70,5 @@
     "aws_wafv2_web_acl_association": 1,
     "aws_wafv2_web_acl_logging_configuration": 2
   },
-  "resources_checked": 224
+  "resources_checked": 226
 }
