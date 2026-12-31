@@ -41,7 +41,7 @@ La ficha es relativa (`T+...`) y no entrega región, fechas absolutas, nombres d
 | `<LOG_GROUP_NAME>` | Log group de CloudWatch Logs a exportar (uno por elemento de `LOG_GROUP_NAMES`). | La ficha no da log groups. |
 | `<EXPORT_WINDOW_START_UTC>` / `<EXPORT_WINDOW_END_UTC>` | Ventana de exportación en UTC ISO-8601 para `create-export-task`. | La ficha no la da. Se convierte a milisegundos desde epoch para la CLI. |
 | `ACCESS_KEY_ID` | ID de cada access key de las identidades IAM del incidente. | Se obtiene con `aws iam list-access-keys` en el Paso 1; no se escribe a mano. |
-| `ROLE_NAME` / rol asumido | Nombre/ARN de los roles asumidos por las identidades del incidente durante la ventana. | Se obtiene de CloudTrail `sts:AssumeRole` en el Paso 3; no se asumen roles ajenos. |
+| `ROLE_NAME` / rol asumido | Nombre/ARN de los roles locales asumidos por las identidades del incidente durante la ventana, incluidos los saltos encadenados y el cambio de rol en consola. | Se obtiene con `docs/incident-response/reconstruct_role_chain.py` en el Paso 3.2; los roles de otra cuenta solo se inventarían y escalan. |
 | IDs de ENI, SG, subred, NACL, volumen y snapshot | Recursos derivados de `i-0abc1234def56789`. | Se obtienen con comandos de solo lectura del Paso 4 y Paso 5; no se inventan. |
 | `REVOKE_BEFORE_UTC` | Marca temporal UTC de corte para `aws:TokenIssueTime`. | Se genera con `date -u` en el momento del Paso 3. |
 | `NEW_PASSWORD` | Contraseña nueva de rollback del Paso 2. | Se obtiene de un canal aprobado de secretos; nunca se registra ni se versiona. |
@@ -293,42 +293,119 @@ Referencias CLI: [aws iam put-user-policy](https://awscli.amazonaws.com/v2/docum
 
 ### 3.2 Buscar roles asumidos por las identidades del incidente y revocar sus sesiones
 
-Buscar en CloudTrail los eventos `sts:AssumeRole` de la ventana del incidente y filtrar **solo** a los invocados por `svc-monitoring` o por `INITIAL_CONSOLE_IAM_USER` (incluyendo role chaining mediante `sessionContext.sessionIssuer`). Si `INITIAL_CONSOLE_IAM_USER` es `UNKNOWN` o vacío, el filtro no coincide con nada para ese valor y no se amplía a otros usuarios ([AWS CLI v2 — cloudtrail lookup-events](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/cloudtrail/lookup-events.html), consultado 2026-12-30 UTC).
+**Hechos verificados (fuentes oficiales consultadas el 2026-12-31 UTC):**
+
+- En CloudTrail, un `sts:AssumeRole` exitoso registra en `responseElements.credentials` los campos `accessKeyId`, `sessionToken` y `expiration` (sin `secretAccessKey`) y en `responseElements.assumedRoleUser` el ARN `assumed-role/<rol>/<sesión>`; las llamadas posteriores firmadas con esas credenciales muestran `userIdentity.accessKeyId` (`ASIA…`) y `userIdentity.arn` con la forma `assumed-role/<rol>/<sesión>` ([IAM — Logging IAM and AWS STS API calls with AWS CloudTrail](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html), consultado 2026-12-31 UTC). Por eso, desde el segundo salto de una cadena, el `userIdentity.arn` ya no es el usuario original y hay que encadenar `accessKeyId` y `assumedRoleUser.arn`, no buscar el nombre del usuario en cada evento.
+- El cambio de rol en la consola de IAM autoriza **cada** cambio con las credenciales originales del usuario, también al pasar de `RoleA` a `RoleB`; no equivale a encadenar credenciales de `RoleA` ([IAM — Switch to an IAM role (console)](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-console.html), consultado 2026-12-31 UTC). Por eso los `AssumeRole` de un cambio de rol en consola quedan firmados con la identidad original del usuario y entran en la cadena si esa identidad es una semilla del incidente.
+- `lookup-events` admite 2 solicitudes por segundo por cuenta y región, devuelve hasta 50 resultados por página y conserva 90 días de historial; la AWS CLI v2 pagina automáticamente por defecto ([AWS CLI v2 — cloudtrail lookup-events](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/cloudtrail/lookup-events.html) y [CloudTrail API — LookupEvents](https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_LookupEvents.html), consultados 2026-12-31 UTC). El modo de reintentos `standard` reintenta errores de throttling; se fija explícitamente con `AWS_RETRY_MODE=standard` y `AWS_MAX_ATTEMPTS` ([AWS CLI — Retry mode](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-retries.html), consultado 2026-12-31 UTC).
+- Los `AssumeRole` invocados por un endpoint regional de STS se registran en la región de ese endpoint; los del endpoint global se registran en `us-east-1`. La lista de regiones se obtiene con `aws ec2 describe-regions --all-regions --filters Name=opt-in-status,Values=opt-in-not-required,opted-in` y se agrega siempre `us-east-1` ([AWS CLI v2 — ec2 describe-regions](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-regions.html), consultado 2026-12-31 UTC).
+
+La reconstrucción usa un único script Python 3 de biblioteca estándar versionado junto a este playbook: [`docs/incident-response/reconstruct_role_chain.py`](reconstruct_role_chain.py). **No se usa `jq` para esta lógica.** El script decodifica cada `Events[].CloudTrailEvent` (que CloudTrail entrega como texto JSON serializado), hace un cierre transitivo iterativo hasta punto fijo independiente del orden de los eventos y separa tres conjuntos: `principal_arns` (semilla: ARN exacto de cada usuario IAM del incidente obtenido con `aws iam get-user`, incluida la ruta del usuario; se agregan los `assumedRoleUser.arn` de los saltos), `access_key_ids` (`credentials.accessKeyId` emitidos en la cadena) y `role_arns` (`requestParameters.roleArn` de los saltos exitosos, solo inventario y alcance de revocación, nunca criterio de propagación). Un `AssumeRole` entra en la cadena solo si `userIdentity.arn` está exactamente en `principal_arns` o `userIdentity.accessKeyId` está en `access_key_ids`. Solo un `AssumeRole` exitoso (sin `errorCode` y con `credentials.accessKeyId` y `assumedRoleUser.arn`) propaga la cadena y agrega el rol al inventario; los fallidos de identidades de la cadena se registran aparte en `attempts` (no son sesiones emitidas ni roles a revocar). Un evento malformado o sin los campos necesarios se registra en `limitations` y nunca se descarta en silencio. Los roles de otra cuenta quedan en el inventario y en `escalations` para escalamiento, sin aplicarles políticas locales. El script lee solo los campos necesarios y **nunca escribe ni imprime `sessionToken` ni secretos**.
+
+**Seguridad de los datos crudos:** las respuestas de `lookup-events` y los resultados del incidente se procesan **fuera de Git**, en un directorio local restringido (`umask 077`, permisos `700`). No se versionan en el repositorio. Si `INITIAL_CONSOLE_IAM_USER` es `UNKNOWN` o vacío, las semillas son solo los usuarios IAM confirmados (por ejemplo `svc-monitoring`) y no se amplía el alcance a otros usuarios.
+
+Recolectar los eventos `AssumeRole` por región (CLI v2 con paginación automática; no usar `--no-paginate` salvo que se reanude manualmente con `--starting-token` y se acumulen los `Events`):
 
 ```bash
-aws cloudtrail lookup-events \
-  --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRole \
-  --start-time "$INCIDENT_START_UTC" --end-time "$INCIDENT_END_UTC" \
-  --region "$REGION" --output json > assume-role-events.json
+umask 077
+IR_ASSUME_DIR="$HOME/ir-evidencia/assume-role"
+mkdir -p "$IR_ASSUME_DIR"
+chmod 700 "$IR_ASSUME_DIR"
 
-# La CLI v2 pagina lookup-events automáticamente; si se usa --no-paginate, reanudar con --starting-token y acumular los Events.
+# Reintentos estándar para throttling con máximo explícito de intentos.
+export AWS_RETRY_MODE=standard
+export AWS_MAX_ATTEMPTS=10
+
+# Regiones comerciales opt-in-not-required/opted-in más us-east-1 (endpoint global de STS).
+REGIONS_LIST="$IR_ASSUME_DIR/regiones-consulta.txt"
+aws ec2 describe-regions --all-regions \
+  --filters Name=opt-in-status,Values=opt-in-not-required,opted-in \
+  --query 'Regions[].RegionName' --output text \
+  | tr '\t' '\n' | awk 'NF' > "$REGIONS_LIST"
+printf 'us-east-1\n' >> "$REGIONS_LIST"
+sort -u -o "$REGIONS_LIST" "$REGIONS_LIST"
+
+# Semillas: ARN exacto (con ruta) de cada usuario IAM del incidente.
+SEED_ARGS=()
+for IAM_USER in "${INCIDENT_IAM_USERS[@]}"; do
+  USER_ARN="$(aws iam get-user --user-name "$IAM_USER" --query 'User.Arn' --output text)"
+  if [ -z "$USER_ARN" ] || [ "$USER_ARN" = "None" ]; then
+    echo "No se pudo obtener el ARN de $IAM_USER; detenerse" >&2
+    exit 1
+  fi
+  SEED_ARGS+=(--seed-arn "$USER_ARN")
+done
+
+EVENT_ARGS=()
+FAILED_ARGS=()
+EXPECTED_ARGS=()
+: > "$IR_ASSUME_DIR/regiones-fallidas.txt"
+while read -r REGION_IR; do
+  [ -n "$REGION_IR" ] || continue
+  EXPECTED_ARGS+=(--expected-region "$REGION_IR")
+  OUT_FILE="$IR_ASSUME_DIR/assume-role-${REGION_IR}.json"
+  if aws cloudtrail lookup-events \
+      --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRole \
+      --start-time "$INCIDENT_START_UTC" --end-time "$INCIDENT_END_UTC" \
+      --region "$REGION_IR" --output json > "$OUT_FILE" \
+      2> "$IR_ASSUME_DIR/assume-role-${REGION_IR}.err"; then
+    EVENT_ARGS+=(--events "${REGION_IR}=${OUT_FILE}")
+  else
+    printf '%s\n' "$REGION_IR" | tee -a "$IR_ASSUME_DIR/regiones-fallidas.txt" >&2
+    FAILED_ARGS+=(--failed-region "$REGION_IR")
+  fi
+done < "$REGIONS_LIST"
+
+ROLE_CHAIN_JSON="$IR_ASSUME_DIR/role-chain.json"
+python3 docs/incident-response/reconstruct_role_chain.py \
+  "${SEED_ARGS[@]}" "${EVENT_ARGS[@]}" "${FAILED_ARGS[@]}" "${EXPECTED_ARGS[@]}" \
+  > "$ROLE_CHAIN_JSON"
 ```
 
-Filtrar eventos y obtener ARN y nombre de los roles asumidos (solo de las identidades del incidente):
+La salida del script es JSON. Si falta alguna región consultada, falló o no hubo permiso, la salida declara `reconstruction_status: "incomplete"` y `reconstruction_message: "reconstrucción incompleta"`; se registra el GAP con `regions_failed`, `regions_missing` y `limitations`, se reintenta la recolección de las regiones faltantes antes de cerrar el alcance y se deja constancia en el expediente. Si hay `limitations` (eventos malformados o con campos faltantes) también se registra la limitación; nunca se asume que la cadena está completa sin revisar `reconstruction_status`.
+
+Extraer los roles locales y los de otra cuenta sin `jq` (solo Python 3):
 
 ```bash
-jq -r --arg ID1 "svc-monitoring" --arg ID2 "${INITIAL_CONSOLE_IAM_USER:-UNKNOWN}" '
-  def coincide($ui; $id):
-    (($id != "") and ($id != "UNKNOWN")) and
-    ((($ui.userName // "") == $id)
-     or ((($ui.arn // "") | contains($id)))
-     or ((($ui.sessionContext.sessionIssuer.userName // "") == $id))
-     or ((($ui.sessionContext.sessionIssuer.arn // "") | contains($id))));
-
-  .Events[].CloudTrailEvent | fromjson
-  | select((.eventSource // "") == "sts.amazonaws.com"
-           and (.eventName // "") == "AssumeRole")
-  | select(coincide(.userIdentity; $ID1) or coincide(.userIdentity; $ID2))
-  | {eventTime, userIdentity, roleArn: (.requestParameters.roleArn // ""),
-     roleSessionName: (.requestParameters.roleSessionName // ""),
-     assumedRoleUser: (.responseElements.assumedRoleUser.arn // "")}
-' assume-role-events.json > roles-asumidos.jsonl
-
-jq -r '.roleArn | select(length > 0)' roles-asumidos.jsonl | sort -u > roles-asumidos-arn.txt
-jq -r '.roleArn | select(length > 0) | split("/")[-1]' roles-asumidos.jsonl | sort -u > roles-asumidos-nombre.txt
+python3 - "$ROLE_CHAIN_JSON" "$IR_ASSUME_DIR" <<'PY'
+import json, pathlib, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+out = pathlib.Path(sys.argv[2])
+(out / "reconstruction-status.txt").write_text(
+    "\n".join([
+        data["reconstruction_message"],
+        "status=" + data["reconstruction_status"],
+        "regions_queried=" + ",".join(data["regions_queried"]),
+        "regions_processed=" + ",".join(data["regions_processed"]),
+        "regions_failed=" + ",".join(data["regions_failed"]),
+        "regions_missing=" + ",".join(data["regions_missing"]),
+        "limitations=" + str(len(data["limitations"])),
+        "attempts=" + str(len(data["attempts"])),
+    ]) + "\n",
+    encoding="utf-8",
+)
+(out / "roles-locales-nombre.txt").write_text(
+    "\n".join(data["local_role_names"]) + ("\n" if data["local_role_names"] else ""),
+    encoding="utf-8",
+)
+(out / "roles-otra-cuenta-arn.txt").write_text(
+    "\n".join(data["cross_account_role_arns"]) + ("\n" if data["cross_account_role_arns"] else ""),
+    encoding="utf-8",
+)
+print((out / "reconstruction-status.txt").read_text(encoding="utf-8"), end="")
+PY
 ```
 
-**Documentar el impacto antes de aplicar políticas a los roles.** Para cada rol asumido en el incidente, revisar su política de confianza (quiénes pueden asumirlo, por ejemplo otros usuarios legítimos, workloads o un IdP) y sus políticas inline existentes; no tocar roles que no aparezcan en `roles-asumidos-nombre.txt`. La política `aws:TokenIssueTime` adjunta a un rol deniega a **todos** los usuarios de ese rol con sesiones emitidas antes del corte, no solo al atacante; los usuarios legítimos deberán reautenticarse y obtener credenciales nuevas, y la CLI puede conservar credenciales en caché hasta que expiren ([IAM — Revoke IAM role temporary security credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), consultado 2026-12-30 UTC). Si el rol es un service-linked role, no se puede revocar por este mecanismo; si es un rol creado por IAM Identity Center (`AWSReservedSSO_...` o ruta `aws-reserved/sso.amazonaws.com`), no intentar editarlo con `put-role-policy`: seguir 3.3.
+**Qué invalida cada política y alcance de la revocación:**
+
+| Política / acción | Qué invalida | Qué no invalida |
+|---|---|---|
+| Política inline `Deny` total del Paso 2 sobre el usuario IAM | Todas las acciones del usuario, incluidas sus access keys de larga duración y sesiones de consola | Sesiones ya emitidas de roles asumidos (`assumed-role/...`), que se rigen por la política de cada rol |
+| Política `aws:TokenIssueTime` del Paso 3.1 sobre el usuario IAM | Credenciales temporales y sesiones de consola del usuario emitidas antes de `REVOKE_BEFORE_UTC` | Access keys de larga duración (quedaron `Inactive` en el Paso 1 y cubiertas por el `Deny` del Paso 2) |
+| Política `aws:TokenIssueTime` del Paso 3.2 sobre **cada rol local** de `roles-locales-nombre.txt` | Todas las sesiones de ese rol emitidas antes de `REVOKE_BEFORE_UTC`, tanto las del atacante como las de usuarios legítimos del rol; cada salto de la cadena emite credenciales propias y necesita su propia política | Sesiones ya emitidas de roles distintos asumidos después (por ejemplo `RoleB` emitido con `RoleA` no se revoca con la política de `RoleA`; por eso se aplica a todos los roles de la cadena); credenciales de larga duración ajenas al rol |
+| Roles de otra cuenta en `roles-otra-cuenta-arn.txt` | Nada desde esta cuenta: se documenta el ARN y se escala a respuesta a incidentes de la cuenta propietaria | No se ejecuta `get-role`/`put-role-policy` sobre roles de otra cuenta |
+
+**Impacto en usuarios legítimos (conservar la advertencia):** la política `aws:TokenIssueTime` adjunta a un rol deniega a **todos** los usuarios de ese rol con sesiones emitidas antes del corte, no solo al atacante; los usuarios legítimos deberán reautenticarse y obtener credenciales nuevas, y la CLI puede conservar credenciales en caché hasta que expiren ([IAM — Revoke IAM role temporary security credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), consultado 2026-12-31 UTC). **Documentar el impacto antes de aplicar políticas a los roles.** Para cada rol local en `roles-locales-nombre.txt`, revisar su política de confianza (quiénes pueden asumirlo, por ejemplo otros usuarios legítimos, workloads o un IdP) y sus políticas inline existentes; no tocar roles que no aparezcan en esa lista. Si el rol es un service-linked role, no se puede revocar por este mecanismo; si es un rol creado por IAM Identity Center (`AWSReservedSSO_...` o ruta `aws-reserved/sso.amazonaws.com`), no intentar editarlo con `put-role-policy`: seguir 3.3.
 
 ```bash
 while read -r ROLE_NAME; do
@@ -337,10 +414,10 @@ while read -r ROLE_NAME; do
     > "evidencia-rol-${ROLE_NAME}.json"
   aws iam list-role-policies --role-name "$ROLE_NAME" --output json \
     > "evidencia-rol-${ROLE_NAME}-inline-antes.json"
-done < roles-asumidos-nombre.txt
+done < "$IR_ASSUME_DIR/roles-locales-nombre.txt"
 ```
 
-Con aprobación del responsable de incidente y el impacto documentado, adjuntar la política de corte a cada rol asumido identificado (no a roles ajenos):
+Con aprobación del responsable de incidente y el impacto documentado, adjuntar la política de corte a cada rol local asumido identificado (no a roles ajenos ni de otra cuenta):
 
 ```bash
 while read -r ROLE_NAME; do
@@ -349,10 +426,17 @@ while read -r ROLE_NAME; do
     --role-name "$ROLE_NAME" \
     --policy-name "$REVOKE_POLICY_NAME" \
     --policy-document file:///tmp/deny-sessions-before-cutoff.json
-done < roles-asumidos-nombre.txt
+done < "$IR_ASSUME_DIR/roles-locales-nombre.txt"
 ```
 
-Referencias CLI: [aws iam get-role](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-role.html), [aws iam list-role-policies](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-role-policies.html), [aws iam put-role-policy](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-role-policy.html) (consultadas 2026-12-30 UTC). Si un rol asumido pertenece a otra cuenta, `get-role`/`put-role-policy` en esta cuenta no lo gestionan: documentar el ARN y escalar a respuesta a incidentes de esa cuenta; no asumir que la política local lo revoca.
+Referencias CLI: [aws iam get-role](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-role.html), [aws iam list-role-policies](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-role-policies.html), [aws iam put-role-policy](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-role-policy.html), [aws iam get-user](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-user.html) (consultadas 2026-12-31 UTC). Si un rol asumido pertenece a otra cuenta, `get-role`/`put-role-policy` en esta cuenta no lo gestionan: se usa `roles-otra-cuenta-arn.txt` y `escalations` para documentar el ARN, los eventos de origen y escalar a respuesta a incidentes de esa cuenta; no se asume que la política local lo revoca ni se toca ese rol.
+
+**Casos no reconstruibles (declararlos en el expediente):**
+- Identidad inicial de consola desconocida (`INITIAL_CONSOLE_IAM_USER="UNKNOWN"`): los roles asumidos por esa identidad no son descubribles con las semillas disponibles, salvo que coincidan por otra identidad de la cadena; registrar el GAP.
+- Sesiones creadas sin un `AssumeRole` registrado en CloudTrail dentro de la ventana del incidente: credenciales de larga duración, root, `AssumeRoleWithSAML`/`AssumeRoleWithWebIdentity`, sesiones federadas o de IAM Identity Center no cubiertas por el filtro `EventName=AssumeRole`, o eventos anteriores a la ventana o a los 90 días de historial de CloudTrail.
+- Regiones fallidas, sin permiso o faltantes, o eventos malformados/limitaciones reportados por el script: reconstrucción incompleta.
+- Roles y sesiones de otra cuenta: solo inventario y escalamiento; las sesiones de esos roles y sus recursos se revocan en la cuenta propietaria.
+- Rol de servicio o rol gestionado por IAM Identity Center detectado entre los saltos: seguir 3.3; no se edita con `put-role-policy`.
 
 ### 3.3 Identidades federadas e IAM Identity Center
 
@@ -376,7 +460,7 @@ while read -r ROLE_NAME; do
   aws iam delete-role-policy \
     --role-name "$ROLE_NAME" \
     --policy-name "$REVOKE_POLICY_NAME"
-done < roles-asumidos-nombre.txt
+done < "$IR_ASSUME_DIR/roles-locales-nombre.txt"
 ```
 
 Si la política de rol se adjuntó dos veces con el mismo nombre, no borrar hasta que el responsable de incidente confirme la ventana; registrar nombres y horas de corte.
