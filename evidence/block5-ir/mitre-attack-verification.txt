@@ -1,0 +1,84 @@
+MITRE ATT&CK verification — Block 5 / PR 5 / PR 49 correction round
+
+===============================================================================
+1. Ficha mapping: ATT&CK v14.1 STIX
+===============================================================================
+source_url: https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-14.1.json
+download_command: curl -sS -L -o local/ir/enterprise-attack-14.1.json -w "HTTP %{http_code} bytes %{size_download} url %{url_effective}\n" "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-14.1.json"
+http_status: 200
+download_date_utc: 2026-12-30T18:40:18Z
+sha256_command: sha256sum local/ir/enterprise-attack-14.1.json
+sha256_output: 13af7514ad1bcb59deba6b6b46571168544bbe674eb52f41361916bb1cd9c3d6 *local/ir/enterprise-attack-14.1.json
+artifact_sha256: 13af7514ad1bcb59deba6b6b46571168544bbe674eb52f41361916bb1cd9c3d6
+file_size_bytes: 41775867
+verification_method: parsed JSON objects with type=attack-pattern; matched external_references.source_name=mitre-attack external_id; compared each cited name with the STIX name (exact string match); checked T1090.003 description includes the Tor network.
+
+technique_verification_v14_1:
+| technique_id | cited_name | stix_name | exact_name_match | present_in_stix | counted |
+| T1078 | Valid Accounts | Valid Accounts | yes | yes | parent |
+| T1078.004 | Cloud Accounts | Cloud Accounts | yes | yes | yes (observed) |
+| T1090 | Proxy | Proxy | yes | yes | parent |
+| T1090.003 | Multi-hop Proxy | Multi-hop Proxy | yes | yes | yes (observed) |
+| T1098 | Account Manipulation | Account Manipulation | yes | yes | parent |
+| T1098.001 | Additional Cloud Credentials | Additional Cloud Credentials | yes | yes | yes (observed) |
+| T1098.003 | Additional Cloud Roles | Additional Cloud Roles | yes | yes | yes (observed) |
+| T1530 | Data from Cloud Storage | Data from Cloud Storage | yes | yes | yes (observed) |
+| T1562 | Impair Defenses | Impair Defenses | yes | yes | parent |
+| T1562.008 | Disable or Modify Cloud Logs | Disable or Modify Cloud Logs | yes | yes | yes (attempted) |
+| T1048 | Exfiltration Over Alternative Protocol | Exfiltration Over Alternative Protocol | yes | yes | parent |
+| T1048.003 | Exfiltration Over Unencrypted Non-C2 Protocol | Exfiltration Over Unencrypted Non-C2 Protocol | yes | yes | yes (observed, GuardDuty finding) |
+| T1041 | Exfiltration Over C2 Channel | Exfiltration Over C2 Channel | yes | yes | NO (hypothesis; candidate unassigned) |
+| T1048.002 | Exfiltration Over Asymmetric Encrypted Non-C2 Protocol | Exfiltration Over Asymmetric Encrypted Non-C2 Protocol | yes | yes | NO (hypothesis; candidate unassigned) |
+| T1610 | Deploy Container | Deploy Container | yes | yes | NO (hypothesis) |
+| T1136 | Create Account | Create Account | yes | yes | NO (not T1136) |
+| T1071 | Application Layer Protocol | Application Layer Protocol | yes | yes | NO (not assigned) |
+| T1071.004 | DNS | DNS | yes | yes | NO (not claimed as C2) |
+
+t1090_003_description_v14_1: includes "onion routing networks, such as the publicly available TOR network" (Tor network use verified in the official STIX v14.1 description).
+t1041_withdrawn_from_count: yes — flow 10.0.2.45:39201 -> 185.220.101.22:443 (38 min, ~49 GB, VPC Flow Logs) proves observed exfiltration in Flow Logs but not an existing C2 channel; channel/protocol undetermined; candidates unassigned T1041 and T1048.002.
+t1048_003_attribution: GuardDuty finding Trojan:EC2/DNSDataExfiltration on i-0abc1234def56789; no forensic DNS traffic evidence claimed (line of time has no raw DNS logs/process attribution).
+cited_absent_ids: none — every technique ID cited in docs/incident-response/mitre-attack.md is present in enterprise-attack-14.1.json.
+counted_technique_ids: 7 (T1078.004, T1090.003, T1098.001, T1098.003, T1530, T1562.008, T1048.003)
+counted_top_level_ids: 6 (T1078, T1090, T1098, T1530, T1562, T1048)
+top_level_ids: T1078, T1090, T1098, T1530, T1562, T1048
+classification: 6 observed (T1078.004, T1090.003, T1098.001, T1098.003, T1530, T1048.003), 1 attempted (T1562.008)
+
+===============================================================================
+2. Current official ATT&CK STIX (version 20.2) and Sigma rule 2 tag
+===============================================================================
+source_url: https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json
+download_command: curl -sS -L --retry 3 -o local/ir/enterprise-attack-current.json -w "HTTP %{http_code} bytes %{size_download}\n" https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json
+http_status: 200
+download_date_utc: 2026-12-31T00:53:00Z
+sha256_command: sha256sum local/ir/enterprise-attack-current.json
+sha256_output: 3c1241303e9bac247574e1754c37cb0c21358b322fa95e6475c454c279b0a577 *local/ir/enterprise-attack-current.json
+artifact_sha256: 3c1241303e9bac247574e1754c37cb0c21358b322fa95e6475c454c279b0a577
+file_size_bytes: 55674127
+bundle_id: bundle--ed4ba8ff-4132-4e78-8145-e242181df538
+collection_object: name "Enterprise ATT&CK"; x_mitre_version "20.2"; modified "2026-12-23T17:20:18.575Z"
+
+current_stix_verification:
+| technique_id | stix_name | revoked | exact_name_present | notes |
+| T1078.004 | Cloud Accounts | no | yes | observed in mapping |
+| T1090 | Proxy | no | yes | parent |
+| T1090.003 | Multi-hop Proxy | no | yes | observed; description includes use of onion routing/Tor network (current wording "such as the publicly available Tor network") |
+| T1098.001 | Additional Cloud Credentials | no | yes | observed |
+| T1098.003 | Additional Cloud Roles | no | yes | observed |
+| T1530 | Data from Cloud Storage | no | yes | observed |
+| T1562.008 | Disable or Modify Cloud Logs | YES | yes | revoked; revoked-by relationship to T1685.002 |
+| T1685.002 | Disable or Modify Cloud Log | no | yes | target of revoked-by; rule 2 tag attack.t1685.002 |
+| T1048.003 | Exfiltration Over Unencrypted Non-C2 Protocol | no | yes | observed (GuardDuty finding) |
+| T1041 | Exfiltration Over C2 Channel | no | yes | NOT counted; hypothesis candidate |
+| T1048.002 | Exfiltration Over Asymmetric Encrypted Non-C2 Protocol | no | yes | NOT counted; hypothesis candidate |
+
+revoked_by_relation:
+- relationship_type: revoked-by
+- relationship_id: relationship--8f018f26-24ff-4ad1-9583-a5c92bda350b
+- created/modified: 2026-04-14T22:54:41.833Z
+- source_ref: attack-pattern--cacc40da-4c9e-462c-80d5-fd70a178b12d (T1562.008 Disable or Modify Cloud Logs, revoked=true)
+- target_ref: attack-pattern--34ff60a3-a3f8-42e4-bed0-af9a2cb563d7 (T1685.002 Disable or Modify Cloud Log)
+
+version_decision:
+- docs/incident-response/mitre-attack.md mapping and counts follow ATT&CK v14.1 from the ficha (7 IDs, 6 parent techniques, 6 observed, 1 attempted T1562.008).
+- detections/sigma/rule2-cloudtrail-delete-trail-attempt.yml keeps the ATT&CK tag attack.t1685.002 because sigma check validates tags against current ATT&CK.
+- pySigma 2.5.0 ATTACKTagValidator loads ATT&CK from attack-stix-data master and stores it in a persistent disk cache without expiry (~/.cache/pysigma/mitre_attack). Before running sigma check that cache directory (outside the repository) was deleted; the version loaded in that run is recorded in evidence/block5-ir/sigma-check.txt.

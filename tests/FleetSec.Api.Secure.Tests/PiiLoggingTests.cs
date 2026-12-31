@@ -20,7 +20,14 @@ public class PiiLoggingTests
 
     private sealed class RecordingProvider : ILoggerProvider
     {
-        public List<(LogLevel Level, string Message, string? Exception, string? Scope)> Entries { get; } = new();
+        public List<Entry> Entries { get; } = new();
+
+        public sealed record Entry(
+            LogLevel Level,
+            string Message,
+            string? Exception,
+            string? Scope,
+            Exception? ExceptionObject);
 
         public ILogger CreateLogger(string categoryName) => new RecordingLogger(this);
 
@@ -46,11 +53,12 @@ public class PiiLoggingTests
 
             public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
             {
-                _provider.Entries.Add((
+                _provider.Entries.Add(new Entry(
                     logLevel,
                     formatter(state, exception),
                     exception?.ToString(),
-                    _scopes.Count > 0 ? string.Join(" / ", _scopes) : null));
+                    _scopes.Count > 0 ? string.Join(" / ", _scopes) : null,
+                    exception));
             }
 
             private sealed class ScopeHandle : IDisposable
@@ -187,6 +195,86 @@ public class PiiLoggingTests
         var entry = Assert.Single(sink.Entries);
         Assert.Contains("driver_id=7", entry.Message);
         Assert.DoesNotContain("[REDACTED]", entry.Message);
+    }
+
+    [Fact]
+    public void Forwarded_exception_does_not_retain_original_exception()
+    {
+        var (logger, sink) = BuildLogger();
+        var original = new InvalidOperationException("failure full_name=" + PiiName + " email=" + PiiEmail);
+
+        logger.LogError(original, "boom");
+
+        var entry = Assert.Single(sink.Entries);
+        Assert.NotNull(entry.ExceptionObject);
+        Assert.IsNotType<InvalidOperationException>(entry.ExceptionObject);
+        Assert.Null(entry.ExceptionObject!.InnerException);
+        Assert.DoesNotContain(PiiName, entry.ExceptionObject.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Ana", entry.ExceptionObject.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Torres", entry.ExceptionObject.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("ficticio", entry.ExceptionObject.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(PiiEmail, entry.ExceptionObject.ToString(), StringComparison.Ordinal);
+        Assert.Contains("[REDACTED]", entry.ExceptionObject.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Unquoted_sensitive_values_extend_to_next_pair_separator_or_end_of_text()
+    {
+        const string input =
+            "full_name=Ana Torres (ficticio) email=ana.torres@example.test, document=unmatched-doc; " +
+            "phone=+573000000001 note=kept";
+
+        var redacted = PiiRedactor.Redact(input);
+
+        Assert.DoesNotContain("Ana", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Torres", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("ficticio", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(PiiEmail, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(PiiPhone, redacted, StringComparison.Ordinal);
+        Assert.Contains("full_name=\"[REDACTED]\"", redacted, StringComparison.Ordinal);
+        Assert.Contains("email=\"[REDACTED]\"", redacted, StringComparison.Ordinal);
+        Assert.Contains("document=\"[REDACTED]\"", redacted, StringComparison.Ordinal);
+        Assert.Contains("phone=\"[REDACTED]\"", redacted, StringComparison.Ordinal);
+        Assert.Contains("note=kept", redacted, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Quoted_sensitive_values_and_redaction_idempotence()
+    {
+        var redacted = PiiRedactor.Redact("full_name=\"Ana Torres (ficticio)\" email=\"ana.torres@example.test\"");
+
+        Assert.Equal("full_name=\"[REDACTED]\" email=\"[REDACTED]\"", redacted);
+        Assert.Equal(redacted, PiiRedactor.Redact(redacted));
+    }
+
+    [Fact]
+    public void Non_sensitive_url_and_spaces_are_not_cut_or_over_redacted()
+    {
+        const string input = "endpoint=https://example.test/path?q=hello world note=plain text";
+
+        Assert.Equal(input, PiiRedactor.Redact(input));
+    }
+
+    [Fact]
+    public void Sensitive_key_variants_follow_normalize_key_equivalence_and_block_longer_suffixes()
+    {
+        const string name = "Ana Torres (ficticio)";
+        var input =
+            $"FullName={name} full-name={name} FULL_NAME={name} E_Mail={name} " +
+            $"f_u_l_l_n_a_m_e={name} f__u-l_l_n_a_m_e={name}";
+        var redacted = PiiRedactor.Redact(input);
+
+        Assert.Equal(6, redacted.Split("[REDACTED]").Length - 1);
+        foreach (var fragment in new[] { "Ana", "Torres", "ficticio" })
+        {
+            Assert.DoesNotContain(fragment, redacted, StringComparison.Ordinal);
+        }
+
+        const string negative = "x-full_name=valor-seguro x_email=valor-seguro2 xfull_name=valor-seguro3";
+        Assert.Equal(negative, PiiRedactor.Redact(negative));
+        Assert.Equal(
+            "x-full_name=valor-seguro full-name=\"[REDACTED]\"",
+            PiiRedactor.Redact($"x-full_name=valor-seguro full-name={name}"));
     }
 
     [Fact]

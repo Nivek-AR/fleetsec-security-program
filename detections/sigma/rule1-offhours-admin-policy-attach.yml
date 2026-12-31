@@ -1,0 +1,31 @@
+title: IAM AdministratorAccess policy attached to a user outside business hours (00:00-06:00 UTC)
+id: dba8e542-daba-48f5-a242-ec56515fa35a
+status: test
+description: >-
+  Detects AttachUserPolicy on an IAM user that grants the AWS managed
+  AdministratorAccess policy when the real CloudTrail eventTime falls in the
+  00:00 <= hour < 06:00 UTC window. Timeline T+ values are relative to incident
+  start and are not UTC clock hours, so the rule evaluates eventTime, not T+.
+references:
+  - https://docs.aws.amazon.com/IAM/latest/APIReference/API_AttachUserPolicy.html
+  - https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-record-contents.html
+author: FleetSec Security
+date: 2026-12-30
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: iam.amazonaws.com
+    eventName: AttachUserPolicy
+    requestParameters.policyArn: arn:aws:iam::aws:policy/AdministratorAccess
+    eventTime|re: '^\d{4}-\d{2}-\d{2}T0[0-5]:[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?Z$'
+  condition: selection
+falsepositives:
+  - Approved administrative onboarding performed outside business hours
+  - Break-glass or emergency access changes with an approved change ticket
+level: high
+tags:
+  - attack.persistence
+  - attack.privilege-escalation
+  - attack.t1098.003

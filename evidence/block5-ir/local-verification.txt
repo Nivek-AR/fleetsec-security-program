@@ -1,0 +1,39 @@
+# Local verification — PR #49 correction round 3
+# date_utc: 2026-12-31T05:05:47Z
+# tested_commit: 03c5db24036d847fc87db074e0dad59b696df907
+# exit_code: 0
+
+== git diff --check ==
+exit=0 (no whitespace errors in committed diff)
+
+== protected paths unchanged (README.md, modules, infra, workflows, watchdog) ==
+count=0
+
+== .NET tests ==
+command: dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --no-restore -v q --nologo
+result: Correctas! - Con error: 0, Superado: 248, Omitido: 0, Total: 248 (net10.0)
+exit=0
+focused logging/SQLi: 49/49 (PiiJsonLoggingTests incluye 3 pruebas nuevas: variantes de claves sensibles en mensaje interpolado/estado no estructurado/scope de texto, control negativo con sufijo y par sensible con guion, y paridad IFormattable con Guid redactado)
+
+== Python unittest discover (CI suite) ==
+command: python -m unittest discover -s .github/security/tests -p 'test_*.py' -q
+result: Ran 362 tests ... OK
+exit=0
+
+== sigma check (see sigma-check.txt) ==
+command: clean ~/.cache/pysigma/mitre_attack cache directory (outside repo) then local/ir/venv-sigma/Scripts/sigma.exe check detections/sigma --fail-on-error
+loaded mitre_attack_version=20.2 (pySigma 2.5.0, sigma-cli 4.2.0)
+result: 0 errors, 0 condition errors, 0 issues
+exit=0
+
+== playbook shell validation ==
+all 34 bash blocks: bash -n passed, 0 failures
+S3 unsupported-key validation (see s3-key-transport-validation.txt): fictitious inventory with keys containing tab, LF, CR and backslash -> 4 JSONL FAIL lines with exact original JSON-escaped keys and reason "clave no soportada por el transporte"; exit 1 before TSV generation or copy phase; aws stub log empty/none; no AWS calls
+
+== internal reference cleanup (see reference-cleanup-check.txt) ==
+development-instruction reference grep: no matches, exit=1 (expected)
+old internal path grep on docs/: no matches, exit=1 (expected)
+
+== GitHub CI for tested code ==
+Security Scan run 52903730748 success 13/13 jobs (https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52903730748)
+Security Policy Publisher run 52904620457 success (https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52904620457); security-policy status 62923293692 success (2026-12-31T04:54:49Z)

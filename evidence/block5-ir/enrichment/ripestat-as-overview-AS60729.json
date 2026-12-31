@@ -1,0 +1,13 @@
+{
+  "source": "ripestat-as-overview-AS60729",
+  "source_url": "https://stat.ripe.net/data/as-overview/data.json?resource=AS60729",
+  "fetched_at_utc": "2026-12-30T18:40:24Z",
+  "http_status": 200,
+  "raw_response_sha256": "1de9be95d38466704ed33b5492d4e410b4f8eb361343fe1aca71e2c6e4418040",
+  "selected_fields": {
+    "resource": "60729",
+    "type": "as",
+    "holder": "TORSERVERS-NET Stiftung Erneuerbare Freiheit",
+    "announced": true
+  }
+}

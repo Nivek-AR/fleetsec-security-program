@@ -1,0 +1,11 @@
+{
+  "source": "shodan-host",
+  "source_url": "https://api.shodan.io/shodan/host/185.220.101.22",
+  "fetched_at_utc": "2026-12-30T18:40:40Z",
+  "http_status": 403,
+  "raw_response_sha256": "1cda033621d308d2884bac5992b822b398131298870f5d72233da666ba28e976",
+  "selected_fields": {
+    "error_status": 403,
+    "error_detail": "Requires membership or higher to access"
+  }
+}

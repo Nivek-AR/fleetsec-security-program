@@ -1,0 +1,11 @@
+{
+  "source": "tor-bulk-exit-list",
+  "source_url": "https://check.torproject.org/torbulkexitlist",
+  "fetched_at_utc": "2026-12-30T18:40:41Z",
+  "http_status": 200,
+  "raw_response_sha256": "b7987095d271b05ee740b24d4c25268ca12b35b5725f5bd6a9a2479e9a2e1faa",
+  "selected_fields": {
+    "ip": "185.220.101.22",
+    "listed_as_tor_exit": true
+  }
+}

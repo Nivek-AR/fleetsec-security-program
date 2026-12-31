@@ -1,0 +1,32 @@
+{
+  "Events": [
+    {
+      "EventId": "evt-hop-2",
+      "EventName": "AssumeRole",
+      "EventTime": "2026-12-30T22:03:00Z",
+      "EventSource": "sts.amazonaws.com",
+      "CloudTrailEvent": "{\"eventVersion\":\"1.08\",\"eventID\":\"evt-hop-2\",\"eventName\":\"AssumeRole\",\"eventSource\":\"sts.amazonaws.com\",\"eventTime\":\"2026-12-30T22:03:00Z\",\"awsRegion\":\"eu-west-1\",\"userIdentity\":{\"type\":\"AssumedRole\",\"accountId\":\"111122223333\",\"arn\":\"arn:aws:sts::111122223333:assumed-role/ChainRoleA/session-a\",\"accessKeyId\":\"ASIA1111111111111111\"},\"requestParameters\":{\"roleArn\":\"arn:aws:iam::111122223333:role/ChainRoleB\",\"roleSessionName\":\"session-b\"},\"responseElements\":{\"credentials\":{\"accessKeyId\":\"ASIA2222222222222222\",\"sessionToken\":\"FIXTURE_SESSION_TOKEN_DO_NOT_LEAK_2\",\"expiration\":\"2026-12-30T23:00:00Z\"},\"assumedRoleUser\":{\"assumedRoleId\":\"AROAFIXTURE:session-b\",\"arn\":\"arn:aws:sts::111122223333:assumed-role/ChainRoleB/session-b\"}}}"
+    },
+    {
+      "EventId": "evt-legit-direct-roleb",
+      "EventName": "AssumeRole",
+      "EventTime": "2026-12-30T22:23:00Z",
+      "EventSource": "sts.amazonaws.com",
+      "CloudTrailEvent": "{\"eventVersion\":\"1.08\",\"eventID\":\"evt-legit-direct-roleb\",\"eventName\":\"AssumeRole\",\"eventSource\":\"sts.amazonaws.com\",\"eventTime\":\"2026-12-30T22:23:00Z\",\"awsRegion\":\"eu-west-1\",\"userIdentity\":{\"type\":\"IAMUser\",\"arn\":\"arn:aws:iam::111122223333:user/legit-analyst\",\"accountId\":\"111122223333\",\"userName\":\"legit-analyst\"},\"requestParameters\":{\"roleArn\":\"arn:aws:iam::111122223333:role/ChainRoleB\",\"roleSessionName\":\"direct-legit\"},\"responseElements\":{\"credentials\":{\"accessKeyId\":\"ASIALEGITROLEB000000\",\"sessionToken\":\"FIXTURE_SESSION_TOKEN_DO_NOT_LEAK_LEGIT_B\",\"expiration\":\"2026-12-30T23:00:00Z\"},\"assumedRoleUser\":{\"assumedRoleId\":\"AROAFIXTURE:direct-legit\",\"arn\":\"arn:aws:sts::111122223333:assumed-role/ChainRoleB/direct-legit\"}}}"
+    },
+    {
+      "EventId": "evt-console-switch",
+      "EventName": "AssumeRole",
+      "EventTime": "2026-12-30T22:02:00Z",
+      "EventSource": "sts.amazonaws.com",
+      "CloudTrailEvent": "{\"eventVersion\":\"1.08\",\"eventID\":\"evt-console-switch\",\"eventName\":\"AssumeRole\",\"eventSource\":\"sts.amazonaws.com\",\"eventTime\":\"2026-12-30T22:02:00Z\",\"awsRegion\":\"eu-west-1\",\"userIdentity\":{\"type\":\"IAMUser\",\"arn\":\"arn:aws:iam::111122223333:user/ops/svc-monitoring\",\"accountId\":\"111122223333\",\"userName\":\"svc-monitoring\"},\"requestParameters\":{\"roleArn\":\"arn:aws:iam::111122223333:role/ConsoleSwitchRole\",\"roleSessionName\":\"console-session\"},\"responseElements\":{\"credentials\":{\"accessKeyId\":\"ASIA5555555555555555\",\"sessionToken\":\"FIXTURE_SESSION_TOKEN_DO_NOT_LEAK_CONSOLE\",\"expiration\":\"2026-12-30T23:00:00Z\"},\"assumedRoleUser\":{\"assumedRoleId\":\"AROAFIXTURE:console-session\",\"arn\":\"arn:aws:sts::111122223333:assumed-role/ConsoleSwitchRole/console-session\"}}}"
+    },
+    {
+      "EventId": "evt-hop-1",
+      "EventName": "AssumeRole",
+      "EventTime": "2026-12-30T22:01:00Z",
+      "EventSource": "sts.amazonaws.com",
+      "CloudTrailEvent": "{\"eventVersion\":\"1.08\",\"eventID\":\"evt-hop-1\",\"eventName\":\"AssumeRole\",\"eventSource\":\"sts.amazonaws.com\",\"eventTime\":\"2026-12-30T22:01:00Z\",\"awsRegion\":\"eu-west-1\",\"userIdentity\":{\"type\":\"IAMUser\",\"arn\":\"arn:aws:iam::111122223333:user/ops/svc-monitoring\",\"accountId\":\"111122223333\",\"userName\":\"svc-monitoring\"},\"requestParameters\":{\"roleArn\":\"arn:aws:iam::111122223333:role/ChainRoleA\",\"roleSessionName\":\"session-a\"},\"responseElements\":{\"credentials\":{\"accessKeyId\":\"ASIA1111111111111111\",\"sessionToken\":\"FIXTURE_SESSION_TOKEN_DO_NOT_LEAK_1\",\"expiration\":\"2026-12-30T23:00:00Z\"},\"assumedRoleUser\":{\"assumedRoleId\":\"AROAFIXTURE:session-a\",\"arn\":\"arn:aws:sts::111122223333:assumed-role/ChainRoleA/session-a\"}}}"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+# Internal reference cleanup checks (commands, results and exit codes)
+# date_utc: 2026-12-31T04:47:07Z
+# note: search patterns are produced from octal bytes in the command so the committed evidence does not itself contain the searched development-instruction term or the old internal path.
+
+command_1: git grep --untracked -n -i -e "$(printf '\160\162\157\155\160\164')" -- docs/ evidence/ detections/ src/
+result_1: no matches
+exit_code_1: 1 (expected: git grep returns 1 when there are no matches)
+
+command_2: git grep --untracked -n -e "$(printf '\120\162\165\145\142\141\057')" -- docs/
+result_2: no matches
+exit_code_2: 1 (expected: git grep returns 1 when there are no matches)
+
+command_3: git diff --check origin/main...HEAD
+result_3: no output (no whitespace errors)
+exit_code_3: 0
+
+command_4: git diff --name-only origin/main...HEAD -- README.md modules infra .github/workflows .github/security/break_glass_watchdog.py | wc -l
+result_4: 0 (protected paths unchanged)
+exit_code_4: 0

@@ -1,0 +1,25 @@
+# command: docker compose build secure && docker compose up -d --no-deps --force-recreate secure; curl requests against 127.0.0.1:18002 (fleetsec secure edge proxy); dotnet test filtered
+# date_utc: 2026-12-31T03:11:50Z
+# exact_system_clock_at_requests_utc: 2026-12-31T03:11:36Z
+# exit_code: 0
+
+GET /api/v1/vehicles?plate=FLT001 -> {"error":"unauthenticated"}|401 (no event expected)
+GET /api/v1/vehicles?plate=1'%20UNION%20SELECT%20password%20FROM%20users-- -> {"error":"unauthenticated"}|401 (same response body/status; event expected)
+GET /api/v1/drivers/424242?x=1'%20OR%201=1-- -> {"error":"unauthenticated"}|401 (same response body/status; route template expected)
+
+docker logs fleetsec-secure (new SqlInjection events, JSON console real format with populated sanitized State):
+{"EventId":9001,"LogLevel":"Warning","Category":"FleetSec.Security.SqlInjection","Message":"security.sql_injection indicator=UNION_SELECT route=/api/v1/vehicles parameter=plate","State":{"Indicator":"UNION_SELECT","RouteTemplate":"/api/v1/vehicles","ParameterName":"plate","{OriginalFormat}":"security.sql_injection indicator={Indicator} route={RouteTemplate} parameter={ParameterName}"}}
+{"EventId":9001,"LogLevel":"Warning","Category":"FleetSec.Security.SqlInjection","Message":"security.sql_injection indicator=SQL_COMMENT route=/api/v1/vehicles parameter=plate","State":{"Indicator":"SQL_COMMENT","RouteTemplate":"/api/v1/vehicles","ParameterName":"plate","{OriginalFormat}":"security.sql_injection indicator={Indicator} route={RouteTemplate} parameter={ParameterName}"}}
+{"EventId":9001,"LogLevel":"Warning","Category":"FleetSec.Security.SqlInjection","Message":"security.sql_injection indicator=QUOTE_BOOLEAN route=/api/v1/drivers/{id:int} parameter=x","State":{"Indicator":"QUOTE_BOOLEAN","RouteTemplate":"/api/v1/drivers/{id:int}","ParameterName":"x","{OriginalFormat}":"security.sql_injection indicator={Indicator} route={RouteTemplate} parameter={ParameterName}"}}
+{"EventId":9001,"LogLevel":"Warning","Category":"FleetSec.Security.SqlInjection","Message":"security.sql_injection indicator=SQL_COMMENT route=/api/v1/drivers/{id:int} parameter=x","State":{"Indicator":"SQL_COMMENT","RouteTemplate":"/api/v1/drivers/{id:int}","ParameterName":"x","{OriginalFormat}":"security.sql_injection indicator={Indicator} route={RouteTemplate} parameter={ParameterName}"}}
+
+assertion: State is populated with Indicator, RouteTemplate, ParameterName and redacted {OriginalFormat}; State is no longer {}.
+assertion: response body/status identical for legitimate and SQLi requests -> no blocking/response change.
+assertion: PASS original payload and concrete path id (424242) absent from every logged line/property (not dependent on PiiRedactor).
+assertion: legitimate request produced no SqlInjection event: 4 events total (2 expected per SQLi request: UNION_SELECT + SQL_COMMENT on vehicles; QUOTE_BOOLEAN + SQL_COMMENT on drivers).
+assertion: Sigma rule 3 keywords remain present: Category FleetSec.Security.SqlInjection, EventId 9001, Message/State keywords indicator=UNION_SELECT/QUOTE_BOOLEAN/SQL_COMMENT.
+
+dotnet test SqlInjectionTelemetryTests + PiiLoggingTests + PiiJsonLoggingTests:
+1 archivos de prueba en total coincidieron con el patrón especificado.
+
+Correctas! - Con error:     0, Superado:    45, Omitido:     0, Total:    45, Duración: 535 ms - FleetSec.Api.Secure.Tests.dll (net10.0)

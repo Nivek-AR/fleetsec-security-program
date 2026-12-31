@@ -1,0 +1,13 @@
+{
+  "source": "ripestat-as-overview-AS213151",
+  "source_url": "https://stat.ripe.net/data/as-overview/data.json?resource=AS213151",
+  "fetched_at_utc": "2026-12-30T18:40:25Z",
+  "http_status": 200,
+  "raw_response_sha256": "a3a6c966e4d8e2dcc50b5c150834667583e96981682e6b9fad8a7e509c77073d",
+  "selected_fields": {
+    "resource": "213151",
+    "type": "as",
+    "holder": "CHRISELSEN Christian Elsen",
+    "announced": true
+  }
+}

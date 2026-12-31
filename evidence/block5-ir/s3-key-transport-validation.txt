@@ -1,0 +1,28 @@
+# Local validation — S3 keys unsupported by the TSV transport
+# date_utc: 2026-12-31T04:45:06Z
+# command: python local/ir/validate_s3_transport.py (extracts append_manifest and the 5.3.2 validation block from playbook.md, runs with Git Bash and python3 shim, no AWS calls)
+# fixture_bucket: fixture-bucket
+# fixture_keys (JSON escaped): ["bad\tkey.txt", "bad\nkey.txt", "bad\rkey.txt", "bad\\key.txt"]
+# fixture_versions: ["v-tab", "v-lf", "v-cr", "v-backslash"]
+# safe_key_control: logs/plain.txt (v-safe)
+# exit_code: 1 (expected nonzero; stopped before TSV/copy)
+# stderr_sha256: 9521593ee47a0eb9fb6e33a64690904a7bf87675f5bbe254bce5b2097596c074
+# stderr: FAIL: 4 versiÃ³n(es) con clave no soportada por el transporte; detenerse antes de generar TSV o copiar
+# copy_phase_reached: False
+# aws_calls: none
+# source_versions_tsv_created: False
+
+## Manifest JSONL emitted (append-only; original keys JSON-escaped)
+{"dest_bucket": null, "dest_key": null, "dest_retain_until": null, "dest_retention_mode": null, "dest_sha256": null, "dest_size_bytes": null, "dest_version_id": null, "destination_temp_cleanup": "not_created", "existing_dest_version_ids": [], "manifest_version": 1, "reason": "clave no soportada por el transporte", "source_bucket": "fixture-bucket", "source_key": "bad\tkey.txt", "source_sha256": null, "source_size_bytes": 10, "source_temp_cleanup": "not_created", "source_version_id": "v-tab", "status": "FAIL", "timestamp_utc": "2026-12-31T04:45:05Z", "upload_performed": false}
+{"dest_bucket": null, "dest_key": null, "dest_retain_until": null, "dest_retention_mode": null, "dest_sha256": null, "dest_size_bytes": null, "dest_version_id": null, "destination_temp_cleanup": "not_created", "existing_dest_version_ids": [], "manifest_version": 1, "reason": "clave no soportada por el transporte", "source_bucket": "fixture-bucket", "source_key": "bad\nkey.txt", "source_sha256": null, "source_size_bytes": 11, "source_temp_cleanup": "not_created", "source_version_id": "v-lf", "status": "FAIL", "timestamp_utc": "2026-12-31T04:45:05Z", "upload_performed": false}
+{"dest_bucket": null, "dest_key": null, "dest_retain_until": null, "dest_retention_mode": null, "dest_sha256": null, "dest_size_bytes": null, "dest_version_id": null, "destination_temp_cleanup": "not_created", "existing_dest_version_ids": [], "manifest_version": 1, "reason": "clave no soportada por el transporte", "source_bucket": "fixture-bucket", "source_key": "bad\rkey.txt", "source_sha256": null, "source_size_bytes": 12, "source_temp_cleanup": "not_created", "source_version_id": "v-cr", "status": "FAIL", "timestamp_utc": "2026-12-31T04:45:05Z", "upload_performed": false}
+{"dest_bucket": null, "dest_key": null, "dest_retain_until": null, "dest_retention_mode": null, "dest_sha256": null, "dest_size_bytes": null, "dest_version_id": null, "destination_temp_cleanup": "not_created", "existing_dest_version_ids": [], "manifest_version": 1, "reason": "clave no soportada por el transporte", "source_bucket": "fixture-bucket", "source_key": "bad\\key.txt", "source_sha256": null, "source_size_bytes": 13, "source_temp_cleanup": "not_created", "source_version_id": "v-backslash", "status": "FAIL", "timestamp_utc": "2026-12-31T04:45:05Z", "upload_performed": false}
+
+## Recovery checks (JSON decode)
+decoded_keys = ["bad\tkey.txt", "bad\nkey.txt", "bad\rkey.txt", "bad\\key.txt"]
+assert status == FAIL and reason == "clave no soportada por el transporte" for all lines: PASS
+assert source_bucket == fixture-bucket and source_version_id matches fixture for all lines: PASS
+assert decoded source_key set equals original fixture keys (including tab, LF, CR, backslash): PASS
+assert safe key logs/plain.txt not recorded as FAIL: PASS
+assert process exited nonzero (1) before generating source-versions.tsv or invoking get-object/s3 cp: PASS
+no AWS API calls; aws stub log empty/none: PASS

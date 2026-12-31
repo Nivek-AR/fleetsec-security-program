@@ -1,0 +1,24 @@
+{
+  "source": "abuseipdb-check",
+  "source_url": "https://api.abuseipdb.com/api/v2/check?ipAddress=185.220.101.22&maxAgeInDays=30",
+  "fetched_at_utc": "2026-12-30T18:40:27Z",
+  "http_status": 200,
+  "raw_response_sha256": "d9ef5b5b335ed3a7303484b1b55d2fb2fa61ef7e5bf8755cc45fa3fde346f49c",
+  "selected_fields": {
+    "ipAddress": "185.220.101.22",
+    "isPublic": true,
+    "abuseConfidenceScore": 100,
+    "isWhitelisted": false,
+    "countryCode": "DE",
+    "usageType": "University/College/School",
+    "isp": "Artikel10 e.V.",
+    "domain": "artikel10.org",
+    "hostnames": [
+      "berlin01.tor-exit.artikel10.org"
+    ],
+    "isTor": true,
+    "totalReports": 131,
+    "numDistinctUsers": 74,
+    "lastReportedAt": "2026-12-30T17:06:01+00:00"
+  }
+}
