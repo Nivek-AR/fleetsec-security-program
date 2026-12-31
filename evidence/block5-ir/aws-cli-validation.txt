@@ -1,5 +1,5 @@
-Block 5 — PR 5 / PR 49 correction round static AWS CLI v2 validation (no credentials, no AWS API calls)
-date_utc=2026-12-31T01:32:08Z
+Block 5 — PR 5 / PR 49 correction round 2 static AWS CLI v2 validation (no credentials, no AWS API calls)
+date_utc=2026-12-31T03:04:17Z
 aws_version=aws-cli/2.44.10 Python/3.14.11 Windows/11 exe/AMD64
 aws_cli_path=local/ir/awscli/Amazon/AWSCLIV2/aws.exe (temporary local install, outside Git)
 botocore_version=1.35.99
@@ -81,6 +81,7 @@ s3_commands_not_skeleton_validated=aws s3 cp, aws s3 help (by design: high-level
 ## Notes
 - aws s3api get-object is a streaming-output operation with a positional outfile parameter; its --generate-cli-skeleton is unsupported by AWS CLI v2, so it was validated with help (flags --bucket, --key, --version-id) and the botocore GetObject model (Bucket, Key, VersionId).
 - aws s3api list-object-versions skeleton input includes KeyMarker and VersionIdMarker (botocore members checked); the AWS CLI v2 help text hides those pagination marker options, while --no-paginate is documented in help. The playbook paginates explicitly with --no-paginate and those markers.
+- Changed playbook invocation (correction round 2): aws s3api list-object-versions in list_all_versions adds --prefix only when the logical prefix is non-empty; authorized full-bucket inventory omits --prefix. Command, --prefix option, pagination markers and botocore model were validated statically; no new AWS CLI commands were added.
 - Neither aws --version nor skeleton/help commands contact AWS APIs; AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE were pointed to non-existent local files under local/ir/playbook and AWS_EC2_METADATA_DISABLED=true was set.
 - No command from the playbook was executed against AWS.
 - Failures during validation: none

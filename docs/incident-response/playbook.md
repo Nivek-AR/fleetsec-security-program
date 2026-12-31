@@ -35,7 +35,8 @@ La ficha es relativa (`T+...`) y no entrega región, fechas absolutas, nombres d
 | `<REGION>` | Región AWS de los recursos del incidente (`svc-monitoring`, instancia, bucket, log groups). | La ficha no la da. Obtenerla del hallazgo de GuardDuty / evento original de CloudTrail; no asumir. |
 | `<INITIAL_CONSOLE_IAM_USER>` | Identidad del `ConsoleLogin` exitoso de T+00:00. | Se identifica en el **Paso 0** desde el evento original de CloudTrail. Si no se puede, usar `UNKNOWN` y aplicar medidas de usuario solo a `svc-monitoring`. |
 | `<INCIDENT_START_UTC>` / `<INCIDENT_END_UTC>` | Instantes UTC reales correspondientes a T+00:00 y T+02:00 (o ventana de investigación del incidente). | La ficha no da fecha/hora absoluta; obtenerlos del hallazgo original y de la recepción de la alerta. No inventar fechas. |
-| `<SOURCE_LOG_URI>` | Ubicación real de los logs de origen a copiar. | La ficha no la da. **No asumir que es `fleetpay-prod-drivers`**. Si no es un URI S3, usar el mecanismo de origen que corresponda y documentarlo. |
+| `<SOURCE_LOG_URI>` | Ubicación real de los logs de origen a copiar. | La ficha no la da. **No asumir que es `fleetpay-prod-drivers`**. Si no es un URI S3, usar el mecanismo de origen que corresponda y documentarlo. Si es S3: `s3://bucket/clave` (sin `/` final) es un objeto; `s3://bucket/prefijo/` (prefijo no vacío terminado en `/`) es un prefijo; `s3://bucket` sin `/` final es URI incompleta y detiene el paso; `s3://bucket/` solo se permite con la autorización de bucket completo. |
+| `ALLOW_FULL_BUCKET_INVENTORY` / `FULL_BUCKET_INVENTORY_AUTHORIZATION_REF` / `FULL_BUCKET_INVENTORY_RESPONSIBLE` | Autorización explícita para inventariar y copiar el bucket completo cuando `SOURCE_LOG_URI` es `s3://bucket/`. | `ALLOW_FULL_BUCKET_INVENTORY` debe ser `yes`, `FULL_BUCKET_INVENTORY_AUTHORIZATION_REF` no debe estar vacío y `FULL_BUCKET_INVENTORY_RESPONSIBLE` debe identificar al responsable que autoriza. Se registran responsable, fecha UTC, alcance y referencia en `evidencia-autorizacion-bucket-completo.jsonl`; sin `ALLOW=yes` y la referencia no vacía (o sin responsable que registrar) se detiene antes de inventariar o copiar. |
 | `<FORENSIC_BUCKET>` | Bucket forense con versionado y S3 Object Lock habilitados. | La ficha no lo da; debe existir o aprobarse antes del Paso 5. |
 | `<RETENTION_PERIOD>` | Duración de la retención por defecto del bucket forense (días o años) que se verifica con `get-object-lock-configuration`. | La ficha no la da; se contrasta contra la configuración observada antes de copiar. |
 | `<LOG_GROUP_NAME>` | Log group de CloudWatch Logs a exportar (uno por elemento de `LOG_GROUP_NAMES`). | La ficha no da log groups. |
@@ -742,10 +743,10 @@ Registrar la duración observada (`Days` o `Years`) y contrastarla manualmente c
 
 #### 5.3.1 Precondiciones que detienen el paso si fallan
 
-Antes de copiar se verifican las tres precondiciones; si alguna falla se registra el GAP en el manifiesto y **no se continúa parcialmente**:
+Antes de copiar se verifican las tres precondiciones; si alguna falla se registra el GAP en el expediente/manifiesto y **no se continúa parcialmente**:
 
 1. El bucket forense cumple la verificación del 5.2 (`Status == "Enabled"` en `evidencia-bucket-versioning.json`; `ObjectLockEnabled == "Enabled"`, retención por defecto `COMPLIANCE` con `Days` o `Years` > 0 en `evidencia-bucket-object-lock.json`).
-2. Hay espacio temporal suficiente para el objeto completo en el directorio temporal restringido fuera del repositorio (`df -Pk`).
+2. Hay espacio temporal suficiente en el directorio temporal restringido fuera del repositorio (`df -Pk`) para **la versión más grande del inventario** (tamaño máximo de una sola versión) **más un margen fijo del 10 %**; la comprobación se ejecuta en 5.3.2, después del inventario y antes de la primera copia. No se usa la suma de todas las versiones: en el orden de 5.3.3 el temporal de origen se elimina antes de descargar el de destino, por lo que como máximo coexiste un temporal a la vez.
 3. La clave de destino única por versión no existe todavía; si existe, **detenerse**: no mezclar versiones de ejecuciones distintas ni sobrescribir. El chequeo se repite para cada versión antes de subir.
 
 ```bash
@@ -764,20 +765,97 @@ jq -e '.ObjectLockConfiguration.ObjectLockEnabled == "Enabled"
 EVIDENCE_PREFIX="incident-evidence/$(date -u +%Y%m%dT%H%M%SZ)"
 EVIDENCE_WORK_DIR="$(mktemp -d "${TMPDIR:-$HOME}/fleetsec-evidence-XXXXXX")"
 chmod 700 "$EVIDENCE_WORK_DIR"
-MANIFIESTO_VERSIONES="manifiesto-versiones.tsv"
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-  source_bucket source_key source_version_id source_size_bytes source_sha256 \
-  dest_bucket dest_key dest_version_id dest_size_bytes dest_sha256 \
-  dest_retention_mode dest_retain_until temp_cleanup > "$MANIFIESTO_VERSIONES"
+MANIFIESTO_VERSIONES="manifiesto-versiones.jsonl"
+# JSONL de solo agregar: crear si no existe, nunca truncar; un reintento conserva las líneas previas.
+: >> "$MANIFIESTO_VERSIONES"
 ```
 
-Si `SOURCE_LOG_URI` no empieza por `s3://`, registrar en el manifiesto `source_uri_no_s3=limitation` y usar el mecanismo del origen real; los bloques siguientes solo aplican a S3.
+Si `SOURCE_LOG_URI` no empieza por `s3://`, registrar en el expediente (`evidencia-source-uri-limitacion.json`) la limitación `source_uri_no_s3` y usar el mecanismo del origen real; los bloques siguientes solo aplican a S3.
 
-#### 5.3.2 Inventario de origen ejecutable antes de copiar (versiones y delete markers)
+#### 5.3.2 Selección del procedimiento e inventario de origen antes de copiar (versiones y delete markers)
 
-Se ejecuta antes de cualquier copia: estado de versionado del bucket de origen y **todas** las versiones con `list-object-versions` y paginación completa (clave, `VersionId`, tamaño, fecha). Los **delete markers** se guardan en un registro aparte y **nunca se tratan como contenido**: no se descargan ni se copian. La función pagina explícitamente con `--no-paginate` y `--key-marker`/`--version-id-marker` hasta que no queden marcadores; si se prefiere la paginación automática de la CLI v2, no usar `--no-paginate` y verificar que la salida no conserve `NextKeyMarker`/`NextVersionIdMarker`.
+Se ejecuta antes de cualquier copia: primero se selecciona el procedimiento según `SOURCE_LOG_URI` y se validan los límites de alcance; después se consulta el estado de versionado del bucket de origen y **todas** las versiones con `list-object-versions` y paginación completa (clave, `VersionId`, tamaño, fecha). Los **delete markers** se guardan en un registro aparte y **nunca se tratan como contenido**: no se descargan ni se copian. La función pagina explícitamente con `--no-paginate` y `--key-marker`/`--version-id-marker` hasta que no queden marcadores; si se prefiere la paginación automática de la CLI v2, no usar `--no-paginate` y verificar que la salida no conserve `NextKeyMarker`/`NextVersionIdMarker`.
+
+**Selección explícita de objeto, prefijo o bucket completo (solo `SOURCE_LOG_URI` S3).** Un prefijo S3 es **coincidencia de texto**, no de directorio: `logs/2026` también abarca `logs/2026-old`. Por eso el prefijo lógico debe ser no vacío y terminar en `/` (por ejemplo `s3://bucket/logs/2026/`) y el filtro de inventario usa el prefijo completo (`--prefix` y `startswith($P)`). Un URI que no termina en `/` se interpreta como objeto individual, nunca como prefijo: `s3://bucket/clave` sin `/` final identifica un objeto individual; `s3://bucket` sin `/` tras el bucket es una **URI incompleta** y se detiene con código distinto de cero; `s3://bucket/` (prefijo vacío) solo se permite para inventariar y copiar el bucket completo si `ALLOW_FULL_BUCKET_INVENTORY=yes` y `FULL_BUCKET_INVENTORY_AUTHORIZATION_REF` no está vacío, y se registran en el expediente responsable (`FULL_BUCKET_INVENTORY_RESPONSIBLE`, obligatorio para poder registrarlo), fecha UTC, alcance y referencia de autorización en `evidencia-autorizacion-bucket-completo.jsonl`. Sin `ALLOW_FULL_BUCKET_INVENTORY=yes` y `FULL_BUCKET_INVENTORY_AUTHORIZATION_REF` no vacío (o sin responsable) se detiene **antes** de inventariar o copiar. Ejecutar este bloque solo si `SOURCE_LOG_URI` empieza por `s3://`:
 
 ```bash
+ALLOW_FULL_BUCKET_INVENTORY="${ALLOW_FULL_BUCKET_INVENTORY:-no}"
+FULL_BUCKET_INVENTORY_AUTHORIZATION_REF="${FULL_BUCKET_INVENTORY_AUTHORIZATION_REF:-}"
+FULL_BUCKET_INVENTORY_RESPONSIBLE="${FULL_BUCKET_INVENTORY_RESPONSIBLE:-}"
+MODO_S3=""
+SOURCE_BUCKET=""
+SOURCE_KEY=""
+SOURCE_PREFIX=""
+
+case "$SOURCE_LOG_URI" in
+  s3://*)
+    S3_REST="${SOURCE_LOG_URI#s3://}"
+    case "$S3_REST" in
+      */*)
+        SOURCE_BUCKET="${S3_REST%%/*}"
+        S3_PATH="${S3_REST#*/}"
+        ;;
+      *)
+        echo "GAP: SOURCE_LOG_URI='${SOURCE_LOG_URI}' es una URI S3 incompleta (falta '/' tras el bucket); detenerse sin inventariar ni copiar" >&2
+        exit 1
+        ;;
+    esac
+    if [ -z "$SOURCE_BUCKET" ]; then
+      echo "GAP: SOURCE_LOG_URI S3 sin bucket; detenerse sin inventariar ni copiar" >&2
+      exit 1
+    fi
+    case "$S3_PATH" in
+      "")
+        if [ "$ALLOW_FULL_BUCKET_INVENTORY" != "yes" ] \
+           || [ -z "$FULL_BUCKET_INVENTORY_AUTHORIZATION_REF" ] \
+           || [ -z "$FULL_BUCKET_INVENTORY_RESPONSIBLE" ]; then
+          echo "GAP: inventario del bucket completo (${SOURCE_LOG_URI}) requiere ALLOW_FULL_BUCKET_INVENTORY=yes, FULL_BUCKET_INVENTORY_AUTHORIZATION_REF no vacío y FULL_BUCKET_INVENTORY_RESPONSIBLE no vacío; detenerse antes de inventariar o copiar" >&2
+          exit 1
+        fi
+        MODO_S3="bucket_completo"
+        SOURCE_PREFIX=""
+        AUTORIZACION_BUCKET_COMPLETO="evidencia-autorizacion-bucket-completo.jsonl"
+        RESPONSABLE_REGISTRO="$FULL_BUCKET_INVENTORY_RESPONSIBLE"
+        if ! python3 - "$AUTORIZACION_BUCKET_COMPLETO" "$RESPONSABLE_REGISTRO" \
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "s3://${SOURCE_BUCKET}/" \
+          "$FULL_BUCKET_INVENTORY_AUTHORIZATION_REF" <<'PY'
+import json, pathlib, sys
+path, responsable, fecha_utc, alcance, referencia = sys.argv[1:6]
+registro = {
+    "tipo": "autorizacion_inventario_bucket_completo",
+    "responsable": responsable,
+    "fecha_utc": fecha_utc,
+    "alcance": alcance,
+    "referencia_autorizacion": referencia,
+}
+with pathlib.Path(path).open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(registro, ensure_ascii=False, sort_keys=True) + "\n")
+PY
+        then
+          echo "GAP: no se pudo registrar la autorización del bucket completo en ${AUTORIZACION_BUCKET_COMPLETO}; detenerse antes de inventariar o copiar" >&2
+          exit 1
+        fi
+        ;;
+      */)
+        MODO_S3="prefijo"
+        SOURCE_PREFIX="$S3_PATH"
+        if [ -z "$SOURCE_PREFIX" ] || [[ "$SOURCE_PREFIX" != */ ]]; then
+          echo "GAP: prefijo lógico vacío o sin '/' final; detenerse sin inventariar ni copiar" >&2
+          exit 1
+        fi
+        ;;
+      *)
+        MODO_S3="objeto"
+        SOURCE_KEY="$S3_PATH"
+        ;;
+    esac
+    ;;
+  *)
+    echo "SOURCE_LOG_URI no empieza por s3://; no aplicar este procedimiento S3 y registrar la limitación source_uri_no_s3 en el expediente" >&2
+    exit 1
+    ;;
+esac
+
 list_all_versions() {
   local bucket="$1" prefix="$2" out="$3"
   local key_marker="" version_marker="" page=0
@@ -788,8 +866,9 @@ list_all_versions() {
       echo "Demasiadas páginas en list-object-versions; detenerse" >&2; return 1
     fi
     local page_file="${out}.page-${page}.json"
-    local args=(s3api list-object-versions --bucket "$bucket" --prefix "$prefix" \
+    local args=(s3api list-object-versions --bucket "$bucket" \
       --region "$REGION" --output json --no-paginate)
+    [ -n "$prefix" ] && args+=(--prefix "$prefix")
     [ -n "$key_marker" ] && args+=(--key-marker "$key_marker")
     [ -n "$version_marker" ] && args+=(--version-id-marker "$version_marker")
     if ! aws "${args[@]}" > "$page_file"; then
@@ -822,14 +901,11 @@ if ! jq -e '.Status == "Enabled"' "evidencia-source-bucket-versioning.json" >/de
 fi
 ```
 
-**Procedimiento A — objeto S3 individual.** Se usa cuando `SOURCE_LOG_URI` identifica un único objeto (`s3://bucket/clave` sin prefijo). El inventario filtra exactamente esa clave y guarda los delete markers de esa clave en un registro aparte:
+**Procedimiento A — objeto S3 individual (`MODO_S3=objeto`).** Se usa cuando `SOURCE_LOG_URI` identifica un único objeto (`s3://bucket/clave` sin `/` final; la clave no puede terminar en `/`). El inventario filtra exactamente esa clave y guarda los delete markers de esa clave en un registro aparte:
 
 ```bash
-SOURCE_BUCKET="${SOURCE_LOG_URI#s3://}"
-SOURCE_BUCKET="${SOURCE_BUCKET%%/*}"
-SOURCE_KEY="${SOURCE_LOG_URI#s3://${SOURCE_BUCKET}/}"
-if [ "$SOURCE_KEY" = "$SOURCE_LOG_URI" ] || [ -z "$SOURCE_KEY" ] || [[ "$SOURCE_KEY" == */ ]]; then
-  echo "SOURCE_LOG_URI no identifica un objeto individual; usar el procedimiento de prefijo si corresponde" >&2
+if [ "$MODO_S3" != "objeto" ]; then
+  echo "GAP: el Procedimiento A solo aplica a SOURCE_LOG_URI=s3://bucket/clave (sin '/' final); detenerse" >&2
   exit 1
 fi
 SOURCE_INVENTORY_RAW="evidencia-versiones-origen-raw.json"
@@ -847,18 +923,17 @@ jq -r '.Versions[]? | [.Key, .VersionId, (.Size | tostring), (.LastModified // "
   "$SOURCE_INVENTORY" > "$SOURCE_VERSIONS_TSV"
 ```
 
-**Procedimiento B — prefijo S3.** Se usa cuando `SOURCE_LOG_URI` identifica un prefijo (`s3://bucket/prefijo/`). El inventario incluye todas las versiones bajo el prefijo y guarda todos los delete markers en un registro aparte:
+**Procedimiento B — prefijo S3 (`MODO_S3=prefijo` o `MODO_S3=bucket_completo`).** Se usa cuando `SOURCE_LOG_URI` termina en `/`: `s3://bucket/prefijo/` con prefijo lógico no vacío terminado en `/`, o `s3://bucket/` únicamente con la autorización registrada en la selección. El inventario incluye todas las versiones bajo el prefijo (coincidencia textual del prefijo completo, incluido el `/` final) y guarda todos los delete markers en un registro aparte:
 
 ```bash
-SOURCE_BUCKET="${SOURCE_LOG_URI#s3://}"
-SOURCE_BUCKET="${SOURCE_BUCKET%%/*}"
-SOURCE_PREFIX="${SOURCE_LOG_URI#s3://${SOURCE_BUCKET}/}"
-case "$SOURCE_LOG_URI" in
-  s3://"$SOURCE_BUCKET"/*) ;;
-  *) echo "SOURCE_LOG_URI S3 inválido" >&2; exit 1 ;;
-esac
-[ "$SOURCE_LOG_URI" = "s3://${SOURCE_BUCKET}/${SOURCE_PREFIX}" ] && [ -z "$SOURCE_PREFIX" ] \
-  && echo "Prefijo vacío: se inventaría el bucket completo; confirmar alcance" >&2
+if [ "$MODO_S3" != "prefijo" ] && [ "$MODO_S3" != "bucket_completo" ]; then
+  echo "GAP: el Procedimiento B solo aplica a prefijo terminado en '/' o bucket completo autorizado; detenerse" >&2
+  exit 1
+fi
+if [ "$MODO_S3" = "prefijo" ] && { [ -z "$SOURCE_PREFIX" ] || [[ "$SOURCE_PREFIX" != */ ]]; }; then
+  echo "GAP: prefijo lógico vacío o sin '/' final; detenerse sin inventariar ni copiar" >&2
+  exit 1
+fi
 SOURCE_INVENTORY_RAW="evidencia-versiones-origen-raw.json"
 SOURCE_INVENTORY="evidencia-versiones-origen.json"
 SOURCE_DELETE_MARKERS="evidencia-versiones-origen-delete-markers.json"
@@ -874,159 +949,388 @@ jq -r '.Versions[]? | [.Key, .VersionId, (.Size | tostring), (.LastModified // "
   "$SOURCE_INVENTORY" > "$SOURCE_VERSIONS_TSV"
 ```
 
-En ambos procedimientos, si el inventario de versiones está vacío o alguna versión carece de `VersionId` válido (`null`), detenerse y registrar el GAP; los delete markers quedan solo en `$SOURCE_DELETE_MARKERS` (clave, `VersionId`, fecha, `IsLatest`) y no entran a `$SOURCE_VERSIONS_TSV`. Antes de descargar, verificar espacio temporal suficiente para el total de bytes de las versiones a copiar:
+En ambos procedimientos, si el inventario de versiones está vacío o alguna versión carece de `VersionId` válido (`null`), detenerse y registrar el GAP; los delete markers quedan solo en `$SOURCE_DELETE_MARKERS` (clave, `VersionId`, fecha, `IsLatest`) y no entran a `$SOURCE_VERSIONS_TSV`. Antes de descargar, verificar espacio temporal suficiente para **la versión más grande del inventario más un margen fijo del 10 %** (redondeado hacia arriba; no la suma total, porque los temporales de origen y destino nunca coexisten):
 
 ```bash
-NEEDED_BYTES="$(awk -F'\t' '{s += $3} END {print s + 0}' "$SOURCE_VERSIONS_TSV")"
-AVAILABLE_BYTES="$(df -Pk "$EVIDENCE_WORK_DIR" | awk 'NR == 2 {print $4 * 1024}')"
-awk -v need="$NEEDED_BYTES" -v avail="$AVAILABLE_BYTES" 'BEGIN {exit !(avail >= need)}' || {
-  echo "GAP: espacio temporal insuficiente ($AVAILABLE_BYTES < $NEEDED_BYTES bytes); detenerse" >&2
-  exit 1;
-}
 jq -e '(.Versions // []) | length > 0 and all(.[]; ((.VersionId // "") != "" and .VersionId != "null"))' \
   "$SOURCE_INVENTORY" >/dev/null || {
   echo "GAP: inventario de versiones vacío o con VersionId inválido; detenerse" >&2; exit 1;
 }
+MAX_VERSION_BYTES="$(awk -F'\t' 'BEGIN {m = 0} {if ($3 + 0 > m) m = $3 + 0} END {print m}' "$SOURCE_VERSIONS_TSV")"
+NEEDED_BYTES="$(( MAX_VERSION_BYTES + (MAX_VERSION_BYTES + 9) / 10 ))"
+AVAILABLE_BYTES="$(df -Pk "$EVIDENCE_WORK_DIR" | awk 'NR == 2 {print $4 * 1024}')"
+if ! awk -v need="$NEEDED_BYTES" -v avail="$AVAILABLE_BYTES" 'BEGIN {exit !(avail >= need)}'; then
+  echo "GAP: espacio temporal insuficiente ($AVAILABLE_BYTES < $NEEDED_BYTES bytes: versión más grande $MAX_VERSION_BYTES + 10 %); detenerse" >&2
+  exit 1
+fi
 ```
 
 #### 5.3.3 Copia por versión, verificación de retención y manifiesto
 
 Para cada fila de `$SOURCE_VERSIONS_TSV` (clave, `VersionId`, tamaño, fecha) se ejecuta exactamente este método, sirva para objeto individual o prefijo y para cualquier tamaño:
 
-1. Calcular el SHA-256 de los **bytes UTF-8 exactos del `VersionId` de origen** y construir la clave de destino única por versión: `<EVIDENCE_PREFIX>/source-logs/<clave de origen>/<sha256 hex del VersionId de origen>`. Verificar que la clave resultante no supere 1024 bytes en UTF-8; si los supera, detenerse y registrar el GAP sin subir.
-2. Verificar que la clave de destino no existe todavía (`list-object-versions` sobre el prefijo y comparación exacta de `Key`); si existe, detenerse sin sobrescribir ni mezclar ejecuciones.
-3. Descargar la **versión exacta** de origen con `aws s3api get-object --version-id` a un archivo temporal dentro de `$EVIDENCE_WORK_DIR` (directorio restringido fuera del repositorio) y calcular el SHA-256 local.
-4. Subir ese archivo local (no stream) con `aws s3 cp` a la clave de destino única por versión; no usar `--recursive`.
-5. Obtener el `VersionId` de destino con `head-object` sobre la clave única; descargar **esa versión exacta** de destino con `get-object --version-id` a otro temporal y calcular su SHA-256; debe coincidir con el de origen. El `ETag` no se usa como hash.
-6. Verificar la retención `COMPLIANCE` de la versión de destino (`get-object-retention` con `--version-id`), como en el procedimiento existente.
-7. Escribir la línea del manifiesto por versión con origen y destino (bucket, clave, `VersionId`, tamaño, SHA-256), retención y resultado; solo tras verificar se eliminan los temporales con el procedimiento de custodia (`shred -u` si está disponible; si no `rm -f`), registrando la limpieza en el manifiesto. Si cualquier paso falla, registrar el GAP/FAIL en el manifiesto y **detenerse sin continuar parcialmente**; no declarar evidencia completa.
+1. Calcular el SHA-256 de los **bytes UTF-8 exactos del `VersionId` de origen** y construir la clave de destino única por versión: `<EVIDENCE_PREFIX>/source-logs/<clave de origen>/<sha256 hex del VersionId de origen>`. Verificar que la clave resultante no supere 1024 bytes en UTF-8; si los supera, registrar `FAIL` con el motivo y los datos de destino conocidos sin subir.
+2. Verificar que la clave de destino no existe todavía (`list-object-versions` sobre el prefijo y comparación exacta de `Key`); si existe, registrar `FAIL` sin sobrescribir ni mezclar ejecuciones.
+3. Agregar al manifiesto JSONL una línea `IN_PROGRESS` con la identidad de la versión (bucket de origen, clave de origen y `VersionId` de origen); al terminar se agregará una única línea final `PASS` o `FAIL`. Ningún camino de retorno deja la versión sin línea final.
+4. Descargar la **versión exacta** de origen con `aws s3api get-object --version-id` a un archivo temporal dentro de `$EVIDENCE_WORK_DIR` (directorio restringido fuera del repositorio) y calcular el SHA-256 y el tamaño locales; el tamaño debe coincidir con el inventario.
+5. Subir ese archivo local (no stream) con `aws s3 cp` a la clave de destino única por versión; no usar `--recursive`. Inmediatamente después, **eliminar el temporal de origen** con el procedimiento de custodia (`shred -u` si está disponible; si no `rm -f`) y registrar el método y la eliminación verificada en la línea final; el temporal de origen ya no existe antes de descargar el destino.
+6. Obtener el `VersionId` de destino con `head-object` sobre la clave única; descargar **esa versión exacta** de destino con `get-object --version-id` a un temporal y calcular su SHA-256 y tamaño; deben coincidir con el tamaño del inventario y el SHA-256 de origen. El `ETag` no se usa como hash.
+7. **Eliminar el temporal de destino** con el procedimiento de custodia y registrar el método y la eliminación verificada. Como el temporal de origen se eliminó en el paso 5, nunca coexisten ambas copias temporales.
+8. Verificar la retención `COMPLIANCE` de la versión de destino (`get-object-retention` con `--version-id`), incluido `RetainUntilDate`, como en el procedimiento existente.
+9. Agregar al manifiesto la línea final `PASS` solo después de verificar SHA-256, tamaño, retención `COMPLIANCE` y eliminación verificada de ambos temporales. Si cualquier paso falla, agregar la línea final `FAIL` con el motivo y todos los datos de destino conocidos (incluida una subida ya realizada pero no verificada), limpiar los temporales existentes y registrarlo, y **detenerse sin continuar parcialmente**; no declarar evidencia completa. El manifiesto `manifiesto-versiones.jsonl` es de solo agregar: cada línea es un objeto JSON escapado (con `jq` o Python 3 de biblioteca estándar); la identidad de cada versión es bucket de origen + clave de origen + `VersionId` de origen; el estado de cada versión es su última línea (`IN_PROGRESS` = proceso interrumpido/incompleto); un reintento agrega líneas nuevas y nunca borra ni modifica las anteriores, omite las versiones cuya última línea ya es `PASS` (no las recopia) y agrega `IN_PROGRESS` más línea final nueva para las que terminan en `FAIL`, `IN_PROGRESS` o sin registro; la cadena de custodia solo se declara completa si todas las versiones del inventario terminan en `PASS`.
 
 ```bash
 secure_delete_temp() {
   local file="$1" method="rm -f"
-  [ -f "$file" ] || return 0
-  if command -v shred >/dev/null 2>&1; then
-    method="shred -u"
-    shred -u "$file" || { rm -f "$file"; method="shred_failed_rm_f"; }
-  else
-    rm -f "$file" || return 1
+  if [ ! -e "$file" ]; then
+    printf 'not_created'
+    return 0
   fi
-  [ ! -e "$file" ] && printf '%s' "$method"
+  if command -v shred >/dev/null 2>&1; then
+    if shred -u "$file" 2>/dev/null; then
+      method="shred -u"
+    elif rm -f "$file"; then
+      method="shred_failed_rm_f"
+    else
+      printf 'cleanup_incomplete'
+      return 1
+    fi
+  else
+    if ! rm -f "$file"; then
+      printf 'cleanup_incomplete'
+      return 1
+    fi
+  fi
+  if [ -e "$file" ]; then
+    printf 'cleanup_incomplete'
+    return 1
+  fi
+  printf '%s;verified_removed' "$method"
+}
+
+append_manifest() {
+  python3 -c '
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+obj = json.load(sys.stdin)
+if not isinstance(obj, dict):
+    raise SystemExit("manifest line must be a JSON object")
+with path.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n")
+    fh.flush()
+' "$MANIFIESTO_VERSIONES" <<<"$1"
+}
+
+version_last_status() {
+  local src_bucket="$1" src_key="$2" src_version_id="$3"
+  [ -s "$MANIFIESTO_VERSIONES" ] || { printf ''; return 0; }
+  python3 -c '
+import json, sys
+path, bucket, key, version_id = sys.argv[1:5]
+last = ""
+with open(path, encoding="utf-8") as fh:
+    for line in fh:
+        line = line.strip()
+        if not line:
+            continue
+        obj = json.loads(line)
+        if (
+            obj.get("source_bucket") == bucket
+            and obj.get("source_key") == key
+            and obj.get("source_version_id") == version_id
+        ):
+            last = str(obj.get("status", ""))
+print(last)
+' "$MANIFIESTO_VERSIONES" "$src_bucket" "$src_key" "$src_version_id"
 }
 
 preserve_version() {
   local src_bucket="$1" src_key="$2" src_version_id="$3" src_size="$4"
-  local version_id_hash dest_key dest_key_bytes existing
-  version_id_hash="$(printf '%s' "$src_version_id" | sha256sum | awk '{print $1}')"
+  local version_id_hash="" dest_key="" dest_key_bytes="" existing=""
+  local src_sha="" src_size_local="" dest_version_id="" dst_size_local="" dst_sha=""
+  local retention_mode="" retain_until=""
+  local src_tmp="" dst_tmp=""
+  local src_tmp_cleanup="not_created" dst_tmp_cleanup="not_created"
+  local upload_performed="false"
+  local existing_dest_version_ids="[]"
+  local dest_head="" retention_file=""
+
+  emit_manifest_line() {
+    local status="$1" reason="${2:-}"
+    append_manifest "$(jq -cn \
+      --arg timestamp_utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      --arg status "$status" \
+      --arg reason "$reason" \
+      --arg source_bucket "$src_bucket" \
+      --arg source_key "$src_key" \
+      --arg source_version_id "$src_version_id" \
+      --arg source_size "$src_size" \
+      --arg source_sha256 "$src_sha" \
+      --arg dest_bucket "$FORENSIC_BUCKET" \
+      --arg dest_key "$dest_key" \
+      --arg dest_version_id "$dest_version_id" \
+      --arg dest_size "$dst_size_local" \
+      --arg dest_sha256 "$dst_sha" \
+      --arg dest_retention_mode "$retention_mode" \
+      --arg dest_retain_until "$retain_until" \
+      --arg upload_performed "$upload_performed" \
+      --arg source_temp_cleanup "$src_tmp_cleanup" \
+      --arg destination_temp_cleanup "$dst_tmp_cleanup" \
+      --argjson existing_dest_version_ids "$existing_dest_version_ids" \
+      '{
+        manifest_version: 1,
+        timestamp_utc: $timestamp_utc,
+        status: $status,
+        reason: (if $status == "FAIL" then $reason else null end),
+        source_bucket: $source_bucket,
+        source_key: $source_key,
+        source_version_id: $source_version_id,
+        source_size_bytes: ($source_size | if test("^[0-9]+$") then tonumber else null end),
+        source_sha256: (if $source_sha256 == "" then null else $source_sha256 end),
+        dest_bucket: $dest_bucket,
+        dest_key: (if $dest_key == "" then null else $dest_key end),
+        dest_version_id: (if $dest_version_id == "" then null else $dest_version_id end),
+        dest_size_bytes: ($dest_size | if test("^[0-9]+$") then tonumber else null end),
+        dest_sha256: (if $dest_sha256 == "" then null else $dest_sha256 end),
+        dest_retention_mode: (if $dest_retention_mode == "" then null else $dest_retention_mode end),
+        dest_retain_until: (if $dest_retain_until == "" then null else $dest_retain_until end),
+        upload_performed: ($upload_performed == "true"),
+        source_temp_cleanup: $source_temp_cleanup,
+        destination_temp_cleanup: $destination_temp_cleanup,
+        existing_dest_version_ids: $existing_dest_version_ids
+      }')"
+  }
+
+  fail_version() {
+    local reason="$1" method=""
+    if [ -n "$src_tmp" ] && [ -e "$src_tmp" ]; then
+      if method="$(secure_delete_temp "$src_tmp")"; then
+        src_tmp_cleanup="$method"
+      else
+        src_tmp_cleanup="${method:-cleanup_incomplete}"
+      fi
+    fi
+    if [ -n "$dst_tmp" ] && [ -e "$dst_tmp" ]; then
+      if method="$(secure_delete_temp "$dst_tmp")"; then
+        dst_tmp_cleanup="$method"
+      else
+        dst_tmp_cleanup="${method:-cleanup_incomplete}"
+      fi
+    fi
+    if { [ -n "$src_tmp" ] && [ -e "$src_tmp" ]; } \
+       || { [ -n "$dst_tmp" ] && [ -e "$dst_tmp" ]; }; then
+      reason="${reason}; limpieza de temporales incompleta"
+    fi
+    if ! emit_manifest_line "FAIL" "$reason"; then
+      echo "GAP: no se pudo registrar FAIL en el manifiesto para ${src_key}@${src_version_id}: ${reason}" >&2
+    fi
+    echo "FAIL: ${reason} (${src_key}@${src_version_id}); registrado en el manifiesto" >&2
+    return 1
+  }
+
+  if ! emit_manifest_line "IN_PROGRESS" ""; then
+    fail_version "no se pudo registrar IN_PROGRESS en el manifiesto; se registra FAIL para no dejar la versión sin línea final"
+    return 1
+  fi
+
+  if ! version_id_hash="$(printf '%s' "$src_version_id" | sha256sum | awk '{print $1}')" \
+     || [ -z "$version_id_hash" ]; then
+    fail_version "no se pudo calcular el SHA-256 del VersionId de origen"
+    return 1
+  fi
   dest_key="${EVIDENCE_PREFIX}/source-logs/${src_key}/${version_id_hash}"
-  dest_key_bytes="$(python3 -c 'import sys; print(len(sys.argv[1].encode("utf-8")))' "$dest_key")"
+  if ! dest_key_bytes="$(python3 -c 'import sys; print(len(sys.argv[1].encode("utf-8")))' "$dest_key")"; then
+    fail_version "no se pudo calcular la longitud UTF-8 de la clave de destino"
+    return 1
+  fi
   if [ "$dest_key_bytes" -gt 1024 ]; then
-    echo "GAP: clave destino de ${dest_key_bytes} bytes (>1024 UTF-8) para ${src_key}@${src_version_id}; detenerse" >&2
+    fail_version "clave destino de ${dest_key_bytes} bytes (>1024 UTF-8) para ${src_key}@${src_version_id}"
     return 1
   fi
 
   if ! existing="$(aws s3api list-object-versions --bucket "$FORENSIC_BUCKET" \
         --prefix "$dest_key" --region "$REGION" --output json)"; then
-    echo "GAP: no se pudo comprobar existencia de ${dest_key}; detenerse" >&2
+    fail_version "no se pudo comprobar la existencia de la clave destino ${dest_key}"
     return 1
   fi
   if jq -e --arg K "$dest_key" \
       '((.Versions // []) + (.DeleteMarkers // [])) | any(.Key == $K)' \
       <<<"$existing" >/dev/null; then
-    echo "GAP: la clave destino ${dest_key} ya existe; detenerse sin sobrescribir ni mezclar ejecuciones" >&2
+    existing_dest_version_ids="$(jq -c --arg K "$dest_key" \
+      '[((.Versions // []) + (.DeleteMarkers // []))[] | select(.Key == $K) | .VersionId]' \
+      <<<"$existing")" || existing_dest_version_ids="[]"
+    fail_version "la clave destino ${dest_key} ya existe; no se sobrescribe ni se mezclan ejecuciones"
     return 1
   fi
 
-  local src_tmp="${EVIDENCE_WORK_DIR}/source-${version_id_hash}.bin"
-  local dst_tmp="${EVIDENCE_WORK_DIR}/dest-${version_id_hash}.bin"
+  src_tmp="${EVIDENCE_WORK_DIR}/source-${version_id_hash}.bin"
+  dst_tmp="${EVIDENCE_WORK_DIR}/dest-${version_id_hash}.bin"
+
   if ! aws s3api get-object --bucket "$src_bucket" --key "$src_key" \
         --version-id "$src_version_id" --region "$REGION" "$src_tmp" \
         > "${EVIDENCE_WORK_DIR}/get-object-source-${version_id_hash}.json"; then
-    echo "GAP: fallo get-object de origen ${src_key}@${src_version_id}; detenerse" >&2
+    fail_version "fallo get-object de origen ${src_key}@${src_version_id}"
     return 1
   fi
-  local src_sha src_size_local
-  src_sha="$(sha256sum "$src_tmp" | awk '{print $1}')"
-  src_size_local="$(wc -c < "$src_tmp" | tr -d ' ')"
+  if ! src_sha="$(sha256sum "$src_tmp" | awk '{print $1}')" || [ -z "$src_sha" ]; then
+    fail_version "no se pudo calcular SHA-256 del temporal de origen de ${src_key}@${src_version_id}"
+    return 1
+  fi
+  if ! src_size_local="$(wc -c < "$src_tmp" | tr -d ' ')"; then
+    fail_version "no se pudo medir el tamaño del temporal de origen de ${src_key}@${src_version_id}"
+    return 1
+  fi
   if [ "$src_size_local" != "$src_size" ]; then
-    echo "GAP: tamaño de origen descargado (${src_size_local}) no coincide con inventario (${src_size})" >&2
+    fail_version "tamaño de origen descargado (${src_size_local}) no coincide con inventario (${src_size})"
     return 1
   fi
 
   if ! aws s3 cp "$src_tmp" "s3://${FORENSIC_BUCKET}/${dest_key}" --region "$REGION"; then
-    echo "GAP: fallo aws s3 cp de ${src_key}@${src_version_id}; detenerse" >&2
+    fail_version "fallo aws s3 cp de ${src_key}@${src_version_id}"
+    return 1
+  fi
+  upload_performed="true"
+
+  if [ ! -e "$src_tmp" ]; then
+    fail_version "temporal de origen ausente antes de eliminar (${src_key}@${src_version_id})"
+    return 1
+  fi
+  if ! src_tmp_cleanup="$(secure_delete_temp "$src_tmp")"; then
+    src_tmp_cleanup="${src_tmp_cleanup:-cleanup_incomplete}"
+    fail_version "no se pudo eliminar el temporal de origen de ${src_key}@${src_version_id}"
+    return 1
+  fi
+  if [ -e "$src_tmp" ] || [[ "$src_tmp_cleanup" != *verified_removed* ]]; then
+    fail_version "eliminación del temporal de origen no verificada para ${src_key}@${src_version_id}"
     return 1
   fi
 
-  local dest_head="${EVIDENCE_WORK_DIR}/head-dest-${version_id_hash}.json"
+  dest_head="${EVIDENCE_WORK_DIR}/head-dest-${version_id_hash}.json"
   if ! aws s3api head-object --bucket "$FORENSIC_BUCKET" --key "$dest_key" \
         --region "$REGION" --output json > "$dest_head"; then
-    echo "GAP: fallo head-object de destino ${dest_key}; detenerse" >&2
+    fail_version "fallo head-object de destino ${dest_key} (subida realizada, versión de destino sin verificar)"
     return 1
   fi
-  local dest_version_id
-  dest_version_id="$(jq -r '.VersionId // empty' "$dest_head")"
-  if [ -z "$dest_version_id" ]; then
-    echo "GAP: destino sin VersionId tras la subida de ${dest_key}; detenerse" >&2
+  if ! dest_version_id="$(jq -r '.VersionId // empty' "$dest_head")" || [ -z "$dest_version_id" ]; then
+    dest_version_id=""
+    fail_version "destino sin VersionId tras la subida de ${dest_key}"
     return 1
   fi
 
   if ! aws s3api get-object --bucket "$FORENSIC_BUCKET" --key "$dest_key" \
         --version-id "$dest_version_id" --region "$REGION" "$dst_tmp" \
         > "${EVIDENCE_WORK_DIR}/get-object-dest-${version_id_hash}.json"; then
-    echo "GAP: fallo get-object de destino ${dest_key}@${dest_version_id}; detenerse" >&2
+    fail_version "fallo get-object de destino ${dest_key}@${dest_version_id} (subida realizada, versión de destino sin verificar)"
     return 1
   fi
-  local dst_sha dst_size_local
-  dst_sha="$(sha256sum "$dst_tmp" | awk '{print $1}')"
-  dst_size_local="$(wc -c < "$dst_tmp" | tr -d ' ')"
+  if ! dst_sha="$(sha256sum "$dst_tmp" | awk '{print $1}')" || [ -z "$dst_sha" ]; then
+    fail_version "no se pudo calcular SHA-256 del temporal de destino ${dest_key}@${dest_version_id}"
+    return 1
+  fi
+  if ! dst_size_local="$(wc -c < "$dst_tmp" | tr -d ' ')"; then
+    fail_version "no se pudo medir el tamaño del temporal de destino ${dest_key}@${dest_version_id}"
+    return 1
+  fi
+  if [ "$dst_size_local" != "$src_size" ] || [ "$dst_size_local" != "$src_size_local" ]; then
+    fail_version "tamaño de destino (${dst_size_local}) no coincide con origen/inventario (${src_size}) para ${dest_key}@${dest_version_id}"
+    return 1
+  fi
   if [ "$src_sha" != "$dst_sha" ]; then
-    echo "FAIL: SHA-256 origen (${src_sha}) distinto de destino (${dst_sha}) para ${dest_key}; registrar GAP y detenerse" >&2
+    fail_version "SHA-256 origen (${src_sha}) distinto de destino (${dst_sha}) para ${dest_key}@${dest_version_id}"
     return 1
   fi
 
-  local retention_file="${EVIDENCE_WORK_DIR}/retention-dest-${version_id_hash}.json"
+  if [ ! -e "$dst_tmp" ]; then
+    fail_version "temporal de destino ausente antes de eliminar (${dest_key}@${dest_version_id})"
+    return 1
+  fi
+  if ! dst_tmp_cleanup="$(secure_delete_temp "$dst_tmp")"; then
+    dst_tmp_cleanup="${dst_tmp_cleanup:-cleanup_incomplete}"
+    fail_version "no se pudo eliminar el temporal de destino ${dest_key}@${dest_version_id}"
+    return 1
+  fi
+  if [ -e "$dst_tmp" ] || [[ "$dst_tmp_cleanup" != *verified_removed* ]]; then
+    fail_version "eliminación del temporal de destino no verificada para ${dest_key}@${dest_version_id}"
+    return 1
+  fi
+
+  retention_file="${EVIDENCE_WORK_DIR}/retention-dest-${version_id_hash}.json"
   if ! aws s3api get-object-retention --bucket "$FORENSIC_BUCKET" --key "$dest_key" \
         --version-id "$dest_version_id" --region "$REGION" --output json > "$retention_file"; then
-    echo "GAP: fallo get-object-retention de destino ${dest_key}@${dest_version_id}; detenerse" >&2
+    fail_version "fallo get-object-retention de destino ${dest_key}@${dest_version_id} (temporales eliminados; retención sin verificar)"
     return 1
   fi
-  if ! jq -e '.Retention.Mode == "COMPLIANCE" and (.Retention.RetainUntilDate != null)' \
+  retention_mode="$(jq -r '.Retention.Mode // empty' "$retention_file")" || retention_mode=""
+  retain_until="$(jq -r '.Retention.RetainUntilDate // empty' "$retention_file")" || retain_until=""
+  if ! jq -e '.Retention.Mode == "COMPLIANCE" and (.Retention.RetainUntilDate != null) and (.Retention.RetainUntilDate != "")' \
         "$retention_file" >/dev/null; then
-    echo "GAP: retención de destino ${dest_key}@${dest_version_id} no es COMPLIANCE; detenerse" >&2
+    fail_version "retención de destino ${dest_key}@${dest_version_id} no es COMPLIANCE con RetainUntilDate"
     return 1
   fi
-  local retention_mode retain_until
-  retention_mode="$(jq -r '.Retention.Mode' "$retention_file")"
-  retain_until="$(jq -r '.Retention.RetainUntilDate' "$retention_file")"
 
-  local cleanup_method
-  cleanup_method="$(secure_delete_temp "$src_tmp")"
-  secure_delete_temp "$dst_tmp" >/dev/null
-  if [ ! -e "$src_tmp" ] && [ ! -e "$dst_tmp" ]; then
-    cleanup_method="${cleanup_method:-rm -f};dest_removed"
-  else
-    cleanup_method="cleanup_incomplete"
+  if [ -e "$src_tmp" ] || [ -e "$dst_tmp" ] \
+     || [[ "$src_tmp_cleanup" != *verified_removed* ]] \
+     || [[ "$dst_tmp_cleanup" != *verified_removed* ]]; then
+    fail_version "temporales no eliminados o no verificados para ${dest_key}@${dest_version_id}"
+    return 1
   fi
 
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$src_bucket" "$src_key" "$src_version_id" "$src_size" "$src_sha" \
-    "$FORENSIC_BUCKET" "$dest_key" "$dest_version_id" "$dst_size_local" "$dst_sha" \
-    "$retention_mode" "$retain_until" "$cleanup_method" >> "$MANIFIESTO_VERSIONES"
-  if [ "$cleanup_method" = "cleanup_incomplete" ]; then
-    echo "GAP: temporales no eliminados completamente para ${dest_key}; registrar GAP" >&2
+  if ! emit_manifest_line "PASS" ""; then
+    fail_version "no se pudo registrar PASS en el manifiesto; se registra FAIL para no dejar la versión sin línea final"
     return 1
   fi
   return 0
 }
 
+python3 -c '
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as fh:
+    for n, line in enumerate(fh, 1):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"manifiesto JSONL inválido en línea {n}: {exc}")
+        if not isinstance(obj, dict):
+            raise SystemExit(f"manifiesto JSONL inválido en línea {n}: no es objeto")
+' "$MANIFIESTO_VERSIONES" || {
+  echo "GAP: manifiesto JSONL inválido; detenerse antes de copiar (no se modifica el manifiesto)" >&2
+  exit 1
+}
+
 while IFS=$'\t' read -r SRC_KEY SRC_VERSION_ID SRC_SIZE SRC_LAST_MODIFIED; do
   [ -n "$SRC_KEY" ] || continue
-  preserve_version "$SOURCE_BUCKET" "$SRC_KEY" "$SRC_VERSION_ID" "$SRC_SIZE" || exit 1
+  if ! LAST_STATUS="$(version_last_status "$SOURCE_BUCKET" "$SRC_KEY" "$SRC_VERSION_ID")"; then
+    echo "GAP: manifiesto JSONL ilegible o inválido; detenerse antes de procesar ${SRC_KEY}@${SRC_VERSION_ID}" >&2
+    exit 1
+  fi
+  if [ "$LAST_STATUS" = "PASS" ]; then
+    echo "Versión ${SRC_KEY}@${SRC_VERSION_ID} ya verificada (última línea PASS); no se recopia"
+    continue
+  fi
+  if ! preserve_version "$SOURCE_BUCKET" "$SRC_KEY" "$SRC_VERSION_ID" "$SRC_SIZE"; then
+    exit 1
+  fi
 done < "$SOURCE_VERSIONS_TSV"
+
+# La cadena de custodia solo se declara completa si TODAS las versiones del inventario terminan en PASS.
+while IFS=$'\t' read -r SRC_KEY SRC_VERSION_ID SRC_SIZE SRC_LAST_MODIFIED; do
+  [ -n "$SRC_KEY" ] || continue
+  if ! LAST_STATUS="$(version_last_status "$SOURCE_BUCKET" "$SRC_KEY" "$SRC_VERSION_ID")"; then
+    echo "GAP: manifiesto JSONL ilegible o inválido; no se declara cadena de custodia completa" >&2
+    exit 1
+  fi
+  if [ "$LAST_STATUS" != "PASS" ]; then
+    echo "Cadena de custodia INCOMPLETA: ${SRC_KEY}@${SRC_VERSION_ID} termina en ${LAST_STATUS:-SIN_REGISTRO}; no se declara evidencia completa" >&2
+    exit 1
+  fi
+done < "$SOURCE_VERSIONS_TSV"
+echo "Cadena de custodia completa: todas las versiones del inventario terminan en PASS"
 ```
 
-Si `SOURCE_LOG_URI` no es S3, sustituir el bloque de copia por el mecanismo del origen real y registrar en el manifiesto la limitación y que `list-object-versions`/`get-object --version-id` no aplican. Si el origen S3 no tiene versionado habilitado, el GAP queda registrado en 5.3.2 y no se afirma preservación histórica ni cadena de custodia por versión. Referencias de las operaciones de destino (retención `COMPLIANCE` y `head-object` con `VersionId`): [Amazon S3 — Managing Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), [AWS CLI v2 — s3api head-object](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/head-object.html) y [AWS CLI v2 — s3api get-object-retention](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-retention.html) (consultadas 2026-12-31 UTC).
+Si `SOURCE_LOG_URI` no es S3, sustituir el bloque de copia por el mecanismo del origen real y registrar en el expediente (`evidencia-source-uri-limitacion.json`) la limitación `source_uri_no_s3` y que `list-object-versions`/`get-object --version-id` no aplican. Si el origen S3 no tiene versionado habilitado, el GAP queda registrado en 5.3.2 y no se afirma preservación histórica ni cadena de custodia por versión. Referencias de las operaciones de destino (retención `COMPLIANCE` y `head-object` con `VersionId`): [Amazon S3 — Managing Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), [AWS CLI v2 — s3api head-object](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/head-object.html) y [AWS CLI v2 — s3api get-object-retention](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-retention.html) (consultadas 2026-12-31 UTC).
 
 ### 5.4 Exportar los log groups de CloudWatch Logs con `create-export-task`
 
@@ -1095,12 +1399,13 @@ El manifiesto debe registrar, como mínimo, los campos exigidos. Se construye en
 | Fecha y hora UTC | `date -u +%Y-%m-%dT%H:%M:%SZ` al generar el manifiesto. |
 | Origen | `SOURCE_LOG_URI` real (marcador; no asumir `fleetpay-prod-drivers`), más los log groups exportados. |
 | Destino | `s3://$FORENSIC_BUCKET/$EVIDENCE_PREFIX/...` y snapshots EBS con sus IDs. |
-| Objetos | Cada versión de `manifiesto-versiones.tsv` (origen y destino: bucket, clave, `VersionId`, tamaño, SHA-256), los delete markers de `evidencia-versiones-origen-delete-markers.json` en registro aparte (nunca tratados como contenido) y los objetos exportados de CloudWatch Logs; tamaño (`Size`/`ContentLength`). |
+| Objetos | Cada versión de `manifiesto-versiones.jsonl` (JSONL de solo agregar: una línea JSON escapada por evento, con identidad de versión = bucket de origen + clave de origen + `VersionId` de origen; línea `IN_PROGRESS` al iniciar y `PASS`/`FAIL` al terminar; el estado de cada versión es su última línea; los reintentos agregan líneas sin borrar ni modificar las anteriores), con origen y destino (bucket, clave, `VersionId`, tamaño, SHA-256), los delete markers de `evidencia-versiones-origen-delete-markers.json` en registro aparte (nunca tratados como contenido) y los objetos exportados de CloudWatch Logs; tamaño (`Size`/`ContentLength`). |
 | Versiones de origen (si existen) | `VersionId` de origen obtenidos con el inventario paginado `aws s3api list-object-versions` (`evidencia-versiones-origen.json`) si `SOURCE_LOG_URI` es S3 y el bucket tiene versionado; si no hay versionado, `no disponible/desconocido` y GAP registrado sin afirmar preservación histórica; si no aplica, `no aplica`. |
-| Cantidad | Número total de versiones de contenido (`jq '[.Versions[]?] | length'` sobre el inventario de origen y `manifiesto-versiones.tsv`), número de delete markers en su registro aparte y número de snapshots. |
-| SHA-256 de cada archivo | SHA-256 local de la versión exacta de origen y de la versión exacta descargada del destino (`get-object --version-id`) en `manifiesto-versiones.tsv`, con la clave única por versión; el `ETag` no se usa como hash; para snapshots no hay archivo descargable: registrar `SnapshotId`, `VolumeId`, estado, tamaño, cifrado y etiquetas, y explicar que el hash de archivo no aplica al snapshot EBS. |
+| Cantidad | Número total de versiones de contenido (`jq '[.Versions[]?] | length'` sobre el inventario de origen) y desglose por estado de la última línea de `manifiesto-versiones.jsonl`: versiones con `PASS`, versiones con `FAIL` y versiones en `IN_PROGRESS` (proceso interrumpido) o sin línea final (incompletas); número total de líneas del manifiesto (solo agregar), número de delete markers en su registro aparte y número de snapshots. La cadena de custodia solo se declara completa si todas las versiones del inventario terminan en `PASS`. |
+| SHA-256 de cada archivo | SHA-256 local de la versión exacta de origen (`source_sha256`) y de la versión exacta descargada del destino (`dest_sha256`, `get-object --version-id`) registrados en cada línea final `PASS`/`FAIL` de `manifiesto-versiones.jsonl`, con la clave única por versión; el `ETag` no se usa como hash; para snapshots no hay archivo descargable: registrar `SnapshotId`, `VolumeId`, estado, tamaño, cifrado y etiquetas, y explicar que el hash de archivo no aplica al snapshot EBS. |
 | Snapshots | `VolumeId`, `SnapshotId`, `State`, `StartTime`, `VolumeSize`, `Encrypted`, `KmsKeyId` y `Tags` de `evidencia-snapshot-*.json`. |
-| Resultado de verificaciones | Versionado `Enabled`, Object Lock `Enabled`, retención por defecto `COMPLIANCE` y duración observada vs. `<RETENTION_PERIOD>`, retención `COMPLIANCE` + `RetainUntilDate` de cada versión de destino, comparación de tamaños y SHA-256 origen/destino, limpieza de temporales registrada, precondiciones de 5.3.1, delete markers separados, limitaciones de eventos/regiones del Paso 3 y estado `completed` de cada snapshot, estados finales de cada export task y resultado `PASS/FAIL`; si hay algún `FAIL` o GAP, no declarar evidencia completa. |
+| Autorización de bucket completo | Solo si `SOURCE_LOG_URI` es `s3://bucket/`: `evidencia-autorizacion-bucket-completo.jsonl` con `responsable`, `fecha_utc`, `alcance` y `referencia_autorizacion`; requiere `ALLOW_FULL_BUCKET_INVENTORY=yes`, `FULL_BUCKET_INVENTORY_AUTHORIZATION_REF` no vacío y `FULL_BUCKET_INVENTORY_RESPONSIBLE` no vacío antes de inventariar o copiar. |
+| Resultado de verificaciones | Versionado `Enabled`, Object Lock `Enabled`, retención por defecto `COMPLIANCE` y duración observada vs. `<RETENTION_PERIOD>`, retención `COMPLIANCE` + `RetainUntilDate` de cada versión de destino, comparación de tamaños y SHA-256 origen/destino, limpieza de ambos temporales registrada y verificada, precondiciones de 5.3.1 (incluido espacio para la versión más grande + 10 %), delete markers separados, limitaciones de eventos/regiones del Paso 3 y estado `completed` de cada snapshot, estados finales de cada export task y resultado `PASS/FAIL`; `PASS` solo tras verificar SHA-256, tamaño, retención `COMPLIANCE` y eliminación de ambos temporales, y `FAIL` con motivo y todos los datos de destino conocidos, incluida una subida ya hecha y no verificada; si alguna versión no termina en `PASS` (`FAIL`, `IN_PROGRESS` o sin línea final) o hay algún GAP, no declarar evidencia completa. |
 
 ### Por qué el Paso 5 no tiene rollback
 
