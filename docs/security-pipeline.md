@@ -92,6 +92,41 @@ evalúa contra ese árbol y no contra la metadata del reporte (pruebas negativas
 y la selección de código continúan ejecutándose desde el PR, sin garantía técnica de procedencia de
 todo el pipeline.
 
+### Identificadores de hallazgo
+
+El `id` de cada hallazgo es `<scanner>:<rule>:<path>` y, cuando dos hallazgos distintos comparten
+scanner, regla y ruta, lleva un discriminador para que no colisionen:
+
+| Parser | Discriminador | Motivo |
+|---|---|---|
+| `trivy-image`, `trivy-fs` | `PkgName:InstalledVersion`, `PkgPath` cuando existe y un hash corto del tuple crudo | Un mismo CVE afecta a varios paquetes del mismo target (por ejemplo `gcc-14-base`, `libgcc-s1`, `libstdc++6`); el hash separa tuples que el prefijo legible no distingue |
+| `semgrep` | línea y columna iniciales del resultado (solo línea si no viene columna) | Una misma regla puede coincidir en varias líneas del mismo archivo, o dos veces en la misma línea |
+| `gitleaks` | línea y columna iniciales del hallazgo (solo línea si no viene columna) | Dos secretos de la misma regla pueden estar en el mismo archivo o en la misma línea |
+| `terraform-gate` | hash corto del mensaje | La misma regla puede repetirse en el mismo recurso con mensajes distintos |
+| `image-pin` | hash corto del mensaje | Un mismo `FROM` puede reportar dos problemas distintos en la misma línea (ARG sin resolver y referencia sin fijar) |
+
+El `id` se sanea (los caracteres fuera de `[A-Za-z0-9._:/@[]{}+-]` pasan a `-`) y se acota a 240
+caracteres: cuando el saneado cambia el valor crudo o el resultado supera el límite, se añade un
+sufijo `sha256` truncado calculado sobre el valor crudo, de modo que el saneado o el recorte no
+hagan colisionar dos entradas crudas distintas; los ids cuya forma cruda ya es segura y cabe en el
+límite quedan sin sufijo.
+
+`checkov` (`check_id:resource:archivo`) y `zap` (`plugin:método:ruta`, formato por endpoint
+registrado en ADR-0012, con el mismo saneado y tope de longitud) descartan repeticiones con su
+propio conjunto `seen`, así que no emiten `id` duplicados: la clave de descarte es
+`check_id`/recurso/archivo en Checkov y `plugin`/método/ruta en ZAP, de modo que una alerta o un
+check distinto que comparta esa clave no se emite como segundo hallazgo. `image-pin` incluye la línea en la ruta y un hash corto del mensaje; `python-static` incluye la
+línea y la columna en la regla de Ruff (las de sintaxis e importación conservan su regla); `sbom`, `expected-detection`, `build-and-test` y
+`policy-evaluator` no emiten hallazgos.
+
+Un `id` repetido sigue fallando cerrado: `evaluate_core.recompute_blocking` lanza
+`PipelineError("duplicate finding id: <id saneado>")`, con el id saneado y acotado por
+`sanitize_text` (redacta secretos y tokens largos antes de publicar), y `publish_policy.py` publica
+esa causa en la descripción de `security-policy` en lugar de solo el tipo de excepción. Ningún
+archivo de política (`policy.json`, `suppressions.json`, `gate_policy.py`) referencia ids de Trivy:
+las supresiones se comparan por `(regla, ruta)` y las excepciones de break-glass contra los
+`blocking` del run vigente, así que el formato del `id` no exige migración.
+
 ### Mapeo de severidades ZAP
 
 | `riskcode` ZAP | Clasificación | Efecto |
@@ -645,7 +680,7 @@ backlog B3/B4.
 
 | ID | Evidencia | Impacto | Prioridad | Condición de cierre |
 |---|---|---|---|---|
-| B3-M01 (cerrado en corrección final) IDs únicos en el lector | Evidencia original: `evaluate_core.py` ignoraba silenciosamente finding IDs repetidos (`if fid in seen_ids: continue`) al recalcular blocking. **Cierre:** `evaluate_core.recompute_blocking` lanza `PipelineError("duplicate finding id in report")` ante un ID repetido y `validate_trusted_report` propaga el error (falla cerrado, sin `continue`); test de regresión `test_pipeline.py::PipelineTests::test_duplicate_finding_ids_fail_closed_in_recompute_and_trusted_validation` (LOW+HIGH con el mismo ID y `blocking=[]` antes pasaba, ahora falla) | Un reporte con IDs duplicados puede ocultar un segundo hallazgo con el mismo ID y distinta severidad; con el cierre falla cerrado y nunca ignora el duplicado | Media | **Cerrado en corrección final:** `validate_trusted_report`/`recompute_blocking` rechazan IDs duplicados con error y test de regresión; condición de cierre conservada |
+| B3-M01 (cerrado en corrección final) IDs únicos en el lector | Evidencia original: `evaluate_core.py` ignoraba silenciosamente finding IDs repetidos (`if fid in seen_ids: continue`) al recalcular blocking. **Cierre:** `evaluate_core.recompute_blocking` lanza `PipelineError("duplicate finding id: <id saneado>")` ante un ID repetido, con el id acotado y redactado por `sanitize_text`, y `validate_trusted_report` propaga el error (falla cerrado, sin `continue`); test de regresión `test_pipeline.py::PipelineTests::test_duplicate_finding_ids_fail_closed_in_recompute_and_trusted_validation` (LOW+HIGH con el mismo ID y `blocking=[]` antes pasaba, ahora falla y exige la causa con el id saneado). Ampliación posterior: los hallazgos que pueden compartir scanner, regla y ruta llevan discriminador (paquete, versión instalada, `PkgPath` y hash del tuple crudo en Trivy; línea y columna en Semgrep y Gitleaks, línea sola si no viene columna; hash del mensaje en el gate de Terraform y en `image-pin`), el id se sanea y se acota con sufijo hash cuando el saneado pierde caracteres o supera 240, y `publish_policy.py` publica la causa saneada en la descripción de `security-policy` | Un reporte con IDs duplicados puede ocultar un segundo hallazgo con el mismo ID y distinta severidad; con el cierre falla cerrado y nunca ignora el duplicado | Media | **Cerrado en corrección final:** `validate_trusted_report`/`recompute_blocking` rechazan IDs duplicados con error y test de regresión; condición de cierre conservada |
 | B3-M02 (cerrado en corrección final) `available_for_other_workflows` | Evidencia original: `publish_policy.py` calculaba `1000 - max_single(531) - reserve(200) = 269` aunque el peor pico modelado es `peak_initial=799`. **Cierre:** `watchdog_api_budget` expone `worst_peak = max(max_single, peak_chain_tail, peak_initial) = 799` y calcula `available_for_other_workflows = hourly_limit - worst_peak - reserve = 1.000 - 799 - 200 = 1`; tests `test_watchdog.py::WatchdogApiBudgetTests::test_watchdog_api_budget_uses_real_policy_and_detects_excess` y `test_available_for_other_workflows_uses_worst_peak_not_max_single`; `docs/security-pipeline.md` §Consumo de API actualizado | El campo informativo ya no sobreestima el margen disponible frente al peor pico (antes 269; ahora 1 con reserva de 200); no es un límite aplicado | Baja | **Cerrado en corrección final:** recalculado desde el peor pico (`worst_peak=799`, `available_for_other_workflows=1`), test explícito y documentación actualizados; condición de cierre conservada |
 | B3-M04 (cerrado en corrección final) Caché pip de `build-and-test` | Evidencia original: `.github/workflows/security-scan.yml` restauraba `pip-...-3.12-pyyaml-6.0.3-ruff-0.17.8` y guardaba `pip-...-3.12-pyyaml-6.0.3`; PR #40 log restauraba fallback `pip-Linux-3.12-checkov-3.4.17`; push `52327861005` registraba `Failed to save: Unable to reserve cache with key pip-Linux-3.12-pyyaml-6.0.3...`. **Cierre:** `build-and-test` restaura y guarda la misma clave exacta `pip-${{ runner.os }}-3.12-pyyaml-6.0.3-ruff-0.17.8`, sin `restore-keys` fallback, con guard `steps.pip-cache.outputs.cache-hit != 'true'`; tests `test_workflows.py::ArtifactAndCacheContractTests::test_cache_restore_save_paths_ids_and_guards_are_preserved` (restore key == save key en todos los pares) y `test_build_and_test_pip_cache_uses_exact_versioned_key_for_restore_and_save`. Evidencia real de CI: en el run del head final, el log del job `build-and-test` debe mostrar `Cache restored from key: pip-Linux-3.12-pyyaml-6.0.3-ruff-0.17.8` (hit exacto, no fallback de otra herramienta) y el paso `Save pip cache` omitido por `cache-hit == true` (o, en el primer run con la clave nueva, guardado exitoso de la clave exacta sin `Failed to save: Unable to reserve cache`) | El job ahora tiene hit exacto de su caché pip, no restaura cachés de otras herramientas y no compite por reservar la clave al guardar; no rompe el gate | Media | **Cerrado en corrección final:** claves restore/save idénticas con versiones exactas y guard de guardado; verificación de hit exacto y ausencia de error de reserva en el log real de CI del head final (capturado por el orquestador); condición de cierre conservada |
 | B3-M05 (cerrado en corrección final) Límite de Issues | Evidencia original: `publish_medium_issues.py` paginaba `/repos/{repo}/issues?...&per_page=100&page=1..20` = **2.000** Issues propios y no usaba `/search/issues` (límite 1.000 resultados). **Cierre:** `list_labeled_issues` pagina hasta la última página corta (<100 resultados), sin tope de 20 páginas/2.000 Issues, y lo usan MEDIUM y CRITICAL; tests `test_publishers.py::RecurrentIssueTests::test_medium_paginates_beyond_2000_issues_and_updates_matching_issue_on_last_page` y `test_critical_paginates_beyond_2000_issues_and_updates_matching_issue_on_last_page` (2.051 Issues, actualizan el Issue de la página 21 sin duplicarlo); diferencia con Search API documentada en §`security-policy` y ruleset | Antes >2.000 Issues con label `security/medium`/`security/critical` podían dejar de revisarse; con la paginación completa todos se revisan, actualizan y deduplican; el límite de Search API de 1.000 no aplica a este camino | Baja | **Cerrado en corrección final:** paginación hasta la última página corta con tests de >2.000 Issues y documentación de la diferencia con Search API; condición de cierre conservada |

@@ -27,6 +27,7 @@ from common import (  # noqa: E402
     iso_now,
     load_policy,
     parse_iso,
+    sanitize_text,
     utcnow,
 )
 from evaluate_core import (  # noqa: E402
@@ -100,6 +101,14 @@ def list_run_artifacts(client: GitHubClient, run_id: int, *, max_pages: int = 10
         if len(batch) < 100:
             return artifacts
     raise PipelineError(f"artifacts pagination limit exceeded ({max_pages} pages)")
+
+
+def _failure_cause(exc: Exception) -> str:
+    if isinstance(exc, PipelineError):
+        detail = sanitize_text(str(exc), 90)
+        if detail:
+            return detail
+    return type(exc).__name__
 
 
 def evaluate_source_run(
@@ -180,7 +189,7 @@ def evaluate_source_run(
             report = extract_report_from_artifact_zip_bytes(zip_bytes, "report.json")
             validate_trusted_report(job_policy, report, target_commit, policy, security_dir=security_dir)
         except Exception as exc:  # noqa: BLE001
-            hard_failures.append(f"invalid report for {job_name}: {type(exc).__name__}")
+            hard_failures.append(f"invalid report for {job_name}: {_failure_cause(exc)}")
             continue
         reports[job_name] = report
         job_blocking = [str(x) for x in report.get("blocking", [])]
@@ -214,7 +223,7 @@ def evaluate_source_run(
                     if not isinstance(expected_hash, str) or not expected_hash or expected_hash != actual_hash:
                         raise PipelineError("SBOM artifact does not match validated current-run inventory")
                 except Exception as exc:  # noqa: BLE001
-                    hard_failures.append(f"invalid sbom artifact: {type(exc).__name__}")
+                    hard_failures.append(f"invalid sbom artifact: {_failure_cause(exc)}")
 
     return {
         "run": run,

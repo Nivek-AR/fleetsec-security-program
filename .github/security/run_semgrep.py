@@ -16,6 +16,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, atomic_write_json, load_policy, load_json, load_suppressions, make_finding, make_report, normalize_path  # noqa: E402
 
 
+def finding_for_result(result: dict, mode: str) -> dict:
+    check_id = str(result.get("check_id") or "").strip()
+    rel_path = normalize_path(result.get("path") or "")
+    extra = result.get("extra") if isinstance(result.get("extra"), dict) else {}
+    raw_severity = str(extra.get("severity") or "ERROR").upper()
+    if raw_severity in ("ERROR", "CRITICAL", "HIGH"):
+        severity = "HIGH"
+    elif raw_severity in ("WARNING", "MEDIUM"):
+        severity = "MEDIUM"
+    else:
+        severity = "LOW"
+    start = result.get("start") if isinstance(result.get("start"), dict) else {}
+    line = start.get("line")
+    col = start.get("col")
+    discriminator = ""
+    if line not in (None, ""):
+        discriminator = str(line)
+        if col not in (None, ""):
+            discriminator = f"{line}:{col}"
+    return make_finding(
+        scanner="semgrep",
+        rule=check_id,
+        severity=severity,
+        path=rel_path,
+        line=line,
+        message=extra.get("message") or check_id,
+        metadata={"raw_severity": raw_severity, "mode": mode},
+        discriminator=discriminator,
+    )
+
+
 def changed_files(repo: Path, base_sha: str) -> list[str]:
     proc = subprocess.run(
         ["git", "diff", "--name-only", f"{base_sha}...HEAD"],
@@ -123,23 +154,9 @@ def main() -> int:
                     if (check_id, rel_path) in semgrep_suppressions:
                         suppressed.append(f"{check_id}:{rel_path}")
                         continue
-                    if raw_severity in ("ERROR", "CRITICAL", "HIGH"):
-                        severity = "HIGH"
-                    elif raw_severity in ("WARNING", "MEDIUM"):
-                        severity = "MEDIUM"
-                    else:
-                        severity = "LOW"
-                    finding = make_finding(
-                        scanner="semgrep",
-                        rule=check_id,
-                        severity=severity,
-                        path=rel_path,
-                        line=(result.get("start") or {}).get("line"),
-                        message=(result.get("extra") or {}).get("message") or check_id,
-                        metadata={"raw_severity": raw_severity, "mode": mode},
-                    )
+                    finding = finding_for_result(result, mode)
                     findings.append(finding)
-                    if raw_severity in semgrep_policy.get("blocking_severities", []) or severity in ("HIGH", "CRITICAL"):
+                    if raw_severity in semgrep_policy.get("blocking_severities", []) or finding["severity"] in ("HIGH", "CRITICAL"):
                         blocking.append(finding["id"])
 
     report = make_report(

@@ -13,6 +13,7 @@ plan's own account/region values.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -2374,6 +2375,19 @@ def run_self_check(gate_cfg: dict, manifest: dict, generated_dir: Path | None, f
     return {"cases": cases, "errors": errors, "checkov_port_variable": checkov_info}
 
 
+def make_gate_finding(item: dict) -> dict:
+    message = str(item["message"])
+    discriminator = hashlib.sha256(message.encode("utf-8")).hexdigest()[:16]
+    return make_finding(
+        scanner=TOOL,
+        rule=item["rule"],
+        severity="HIGH",
+        path=item["path"],
+        message=message,
+        discriminator=discriminator,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--security-dir", required=True)
@@ -2452,14 +2466,7 @@ def main() -> int:
                     },
                 )
             for item in result["findings"]:
-                finding = make_finding(
-                    scanner=TOOL,
-                    rule=item["rule"],
-                    severity="HIGH",
-                    path=item["path"],
-                    message=item["message"],
-                )
-                findings.append(finding)
+                findings.append(make_gate_finding(item))
             if args.plan_fixtures:
                 fixture_result = run_self_check(gate_cfg, manifest, generated_dir, fixture_root)
                 metadata["fixtures"] = fixture_result["cases"]

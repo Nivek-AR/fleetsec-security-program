@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,8 @@ import evaluate_core  # noqa: E402
 import parse_trivy_image as trivy_image  # noqa: E402
 import parse_trivy_fs as trivy_fs  # noqa: E402
 import run_gitleaks  # noqa: E402
+import run_semgrep  # noqa: E402
+import terraform_gate  # noqa: E402
 import check_image_pins  # noqa: E402
 import run_checkov  # noqa: E402
 import validate_sbom  # noqa: E402
@@ -160,6 +163,291 @@ class PipelineTests(unittest.TestCase):
         report = trivy_image.evaluate(raw, self.policy, "b" * 40)
         self.assertEqual(len(report["blocking"]), 1)
 
+    def test_trivy_image_cve_across_packages_yields_distinct_valid_ids(self) -> None:
+        commit = "e" * 40
+        target = "sha256:" + "a" * 64 + " (ubuntu 24.04)"
+        vulns = [
+            {
+                "VulnerabilityID": "CVE-2026-1234",
+                "Severity": "CRITICAL",
+                "PkgName": "gcc-14-base",
+                "InstalledVersion": "14.2.0-4ubuntu2",
+            },
+            {
+                "VulnerabilityID": "CVE-2026-1234",
+                "Severity": "CRITICAL",
+                "PkgName": "libgcc-s1",
+                "InstalledVersion": "14.2.0-4ubuntu2",
+            },
+            {
+                "VulnerabilityID": "CVE-2026-1234",
+                "Severity": "CRITICAL",
+                "PkgName": "libstdc++6",
+                "InstalledVersion": "14.2.0-4ubuntu2",
+            },
+            {
+                "VulnerabilityID": "CVE-2026-1234",
+                "Severity": "CRITICAL",
+                "PkgName": "app-pkg",
+                "InstalledVersion": "1.2.3",
+                "PkgPath": "app/lib/app.cs",
+            },
+        ]
+        raw = {
+            "Trivy": {"Version": "0.77.0"},
+            "Results": [{"Target": target, "Vulnerabilities": vulns}],
+        }
+        report = trivy_image.evaluate(raw, self.policy, commit)
+        self.assertEqual(len(report["findings"]), 4)
+        ids = [finding["id"] for finding in report["findings"]]
+        self.assertEqual(len(set(ids)), 4)
+        for vuln, finding in zip(vulns, report["findings"]):
+            self.assertIn(vuln["PkgName"], finding["id"])
+            self.assertIn(vuln["InstalledVersion"], finding["id"])
+            if vuln.get("PkgPath"):
+                self.assertIn(vuln["PkgPath"], finding["id"])
+        job_policy = next(job for job in self.policy["required_jobs"] if job["tool"] == "trivy-image")
+        evaluate_core.validate_trusted_report(
+            job_policy, report, commit, self.policy, security_dir=SECURITY_DIR
+        )
+
+    def test_trivy_fs_same_cve_for_two_packages_yields_distinct_valid_ids(self) -> None:
+        first = self.vuln("Direct.Pkg", 7.0)
+        second = self.vuln("Indirect.Pkg", 7.0)
+        second["VulnerabilityID"] = first["VulnerabilityID"]
+        report = self.trivy_fs_report([first, second], self.base_packages())
+        ids = [finding["id"] for finding in report["findings"]]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
+        for finding, vuln in zip(report["findings"], [first, second]):
+            self.assertIn(vuln["PkgName"], finding["id"])
+            self.assertIn(vuln["InstalledVersion"], finding["id"])
+        job_policy = next(job for job in self.policy["required_jobs"] if job["tool"] == "trivy-fs")
+        evaluate_core.validate_trusted_report(
+            job_policy, report, "a" * 40, self.policy, security_dir=SECURITY_DIR
+        )
+
+    def test_over_length_trivy_image_ids_remain_distinct(self) -> None:
+        target = "sha256:" + "b" * 64 + " (ubuntu 24.04)"
+        long_package = "package-" + "a" * 200
+        vulns = [
+            {
+                "VulnerabilityID": "CVE-2026-9999",
+                "Severity": "HIGH",
+                "PkgName": long_package,
+                "InstalledVersion": "1.0.0",
+            },
+            {
+                "VulnerabilityID": "CVE-2026-9999",
+                "Severity": "HIGH",
+                "PkgName": long_package,
+                "InstalledVersion": "2.0.0",
+            },
+        ]
+        raw = {
+            "Trivy": {"Version": "0.77.0"},
+            "Results": [{"Target": target, "Vulnerabilities": vulns}],
+        }
+        report = trivy_image.evaluate(raw, self.policy, "f" * 40)
+        ids = [finding["id"] for finding in report["findings"]]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
+        for finding_id in ids:
+            self.assertEqual(len(finding_id), common.MAX_FINDING_ID_LEN)
+        prefix_len = common.MAX_FINDING_ID_LEN - 17
+        self.assertEqual(ids[0][:prefix_len], ids[1][:prefix_len])
+
+    def test_semgrep_finding_for_result_discriminates_start_line(self) -> None:
+        def result(line: int) -> dict:
+            return {
+                "check_id": "fleetsec-csharp-sql-concat",
+                "path": "src/FleetSec.Api/Program.cs",
+                "extra": {"severity": "ERROR", "message": "SQL concatenation"},
+                "start": {"line": line},
+            }
+
+        first = run_semgrep.finding_for_result(result(10), "full")
+        second = run_semgrep.finding_for_result(result(42), "full")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(first["line"], 10)
+        self.assertEqual(second["line"], 42)
+        self.assertTrue(first["id"].startswith("semgrep:"))
+        self.assertTrue(first["id"].endswith(":10"))
+        self.assertTrue(second["id"].endswith(":42"))
+        self.assertEqual(first["severity"], "HIGH")
+
+    def test_semgrep_finding_for_result_discriminates_start_column(self) -> None:
+        def result(col: int | None) -> dict:
+            start = {"line": 10}
+            if col is not None:
+                start["col"] = col
+            return {
+                "check_id": "fleetsec-csharp-sql-concat",
+                "path": "src/FleetSec.Api/Program.cs",
+                "extra": {"severity": "ERROR", "message": "SQL concatenation"},
+                "start": start,
+            }
+
+        first = run_semgrep.finding_for_result(result(3), "full")
+        second = run_semgrep.finding_for_result(result(27), "full")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertTrue(first["id"].endswith(":10:3"))
+        self.assertTrue(second["id"].endswith(":10:27"))
+        line_only = run_semgrep.finding_for_result(result(None), "full")
+        self.assertTrue(line_only["id"].endswith(":10"))
+
+    def test_semgrep_sanitization_collisions_yield_distinct_stable_ids(self) -> None:
+        def result(path: str) -> dict:
+            return {
+                "check_id": "fleetsec-csharp-sql-concat",
+                "path": path,
+                "extra": {"severity": "ERROR", "message": "SQL concatenation"},
+                "start": {"line": 10, "col": 3},
+            }
+
+        spaced = run_semgrep.finding_for_result(result("src/my file.cs"), "full")
+        hyphenated = run_semgrep.finding_for_result(result("src/my-file.cs"), "full")
+        self.assertNotEqual(spaced["id"], hyphenated["id"])
+        self.assertEqual(spaced["id"], run_semgrep.finding_for_result(result("src/my file.cs"), "full")["id"])
+        self.assertEqual(hyphenated["id"], run_semgrep.finding_for_result(result("src/my-file.cs"), "full")["id"])
+
+    def test_gitleaks_finding_for_item_discriminates_start_line(self) -> None:
+        def item(line: int) -> dict:
+            return {
+                "RuleID": "generic-api-key",
+                "File": "src/FleetSec.Api/appsettings.json",
+                "StartLine": line,
+            }
+
+        first = run_gitleaks.finding_for_item(item(3), REPO_ROOT)
+        second = run_gitleaks.finding_for_item(item(9), REPO_ROOT)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(first["line"], 3)
+        self.assertEqual(second["line"], 9)
+        self.assertTrue(first["id"].endswith(":3"))
+        self.assertTrue(second["id"].endswith(":9"))
+
+    def test_gitleaks_finding_for_item_discriminates_start_column(self) -> None:
+        def item(column: int | None) -> dict:
+            data = {
+                "RuleID": "generic-api-key",
+                "File": "src/FleetSec.Api/appsettings.json",
+                "StartLine": 7,
+            }
+            if column is not None:
+                data["StartColumn"] = column
+            return data
+
+        first = run_gitleaks.finding_for_item(item(5), REPO_ROOT)
+        second = run_gitleaks.finding_for_item(item(21), REPO_ROOT)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertTrue(first["id"].endswith(":7:5"))
+        self.assertTrue(second["id"].endswith(":7:21"))
+        line_only = run_gitleaks.finding_for_item(item(None), REPO_ROOT)
+        self.assertTrue(line_only["id"].endswith(":7"))
+
+    def test_trivy_image_target_sanitization_collisions_yield_distinct_valid_ids(self) -> None:
+        commit = "1" * 40
+        vuln = {
+            "VulnerabilityID": "CVE-2026-7777",
+            "Severity": "HIGH",
+            "PkgName": "pkg",
+            "InstalledVersion": "1.0.0",
+        }
+        raw = {
+            "Trivy": {"Version": "0.77.0"},
+            "Results": [
+                {"Target": "dir/my lib", "Vulnerabilities": [dict(vuln)]},
+                {"Target": "dir/my-lib", "Vulnerabilities": [dict(vuln)]},
+            ],
+        }
+        report = trivy_image.evaluate(raw, self.policy, commit)
+        ids = [finding["id"] for finding in report["findings"]]
+        self.assertEqual(len(ids), 2)
+        self.assertNotEqual(ids[0], ids[1])
+        job_policy = next(job for job in self.policy["required_jobs"] if job["tool"] == "trivy-image")
+        evaluate_core.validate_trusted_report(
+            job_policy, report, commit, self.policy, security_dir=SECURITY_DIR
+        )
+
+    def test_lossless_finding_id_keeps_exact_format_without_digest(self) -> None:
+        finding = common.make_finding(
+            scanner="checkov",
+            rule="CKV_AWS_24:aws_security_group.x",
+            severity="HIGH",
+            path="main.tf",
+            message="CKV_AWS_24 failed for aws_security_group.x",
+        )
+        self.assertEqual(finding["id"], "checkov:CKV_AWS_24:aws_security_group.x:main.tf")
+
+    def test_trivy_image_discriminator_separates_ambiguous_package_tuples(self) -> None:
+        commit = "c" * 40
+        target = "sha256:" + "c" * 64 + " (ubuntu 24.04)"
+        colon_split = [
+            {
+                "VulnerabilityID": "CVE-2026-4242",
+                "Severity": "HIGH",
+                "PkgName": "pkg",
+                "InstalledVersion": "1:2",
+            },
+            {
+                "VulnerabilityID": "CVE-2026-4242",
+                "Severity": "HIGH",
+                "PkgName": "pkg",
+                "InstalledVersion": "1",
+                "PkgPath": "2",
+            },
+        ]
+        path_variants = [
+            {
+                "VulnerabilityID": "CVE-2026-4242",
+                "Severity": "HIGH",
+                "PkgName": "pkg",
+                "InstalledVersion": "3",
+                "PkgPath": "dir/my lib",
+            },
+            {
+                "VulnerabilityID": "CVE-2026-4242",
+                "Severity": "HIGH",
+                "PkgName": "pkg",
+                "InstalledVersion": "3",
+                "PkgPath": "dir/my-lib",
+            },
+        ]
+        raw = {
+            "Trivy": {"Version": "0.77.0"},
+            "Results": [{"Target": target, "Vulnerabilities": colon_split + path_variants}],
+        }
+        report = trivy_image.evaluate(raw, self.policy, commit)
+        ids = [finding["id"] for finding in report["findings"]]
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(len(set(ids)), 4)
+        self.assertNotEqual(ids[0], ids[1])
+        self.assertNotEqual(ids[2], ids[3])
+        for finding_id in ids[0:2]:
+            self.assertIn("pkg:1:2", finding_id)
+        job_policy = next(job for job in self.policy["required_jobs"] if job["tool"] == "trivy-image")
+        evaluate_core.validate_trusted_report(
+            job_policy, report, commit, self.policy, security_dir=SECURITY_DIR
+        )
+
+    def test_terraform_gate_finding_builder_discriminates_message(self) -> None:
+        first_item = {
+            "rule": "NON_CREATE_ACTION",
+            "path": "aws_s3_bucket.audit",
+            "message": "plan action must be create only, got ['delete']",
+        }
+        second_item = {
+            "rule": "NON_CREATE_ACTION",
+            "path": "aws_s3_bucket.audit",
+            "message": "plan action must be create only, got ['update']",
+        }
+        first = terraform_gate.make_gate_finding(first_item)
+        second = terraform_gate.make_gate_finding(second_item)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(first["rule"], second["rule"])
+        self.assertEqual(first["path"], second["path"])
+
     def test_zap_severity_mapping_blocks_high_and_reports_medium(self) -> None:
         raw = {
             "site": [
@@ -195,6 +483,49 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(severities["10020"], "LOW")
         self.assertEqual(len(blocking), 1)
         self.assertNotIn("http", json.dumps(report))
+
+    def test_zap_long_paths_are_bounded_valid_and_distinct(self) -> None:
+        prefix = "/api/v1/" + "a" * 232
+        first_path = prefix + "b" * 80
+        second_path = prefix + "c" * 80
+        self.assertEqual(len(first_path), 320)
+        self.assertEqual(len(second_path), 320)
+        raw = {
+            "site": [
+                {
+                    "alerts": [
+                        {
+                            "pluginid": "40018",
+                            "riskcode": "2",
+                            "alert": "Long path finding",
+                            "instances": [
+                                {"uri": f"http://secure{first_path}", "method": "GET"},
+                                {"uri": f"http://secure{second_path}", "method": "GET"},
+                            ],
+                        }
+                    ]
+                }
+            ]
+        }
+        coverage = {
+            "protected_total": 9,
+            "covered_total": 9,
+            "coverage_ratio": 1.0,
+            "required_ratio": 0.8,
+            "meets_threshold": True,
+        }
+        commit = "d" * 40
+        report, findings, _ = dast_stage.parse_zap_report(raw, self.policy, commit, coverage)
+        ids = [finding["id"] for finding in findings]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
+        for finding_id in ids:
+            self.assertLessEqual(len(finding_id), common.MAX_FINDING_ID_LEN)
+            self.assertTrue(finding_id.startswith("zap:40018:GET:"))
+        job_policy = next(job for job in self.policy["required_jobs"] if job["tool"] == "zap")
+        evaluate_core.validate_trusted_report(
+            job_policy, report, commit, self.policy, security_dir=SECURITY_DIR
+        )
 
     def test_zap_high_finding_recomputed_as_blocking(self) -> None:
         report = common.make_report(
@@ -244,12 +575,53 @@ class PipelineTests(unittest.TestCase):
                 }
             },
         )
-        with self.assertRaisesRegex(common.PipelineError, "duplicate finding id"):
+        expected_message = f"duplicate finding id: {re.escape(common.sanitize_id(first['id']))}"
+        with self.assertRaisesRegex(common.PipelineError, expected_message):
             evaluate_core.recompute_blocking("zap", report, self.policy)
-        with self.assertRaisesRegex(common.PipelineError, "duplicate finding id"):
+        with self.assertRaisesRegex(common.PipelineError, expected_message):
             evaluate_core.validate_trusted_report(
                 {"tool": "zap"}, report, "d" * 40, self.policy, security_dir=SECURITY_DIR
             )
+
+    def test_duplicate_finding_message_redacts_bearer_secret(self) -> None:
+        findings = [
+            common.make_finding(
+                scanner="zap",
+                rule="10038:Medium finding",
+                severity="LOW",
+                path="GET /api/v1/drivers/1",
+                message="first duplicate",
+            ),
+            common.make_finding(
+                scanner="zap",
+                rule="10038:Medium finding",
+                severity="HIGH",
+                path="GET /api/v1/drivers/1",
+                message="second duplicate",
+            ),
+        ]
+        for finding in findings:
+            finding["id"] = "Bearer abc123"
+        report = common.make_report(
+            tool="zap",
+            tool_version="ZAP-2.17.1",
+            commit="d" * 40,
+            findings=findings,
+            blocking=[],
+            complete=True,
+            metadata={
+                "coverage": {
+                    "protected_total": 9,
+                    "coverage_ratio": 1.0,
+                    "meets_threshold": True,
+                }
+            },
+        )
+        with self.assertRaises(common.PipelineError) as ctx:
+            evaluate_core.recompute_blocking("zap", report, self.policy)
+        message = str(ctx.exception)
+        self.assertTrue(message.startswith("duplicate finding id"))
+        self.assertNotIn("abc123", message)
 
     def test_trusted_workflow_events_exclude_manual_security_scan_dispatch(self) -> None:
         self.assertEqual(
@@ -507,6 +879,11 @@ class PipelineTests(unittest.TestCase):
             paths = [f["path"] for f in report["findings"]]
             self.assertTrue(any(p.startswith("build/Containerfile:") for p in paths))
             self.assertTrue(any(p.startswith("deploy/compose.override.yaml:") for p in paths))
+            ids = [f["id"] for f in report["findings"]]
+            self.assertEqual(len(ids), len(set(ids)))
+            policy = common.load_policy(SECURITY_DIR)
+            job_policy = next(job for job in policy["required_jobs"] if job["tool"] == "image-pin")
+            evaluate_core.validate_trusted_report(job_policy, report, "a" * 40, policy, security_dir=SECURITY_DIR)
         finally:
             tmp.cleanup()
 
