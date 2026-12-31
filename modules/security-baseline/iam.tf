@@ -172,12 +172,14 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
   name = "${local.ecs_execution_role_name}-secrets"
   role = aws_iam_role.ecs_execution.id
 
-  # App secrets and CMK decryption. Secret ARNs and the CMK ARN are computed at apply,
-  # so this policy is unknown at plan time; the gate tolerates it only with the exact
-  # references to the two secrets and the secrets CMK. Secrets Manager User Guide -
-  # Secret encryption and decryption: Secrets Manager acts on behalf of the caller;
-  # kms:ViaService restricts use to Secrets Manager and kms:EncryptionContext:SecretARN
-  # restricts decryption to the two application secrets.
+  # App secrets (JWT, HMAC and FleetPay) and the RDS-managed master user credential, read by
+  # the ECS task execution role only. Secret ARNs, the RDS-managed secret ARN and the CMK ARNs
+  # are computed at apply, so this policy is unknown at plan time; the gate tolerates it only
+  # with the references to the app secrets and the secrets CMK declared by the baseline.
+  # Secrets Manager User Guide - Secret encryption and decryption: Secrets Manager acts on
+  # behalf of the caller; kms:ViaService restricts use to Secrets Manager and
+  # kms:EncryptionContext:SecretARN restricts decryption to the exact secret ARNs. The task
+  # role is unchanged and receives none of these permissions.
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -188,6 +190,7 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
         Resource = [
           aws_secretsmanager_secret.jwt_signing_key.arn,
           aws_secretsmanager_secret.auth_account_hmac_key.arn,
+          aws_secretsmanager_secret.fleetpay_api_key.arn,
         ]
       },
       {
@@ -201,7 +204,26 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
             "kms:EncryptionContext:SecretARN" = [
               aws_secretsmanager_secret.jwt_signing_key.arn,
               aws_secretsmanager_secret.auth_account_hmac_key.arn,
+              aws_secretsmanager_secret.fleetpay_api_key.arn,
             ]
+          }
+        }
+      },
+      {
+        Sid      = "AllowReadRdsMasterSecret"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [aws_db_instance.main.master_user_secret[0].secret_arn]
+      },
+      {
+        Sid      = "AllowDecryptRdsMasterSecretCmk"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = [aws_kms_key.rds.arn]
+        Condition = {
+          StringEquals = {
+            "kms:ViaService"                  = local.secrets_endpoint
+            "kms:EncryptionContext:SecretARN" = aws_db_instance.main.master_user_secret[0].secret_arn
           }
         }
       },

@@ -47,6 +47,8 @@ class TerraformGateTests(unittest.TestCase):
                 "s3-cloudtrail-write": 1,
                 "s3-config-delivery-write": 1,
                 "s3-deny-insecure-transport": 1,
+                "s3-forensic-deny-insecure-transport": 1,
+                "s3-forensic-deny-version-deletion": 1,
                 "s3-vended-logs-delivery-write": 1,
             },
         )

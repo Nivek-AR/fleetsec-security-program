@@ -67,13 +67,41 @@ class TerraformStaticControlsTests(unittest.TestCase):
         self.assertEqual(monitoring.count('resource "aws_cloudwatch_log_metric_filter"'), 4)
         self.assertEqual(monitoring.count('resource "aws_cloudwatch_metric_alarm"'), 4)
 
-    def test_cloudtrail_has_no_event_selectors_or_management_exclusions(self) -> None:
+    def test_cloudtrail_advanced_selectors_cover_management_and_exclude_trail_bucket(self) -> None:
         cloudtrail = (MODULE_DIR / "cloudtrail.tf").read_text(encoding="utf-8")
         code = "\n".join(line.split("#", 1)[0] for line in cloudtrail.splitlines())
         self.assertIn("include_global_service_events = true", code)
-        self.assertNotIn("event_selector", code)
-        self.assertNotIn("advanced_event_selector", code)
         self.assertNotIn("exclude_management_event_sources", code)
+        self.assertNotRegex(code, r"(?m)^\s*event_selector\s*\{")
+        self.assertEqual(code.count("advanced_event_selector {"), 2)
+        self.assertIn('field  = "eventCategory"', code)
+        self.assertIn('equals = ["Management"]', code)
+        self.assertIn('equals = ["Data"]', code)
+        self.assertIn('equals = ["AWS::S3::Object"]', code)
+        self.assertIn('equals = ["GetObject"]', code)
+        self.assertIn('field           = "resources.ARN"', code)
+        self.assertIn('not_starts_with = ["${local.logs_bucket_arn}/"]', code)
+        self.assertNotIn("readOnly", code)
+
+    def test_new_secrets_bucket_and_outputs_are_modeled_without_values(self) -> None:
+        secrets = (MODULE_DIR / "secrets.tf").read_text(encoding="utf-8")
+        code = "\n".join(line.split("#", 1)[0] for line in secrets.splitlines())
+        self.assertNotIn("secret_string", code)
+        self.assertNotIn("secret_binary", code)
+        self.assertNotIn("aws_secretsmanager_secret_version", module_sources())
+        self.assertIn('resource "aws_secretsmanager_secret" "fleetpay_api_key"', code)
+        self.assertIn("kms_key_id  = aws_kms_key.secrets.arn", code)
+        ecs = (MODULE_DIR / "ecs.tf").read_text(encoding="utf-8")
+        self.assertIn('{ name = "FLEETPAY_API_KEY", valueFrom = aws_secretsmanager_secret.fleetpay_api_key.arn }', ecs)
+        self.assertIn(
+            '{ name = "FLEETSEC_DB_CREDENTIALS", valueFrom = aws_db_instance.main.master_user_secret[0].secret_arn }',
+            ecs,
+        )
+        module_outputs = (MODULE_DIR / "outputs.tf").read_text(encoding="utf-8")
+        root_outputs = (MODULE_DIR.parents[1] / "infra" / "staging" / "outputs.tf").read_text(encoding="utf-8")
+        for outputs in (module_outputs, root_outputs):
+            self.assertIn('output "forensic_bucket_name"', outputs)
+            self.assertIn('output "forensic_bucket_retention_days"', outputs)
 
     def test_cloudtrail_retires_ckv2_aws_10_and_keeps_ckv_aws_252(self) -> None:
         cloudtrail = (MODULE_DIR / "cloudtrail.tf").read_text(encoding="utf-8")

@@ -1,9 +1,11 @@
 # Block 4c: GuardDuty across the 17 commercial Regions enabled by default, with S3 Protection
-# (S3_DATA_EVENTS) and Malware Protection for EC2 (EBS_MALWARE_PROTECTION). Opt-in Regions are
-# excluded. No data sources are used; the region list is an explicit validated variable.
+# (S3_DATA_EVENTS) and Malware Protection for EC2 (EBS_MALWARE_PROTECTION), plus optional
+# explicit commercial opt-in Regions in guardduty_opt_in_regions (default []). The listed opt-in
+# Regions must be enabled in the account before deployment; the actual account state is not
+# queried (no data sources). No data sources are used; both region lists are validated variables.
 #
 # HIGH and CRITICAL GuardDuty findings (severity >= 7.0; HIGH is 7.0-8.9 and CRITICAL is
-# 9.0-10.0) are forwarded from the other 16 Regions to the us-east-1 default event bus through a
+# 9.0-10.0) are forwarded from the other Regions to the us-east-1 default event bus through a
 # shared IAM role. A single rule in us-east-1 publishes both local and forwarded findings to the
 # security alerts topic. No rule forwards us-east-1 findings to its own bus. No event bus policy
 # is created: the EventBridge default bus allows events from the same account; AWS documents
@@ -11,7 +13,7 @@
 
 locals {
   guardduty_forwarding_regions = [
-    for region in var.guardduty_regions : region if region != var.aws_region
+    for region in local.guardduty_all_regions : region if region != var.aws_region
   ]
   guardduty_forward_rule_name = "${var.name_prefix}-guardduty-high-forward"
   guardduty_forward_rule_arns = [
@@ -75,7 +77,7 @@ locals {
 
 resource "aws_guardduty_detector" "main" {
   #checkov:skip=CKV2_AWS_3:Not applicable (not a false positive): Checkov 3.4.17 GuardDutyIsEnabled.json requires a connection to aws_guardduty_organization_configuration with auto_enable or auto_enable_organization_members ALL/NEW, which only exists with AWS Organizations; this project is single-account without Organizations (ADR-0003). GuardDuty enablement in the 17 Regions is verified by terraform test (detector enable = true and features per Region). Owner Kevin Avilez, 2026-12-30. Reference: docs/adr/0003-single-account-no-organizations.md; checkov GuardDutyIsEnabled.json; docs/terraform-baseline.md block 4c.
-  for_each                     = toset(var.guardduty_regions)
+  for_each                     = toset(local.guardduty_all_regions)
   region                       = each.key
   enable                       = true
   finding_publishing_frequency = "FIFTEEN_MINUTES"
@@ -83,7 +85,7 @@ resource "aws_guardduty_detector" "main" {
 }
 
 resource "aws_guardduty_detector_feature" "s3_protection" {
-  for_each    = toset(var.guardduty_regions)
+  for_each    = toset(local.guardduty_all_regions)
   region      = each.key
   detector_id = aws_guardduty_detector.main[each.key].id
   name        = "S3_DATA_EVENTS"
@@ -91,7 +93,7 @@ resource "aws_guardduty_detector_feature" "s3_protection" {
 }
 
 resource "aws_guardduty_detector_feature" "malware_protection" {
-  for_each    = toset(var.guardduty_regions)
+  for_each    = toset(local.guardduty_all_regions)
   region      = each.key
   detector_id = aws_guardduty_detector.main[each.key].id
   name        = "EBS_MALWARE_PROTECTION"

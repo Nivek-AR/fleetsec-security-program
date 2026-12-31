@@ -38,6 +38,16 @@ output "logs_bucket_arn" {
   value       = local.logs_bucket_arn
 }
 
+output "forensic_bucket_name" {
+  description = "Dedicated forensic evidence bucket name (Object Lock COMPLIANCE)."
+  value       = aws_s3_bucket.forensic.bucket
+}
+
+output "forensic_bucket_retention_days" {
+  description = "Configured default Object Lock retention in days (COMPLIANCE) for the forensic bucket. Operational default, not a legal retention period."
+  value       = var.forensic_bucket_retention_days
+}
+
 output "cloudtrail_arn" {
   description = "CloudTrail trail ARN."
   value       = local.trail_arn

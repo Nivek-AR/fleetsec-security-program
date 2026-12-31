@@ -1119,7 +1119,15 @@ run "app_secrets_model" {
     error_message = "Account HMAC key secret must be encrypted with the secrets CMK"
   }
   assert {
-    condition     = strcontains(aws_secretsmanager_secret.jwt_signing_key.description, "Value loaded out of band") && strcontains(aws_secretsmanager_secret.auth_account_hmac_key.description, "Value loaded out of band")
+    condition     = aws_secretsmanager_secret.fleetpay_api_key.name == "fleetsec-staging-fleetpay-api-key"
+    error_message = "FleetPay secret name mismatch"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret.fleetpay_api_key.kms_key_id == aws_kms_key.secrets.arn
+    error_message = "FleetPay secret must be encrypted with the secrets CMK"
+  }
+  assert {
+    condition     = strcontains(aws_secretsmanager_secret.jwt_signing_key.description, "Value loaded out of band") && strcontains(aws_secretsmanager_secret.auth_account_hmac_key.description, "Value loaded out of band") && strcontains(aws_secretsmanager_secret.fleetpay_api_key.description, "Value loaded out of band")
     error_message = "app secrets must document that the value is loaded out of band"
   }
 }
@@ -1590,8 +1598,9 @@ run "ecs_execution_role_policies" {
       ])) == toset([
       aws_secretsmanager_secret.jwt_signing_key.arn,
       aws_secretsmanager_secret.auth_account_hmac_key.arn,
+      aws_secretsmanager_secret.fleetpay_api_key.arn,
     ])
-    error_message = "GetSecretValue must be scoped only to the two application secrets"
+    error_message = "GetSecretValue must be scoped only to the three application secrets (JWT, HMAC, FleetPay)"
   }
   assert {
     condition = one([
@@ -1607,20 +1616,52 @@ run "ecs_execution_role_policies" {
         toset(st.Condition.StringEquals["kms:EncryptionContext:SecretARN"]) == toset([
           aws_secretsmanager_secret.jwt_signing_key.arn,
           aws_secretsmanager_secret.auth_account_hmac_key.arn,
+          aws_secretsmanager_secret.fleetpay_api_key.arn,
         ]) &&
         st.Condition.StringEquals["kms:ViaService"] == "secretsmanager.us-east-1.amazonaws.com"
       )
     ])
-    error_message = "kms:Decrypt must be restricted to Secrets Manager and the two app secrets"
+    error_message = "kms:Decrypt must be restricted to Secrets Manager and the three app secrets"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Action if st.Sid == "AllowReadRdsMasterSecret"
+    ]) == ["secretsmanager:GetSecretValue"]
+    error_message = "RDS master secret statement must allow only secretsmanager:GetSecretValue"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Resource if st.Sid == "AllowReadRdsMasterSecret"
+    ]) == [aws_db_instance.main.master_user_secret[0].secret_arn]
+    error_message = "RDS master secret GetSecretValue must be scoped to the exact RDS-managed secret ARN"
+  }
+  assert {
+    condition = one([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Resource if st.Sid == "AllowDecryptRdsMasterSecretCmk"
+    ]) == [aws_kms_key.rds.arn]
+    error_message = "RDS master secret kms:Decrypt must be scoped to the RDS CMK"
+  }
+  assert {
+    condition = alltrue([
+      for st in jsondecode(aws_iam_role_policy.ecs_execution_secrets.policy).Statement :
+      st.Sid != "AllowDecryptRdsMasterSecretCmk" ? true : (
+        toset(st.Action) == toset(["kms:Decrypt"]) &&
+        toset(keys(st.Condition.StringEquals)) == toset(["kms:ViaService", "kms:EncryptionContext:SecretARN"]) &&
+        st.Condition.StringEquals["kms:ViaService"] == "secretsmanager.us-east-1.amazonaws.com" &&
+        st.Condition.StringEquals["kms:EncryptionContext:SecretARN"] == aws_db_instance.main.master_user_secret[0].secret_arn
+      )
+    ])
+    error_message = "RDS master secret kms:Decrypt must use exact ViaService and SecretARN encryption context equal to the RDS secret ARN"
   }
   assert {
     condition = (
-      !strcontains(aws_iam_role_policy.ecs_execution_secrets.policy, "master") &&
-      !strcontains(aws_iam_role_policy.ecs_execution_secrets.policy, aws_db_instance.main.master_user_secret[0].secret_arn) &&
-      !strcontains(aws_iam_role_policy.ecs_execution_base.policy, "master") &&
-      !strcontains(aws_iam_role_policy.ecs_execution_base.policy, aws_db_instance.main.master_user_secret[0].secret_arn)
+      jsondecode(aws_iam_role_policy.ecs_task.policy).Statement == null ||
+      !strcontains(aws_iam_role_policy.ecs_task.policy, aws_db_instance.main.master_user_secret[0].secret_arn)
     )
-    error_message = "ECS execution role must not have access to the RDS master user secret"
+    error_message = "task role must remain unchanged and must not reference the RDS master secret"
   }
 }
 
@@ -1854,11 +1895,13 @@ run "ecs_container_definition_controls" {
   assert {
     condition = alltrue([
       for c in jsondecode(aws_ecs_task_definition.app.container_definitions) :
-      toset([for s in c.secrets : s.name]) == toset(["JWT_SIGNING_KEY", "AUTH_ACCOUNT_HMAC_KEY"]) &&
+      toset([for s in c.secrets : s.name]) == toset(["JWT_SIGNING_KEY", "AUTH_ACCOUNT_HMAC_KEY", "FLEETPAY_API_KEY", "FLEETSEC_DB_CREDENTIALS"]) &&
       anytrue([for s in c.secrets : s.name == "JWT_SIGNING_KEY" && s.valueFrom == aws_secretsmanager_secret.jwt_signing_key.arn]) &&
-      anytrue([for s in c.secrets : s.name == "AUTH_ACCOUNT_HMAC_KEY" && s.valueFrom == aws_secretsmanager_secret.auth_account_hmac_key.arn])
+      anytrue([for s in c.secrets : s.name == "AUTH_ACCOUNT_HMAC_KEY" && s.valueFrom == aws_secretsmanager_secret.auth_account_hmac_key.arn]) &&
+      anytrue([for s in c.secrets : s.name == "FLEETPAY_API_KEY" && s.valueFrom == aws_secretsmanager_secret.fleetpay_api_key.arn]) &&
+      anytrue([for s in c.secrets : s.name == "FLEETSEC_DB_CREDENTIALS" && s.valueFrom == aws_db_instance.main.master_user_secret[0].secret_arn])
     ])
-    error_message = "container secrets must use valueFrom with the two application secret ARNs"
+    error_message = "container secrets must use valueFrom with the two app secrets, the FleetPay secret ARN and the exact RDS-managed master secret ARN"
   }
   assert {
     condition = alltrue([
@@ -2801,11 +2844,50 @@ run "cloudtrail_cloudwatch_logs_integration" {
     condition = (
       aws_cloudtrail.main.include_global_service_events == true &&
       try(length(aws_cloudtrail.main.event_selector), 0) == 0 &&
-      try(length(aws_cloudtrail.main.advanced_event_selector), 0) == 0 &&
       aws_cloudtrail.main.is_multi_region_trail == true &&
       aws_cloudtrail.main.enable_log_file_validation == true
     )
-    error_message = "CloudTrail must capture all management events including global services with no event selectors or exclusions"
+    error_message = "CloudTrail must capture global services with basic selectors absent and be multi-region with log file validation"
+  }
+  assert {
+    condition = (
+      length(aws_cloudtrail.main.advanced_event_selector) == 2 &&
+      anytrue([
+        for sel in aws_cloudtrail.main.advanced_event_selector :
+        length(sel.field_selector) == 1 &&
+        alltrue([
+          for f in sel.field_selector :
+          f.field == "eventCategory" && toset(f.equals) == toset(["Management"])
+        ])
+      ]) &&
+      alltrue([
+        for sel in aws_cloudtrail.main.advanced_event_selector :
+        alltrue([for f in sel.field_selector : f.field != "readOnly"])
+      ])
+    )
+    error_message = "CloudTrail must keep a management selector with eventCategory Management and no readOnly selector (read+write management events)"
+  }
+  assert {
+    condition = anytrue([
+      for sel in aws_cloudtrail.main.advanced_event_selector :
+      length([
+        for f in sel.field_selector : f if
+        f.field == "eventCategory" && toset(f.equals) == toset(["Data"])
+      ]) == 1 &&
+      length([
+        for f in sel.field_selector : f if
+        f.field == "resources.type" && toset(f.equals) == toset(["AWS::S3::Object"])
+      ]) == 1 &&
+      length([
+        for f in sel.field_selector : f if
+        f.field == "eventName" && toset(f.equals) == toset(["GetObject"])
+      ]) == 1 &&
+      length([
+        for f in sel.field_selector : f if
+        f.field == "resources.ARN" && toset(f.not_starts_with) == toset(["arn:aws:s3:::fleetsec-staging-logs/"])
+      ]) == 1
+    ])
+    error_message = "CloudTrail must log S3 GetObject data events excluding the exact trail logs bucket ARN with trailing slash"
   }
 }
 
@@ -3520,4 +3602,241 @@ run "rejects_guardduty_regions_without_module_region" {
   }
 
   expect_failures = [var.guardduty_regions]
+}
+
+# ---- Final review corrections A1-A5: RDS/FleetPay secrets, forensic bucket, opt-in regions, selectors ----
+
+run "ecs_task_definition_rds_and_fleetpay_secret_references" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.app.container_definitions) :
+      anytrue([for s in c.secrets : s.name == "FLEETPAY_API_KEY" && s.valueFrom == aws_secretsmanager_secret.fleetpay_api_key.arn]) &&
+      anytrue([for s in c.secrets : s.name == "FLEETSEC_DB_CREDENTIALS" && s.valueFrom == aws_db_instance.main.master_user_secret[0].secret_arn])
+    ])
+    error_message = "task definition must reference the FleetPay secret ARN and the exact RDS-managed master secret ARN"
+  }
+  assert {
+    condition = (
+      length([
+        for s in jsondecode(aws_iam_role_policy.ecs_task.policy).Statement : s
+        if s.Sid == "AllowRateLimitTableDataOperations"
+      ]) == 1 &&
+      !strcontains(aws_iam_role_policy.ecs_task.policy, "secretsmanager") &&
+      !strcontains(aws_iam_role_policy.ecs_task.policy, "kms:")
+    )
+    error_message = "task role must stay unchanged with only DynamoDB rate-limit table actions"
+  }
+}
+
+run "forensic_bucket_configuration" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_s3_bucket.forensic.bucket == "fleetsec-staging-forensic" &&
+      aws_s3_bucket.forensic.object_lock_enabled == true &&
+      aws_s3_bucket.forensic.force_destroy == false &&
+      output.forensic_bucket_name == "fleetsec-staging-forensic" &&
+      output.forensic_bucket_retention_days == 365
+    )
+    error_message = "forensic bucket must be dedicated with Object Lock enabled and expose the exact required outputs"
+  }
+  assert {
+    condition = (
+      one([for c in aws_s3_bucket_versioning.forensic.versioning_configuration : c.status]) == "Enabled" &&
+      aws_s3_bucket_public_access_block.forensic.block_public_acls == true &&
+      aws_s3_bucket_public_access_block.forensic.block_public_policy == true &&
+      aws_s3_bucket_public_access_block.forensic.ignore_public_acls == true &&
+      aws_s3_bucket_public_access_block.forensic.restrict_public_buckets == true &&
+      one([for r in aws_s3_bucket_ownership_controls.forensic.rule : r.object_ownership]) == "BucketOwnerEnforced"
+    )
+    error_message = "forensic bucket must enable versioning, all four public access block flags and BucketOwnerEnforced ownership"
+  }
+  assert {
+    condition = (
+      one(flatten([for r in aws_s3_bucket_server_side_encryption_configuration.forensic.rule : [for d in r.apply_server_side_encryption_by_default : d.sse_algorithm]])) == "aws:kms" &&
+      one(flatten([for r in aws_s3_bucket_server_side_encryption_configuration.forensic.rule : [for d in r.apply_server_side_encryption_by_default : d.kms_master_key_id]])) == aws_kms_key.s3.arn &&
+      one([for r in aws_s3_bucket_server_side_encryption_configuration.forensic.rule : r.bucket_key_enabled]) == false
+    )
+    error_message = "forensic bucket must use SSE-KMS with the S3 CMK"
+  }
+  assert {
+    condition = (
+      one(flatten([for r in aws_s3_bucket_object_lock_configuration.forensic.rule : [for d in r.default_retention : d.mode]])) == "COMPLIANCE" &&
+      one(flatten([for r in aws_s3_bucket_object_lock_configuration.forensic.rule : [for d in r.default_retention : d.days]])) == 365
+    )
+    error_message = "forensic bucket Object Lock default retention must be COMPLIANCE from forensic_bucket_retention_days"
+  }
+  assert {
+    condition = alltrue([
+      for rule in aws_s3_bucket_lifecycle_configuration.forensic.rule :
+      try(length(rule.expiration), 0) == 0 &&
+      try(length(rule.noncurrent_version_expiration), 0) == 0 &&
+      alltrue([for a in rule.abort_incomplete_multipart_upload : a.days_after_initiation == 7]) &&
+      alltrue([for t in rule.transition : t.days == 180 && t.storage_class == "GLACIER"])
+    ])
+    error_message = "forensic bucket lifecycle must only transition to GLACIER and abort incomplete multipart uploads at 7 days without expiration or noncurrent-version deletion rules"
+  }
+  assert {
+    condition = (
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.forensic.policy).Statement : s.Condition.Bool["aws:SecureTransport"]
+        if s.Sid == "DenyForensicInsecureTransport"
+      ]) == "false" &&
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.forensic.policy).Statement : s.Action
+        if s.Sid == "DenyForensicInsecureTransport"
+      ]) == "s3:*" &&
+      one([
+        for s in jsondecode(aws_s3_bucket_policy.forensic.policy).Statement : s.Effect
+        if s.Sid == "DenyForensicVersionDeletion"
+      ]) == "Deny" &&
+      toset(one([
+        for s in jsondecode(aws_s3_bucket_policy.forensic.policy).Statement : s.Action
+        if s.Sid == "DenyForensicVersionDeletion"
+      ])) == toset(["s3:DeleteObject", "s3:DeleteObjectVersion"]) &&
+      toset(one([
+        for s in jsondecode(aws_s3_bucket_policy.forensic.policy).Statement : s.Resource
+        if s.Sid == "DenyForensicVersionDeletion"
+      ])) == toset(["arn:aws:s3:::fleetsec-staging-forensic", "arn:aws:s3:::fleetsec-staging-forensic/*"])
+    )
+    error_message = "forensic bucket policy must deny non-TLS transport and deny version deletion including delete markers"
+  }
+}
+
+run "forensic_bucket_retention_follows_variable" {
+  command = apply
+
+  variables {
+    forensic_bucket_retention_days = 730
+  }
+
+  assert {
+    condition = (
+      one(flatten([for r in aws_s3_bucket_object_lock_configuration.forensic.rule : [for d in r.default_retention : d.days]])) == 730 &&
+      output.forensic_bucket_retention_days == 730
+    )
+    error_message = "forensic bucket retention and output must follow forensic_bucket_retention_days"
+  }
+}
+
+run "guardduty_opt_in_region_included" {
+  command = apply
+
+  variables {
+    guardduty_opt_in_regions = ["ap-southeast-4"]
+  }
+
+  assert {
+    condition = (
+      length(aws_guardduty_detector.main) == 18 &&
+      contains(keys(aws_guardduty_detector.main), "ap-southeast-4") &&
+      aws_guardduty_detector.main["ap-southeast-4"].region == "ap-southeast-4" &&
+      aws_guardduty_detector.main["ap-southeast-4"].enable == true
+    )
+    error_message = "an accepted commercial opt-in region must get an enabled GuardDuty detector in addition to the 17 mandatory regions"
+  }
+  assert {
+    condition = (
+      length(aws_guardduty_detector_feature.s3_protection) == 18 &&
+      length(aws_guardduty_detector_feature.malware_protection) == 18 &&
+      contains(keys(aws_guardduty_detector_feature.s3_protection), "ap-southeast-4") &&
+      aws_guardduty_detector_feature.s3_protection["ap-southeast-4"].status == "ENABLED" &&
+      aws_guardduty_detector_feature.malware_protection["ap-southeast-4"].status == "ENABLED"
+    )
+    error_message = "an accepted opt-in region must get both GuardDuty features enabled"
+  }
+  assert {
+    condition = (
+      length(aws_cloudwatch_event_rule.guardduty_forward) == 17 &&
+      contains(keys(aws_cloudwatch_event_rule.guardduty_forward), "ap-southeast-4") &&
+      contains(keys(aws_cloudwatch_event_rule.guardduty_forward), "us-east-1") == false &&
+      contains(one([
+        for s in jsondecode(aws_iam_role.guardduty_forward.assume_role_policy).Statement : s.Condition.ArnEquals["aws:SourceArn"]
+      ]), "arn:aws:events:ap-southeast-4:111122223333:rule/fleetsec-staging-guardduty-high-forward")
+    )
+    error_message = "an accepted opt-in region must be included in EventBridge forwarding rules and trust policy exact ARNs"
+  }
+}
+
+run "rejects_zero_forensic_bucket_retention" {
+  command = plan
+
+  variables {
+    forensic_bucket_retention_days = 0
+  }
+
+  expect_failures = [var.forensic_bucket_retention_days]
+}
+
+run "rejects_fractional_forensic_bucket_retention" {
+  command = plan
+
+  variables {
+    forensic_bucket_retention_days = 1.5
+  }
+
+  expect_failures = [var.forensic_bucket_retention_days]
+}
+
+run "rejects_over_max_forensic_bucket_retention" {
+  command = plan
+
+  variables {
+    forensic_bucket_retention_days = 36501
+  }
+
+  expect_failures = [var.forensic_bucket_retention_days]
+}
+
+run "rejects_duplicate_guardduty_opt_in_regions" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["af-south-1", "af-south-1"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
+}
+
+run "rejects_invalid_guardduty_opt_in_region" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["not-a-region"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
+}
+
+run "rejects_cn_partition_guardduty_opt_in_region" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["cn-north-1"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
+}
+
+run "rejects_us_gov_partition_guardduty_opt_in_region" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["us-gov-west-1"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
+}
+
+run "rejects_guardduty_opt_in_overlap_with_defaults" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["us-east-1"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
 }

@@ -38,6 +38,16 @@ output "logs_bucket_arn" {
   value       = module.security_baseline.logs_bucket_arn
 }
 
+output "forensic_bucket_name" {
+  description = "Dedicated forensic evidence bucket name (Object Lock COMPLIANCE)."
+  value       = module.security_baseline.forensic_bucket_name
+}
+
+output "forensic_bucket_retention_days" {
+  description = "Configured default Object Lock retention in days (COMPLIANCE) for the forensic bucket. Operational default, not a legal retention period."
+  value       = module.security_baseline.forensic_bucket_retention_days
+}
+
 output "cloudtrail_arn" {
   description = "CloudTrail trail ARN."
   value       = module.security_baseline.cloudtrail_arn

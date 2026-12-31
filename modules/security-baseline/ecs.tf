@@ -6,8 +6,10 @@
 #
 # SQLite limitation: the application keeps using SQLite inside the task with an ephemeral
 # volume at /app/data. One task is planned, there is no shared persistence between tasks and
-# the application data is lost when the task restarts. Migrating the app to PostgreSQL (RDS,
-# created without an application consumer) is tracked in the block 4 backlog.
+# the application data is lost when the task restarts. The task definition references the
+# RDS-managed master secret and the FleetPay secret (values injected by the execution role),
+# but the app today uses SQLite and does not consume the RDS credential or FleetPay in AWS;
+# migrating the app to PostgreSQL is tracked in the block 4 backlog.
 
 resource "aws_cloudwatch_log_group" "ecs_app" {
   name              = local.ecs_task_log_group_name
@@ -113,9 +115,15 @@ resource "aws_ecs_task_definition" "app" {
         { name = "FORWARDED_HEADERS_LIMIT", value = "1" },
       ]
 
+      # Secrets are referenced by ARN only; no values exist in Terraform, plans, state or Git.
+      # FLEETSEC_DB_CREDENTIALS receives the RDS-managed master secret JSON (app currently on
+      # SQLite, does not consume it); FLEETPAY_API_KEY is injected for the FleetPay external
+      # credential modeled without a value, not consumed by the app in AWS in this baseline.
       secrets = [
         { name = "JWT_SIGNING_KEY", valueFrom = aws_secretsmanager_secret.jwt_signing_key.arn },
         { name = "AUTH_ACCOUNT_HMAC_KEY", valueFrom = aws_secretsmanager_secret.auth_account_hmac_key.arn },
+        { name = "FLEETPAY_API_KEY", valueFrom = aws_secretsmanager_secret.fleetpay_api_key.arn },
+        { name = "FLEETSEC_DB_CREDENTIALS", valueFrom = aws_db_instance.main.master_user_secret[0].secret_arn },
       ]
 
       mountPoints = [

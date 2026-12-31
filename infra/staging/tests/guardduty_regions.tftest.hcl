@@ -132,3 +132,107 @@ run "rejects_unauthorized_guardduty_region" {
 
   expect_failures = [var.guardduty_regions]
 }
+
+run "accepts_one_opt_in_guardduty_region" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["ap-southeast-4"]
+  }
+}
+
+run "accepts_forensic_bucket_retention_and_exposes_outputs" {
+  command = plan
+
+  variables {
+    forensic_bucket_retention_days = 36500
+  }
+
+  assert {
+    condition = (
+      output.forensic_bucket_name == "fleetsec-staging-forensic" &&
+      output.forensic_bucket_retention_days == 36500
+    )
+    error_message = "staging root must expose forensic_bucket_name and forensic_bucket_retention_days from module outputs"
+  }
+}
+
+run "rejects_zero_forensic_bucket_retention" {
+  command = plan
+
+  variables {
+    forensic_bucket_retention_days = 0
+  }
+
+  expect_failures = [var.forensic_bucket_retention_days]
+}
+
+run "rejects_fractional_forensic_bucket_retention" {
+  command = plan
+
+  variables {
+    forensic_bucket_retention_days = 2.5
+  }
+
+  expect_failures = [var.forensic_bucket_retention_days]
+}
+
+run "rejects_over_max_forensic_bucket_retention" {
+  command = plan
+
+  variables {
+    forensic_bucket_retention_days = 36501
+  }
+
+  expect_failures = [var.forensic_bucket_retention_days]
+}
+
+run "rejects_duplicate_guardduty_opt_in_regions" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["af-south-1", "af-south-1"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
+}
+
+run "rejects_invalid_guardduty_opt_in_region" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["not-a-region"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
+}
+
+run "rejects_cn_partition_guardduty_opt_in_region" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["cn-north-1"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
+}
+
+run "rejects_us_gov_partition_guardduty_opt_in_region" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["us-gov-west-1"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
+}
+
+run "rejects_guardduty_opt_in_overlap_with_defaults" {
+  command = plan
+
+  variables {
+    guardduty_opt_in_regions = ["us-west-2"]
+  }
+
+  expect_failures = [var.guardduty_opt_in_regions]
+}

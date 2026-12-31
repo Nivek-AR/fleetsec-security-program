@@ -215,3 +215,141 @@ resource "aws_s3_bucket_policy" "logs" {
 
   depends_on = [aws_s3_bucket_public_access_block.logs]
 }
+
+locals {
+  # Dedicated forensic evidence bucket policy: deny non-TLS transport (S3 HTTPS-only example) and
+  # deny version deletion and delete markers. s3:DeleteObject is required for a simple DELETE (which
+  # creates a delete marker) and s3:DeleteObjectVersion for deleting a specific version or delete
+  # marker (Amazon S3 User Guide - Working with delete markers and Using actions with S3).
+  forensic_bucket_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "DenyForensicInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          local.forensic_bucket_arn,
+          "${local.forensic_bucket_arn}/*",
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      },
+      {
+        Sid       = "DenyForensicVersionDeletion"
+        Effect    = "Deny"
+        Principal = "*"
+        Action = [
+          "s3:DeleteObject",
+          "s3:DeleteObjectVersion",
+        ]
+        Resource = [
+          local.forensic_bucket_arn,
+          "${local.forensic_bucket_arn}/*",
+        ]
+      },
+    ]
+  })
+}
+
+# Dedicated forensic evidence bucket (A3): Object Lock COMPLIANCE with a configurable operational
+# default retention (not a legal period), versioning, SSE-KMS with the S3 CMK, Block Public Access,
+# TLS-only and no-version-deletion bucket policy, and lifecycle that only transitions to GLACIER
+# and aborts incomplete multipart uploads after 7 days (no expiration or noncurrent-version
+# expiration, so completed/locked versions are never deleted). Sources: S3 Object Lock
+# (https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html and
+# object-lock-managing.html, maximum 100 years/36500 days) and S3 HTTPS-only bucket policy example.
+resource "aws_s3_bucket" "forensic" {
+  #checkov:skip=CKV_AWS_18:Dedicated forensic bucket; S3 access logging requires a separate target bucket and is outside this correction scope.
+  #checkov:skip=CKV_AWS_144:Single-account, single-region (us-east-1) architecture; cross-region replication is not part of the forensic bucket scope.
+  #checkov:skip=CKV2_AWS_62:Forensic evidence bucket receives manual/snapshot copies; S3 event notifications are not part of this scope.
+  bucket              = local.forensic_bucket_name
+  object_lock_enabled = true
+  force_destroy       = false
+  tags                = merge(local.common_tags, { Name = local.forensic_bucket_name })
+}
+
+resource "aws_s3_bucket_versioning" "forensic" {
+  bucket = aws_s3_bucket.forensic.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "forensic" {
+  bucket                  = aws_s3_bucket.forensic.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "forensic" {
+  bucket = aws_s3_bucket.forensic.id
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "forensic" {
+  bucket = aws_s3_bucket.forensic.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = aws_kms_key.s3.arn
+    }
+    bucket_key_enabled = false
+  }
+}
+
+# Transition plus abort of incomplete multipart uploads (no expiration or noncurrent-version
+# expiration). Aborting incomplete multipart uploads is compatible with Object Lock and does not
+# delete completed or locked object versions; Object Lock COMPLIANCE enforces retention and
+# storage-class transitions preserve Object Lock (AWS Object Lock considerations,
+# object-lock-managing.html).
+resource "aws_s3_bucket_lifecycle_configuration" "forensic" {
+  bucket = aws_s3_bucket.forensic.id
+
+  rule {
+    id     = "glacier-after-180-days"
+    status = "Enabled"
+
+    filter {}
+
+    transition {
+      days          = 180
+      storage_class = "GLACIER"
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.forensic]
+}
+
+resource "aws_s3_bucket_object_lock_configuration" "forensic" {
+  bucket = aws_s3_bucket.forensic.id
+
+  rule {
+    default_retention {
+      mode = "COMPLIANCE"
+      days = var.forensic_bucket_retention_days
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.forensic]
+}
+
+resource "aws_s3_bucket_policy" "forensic" {
+  bucket = aws_s3_bucket.forensic.id
+  policy = local.forensic_bucket_policy
+
+  depends_on = [aws_s3_bucket_public_access_block.forensic]
+}

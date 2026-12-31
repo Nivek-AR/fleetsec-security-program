@@ -78,6 +78,20 @@ variable "object_lock_retention_days" {
   }
 }
 
+# Operational configuration default for the dedicated forensic evidence bucket, not a legal
+# retention period. AWS documents a maximum Object Lock retention of 100 years (36500 days):
+# https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html#object-lock-managing-retention-limits
+variable "forensic_bucket_retention_days" {
+  description = "Default Object Lock retention in whole days (COMPLIANCE mode) for the dedicated forensic evidence bucket. Operational configuration default, not a legal retention period; AWS maximum is 36500 days (100 years)."
+  type        = number
+  default     = 365
+
+  validation {
+    condition     = var.forensic_bucket_retention_days >= 1 && var.forensic_bucket_retention_days <= 36500 && floor(var.forensic_bucket_retention_days) == var.forensic_bucket_retention_days
+    error_message = "forensic_bucket_retention_days must be a whole number between 1 and 36500 (AWS Object Lock maximum is 36500 days)."
+  }
+}
+
 variable "flow_log_retention_days" {
   description = "CloudWatch Logs retention for the VPC Flow Logs log group."
   type        = number
@@ -210,7 +224,7 @@ variable "security_alert_email" {
 }
 
 variable "guardduty_regions" {
-  description = "Explicit list of the 17 commercial AWS Regions enabled by default where GuardDuty, S3 Protection and Malware Protection for EC2 are enabled. Opt-in Regions are excluded; no data sources are used."
+  description = "Explicit list of the 17 commercial AWS Regions enabled by default where GuardDuty, S3 Protection and Malware Protection for EC2 are enabled. Opt-in Regions are configured separately in guardduty_opt_in_regions; no data sources are used."
   type        = list(string)
   default = [
     "ap-northeast-1",
@@ -253,5 +267,74 @@ variable "guardduty_regions" {
       "us-west-2",
     ])
     error_message = "guardduty_regions must contain exactly the 17 commercial Regions enabled by default as a set: 17 elements, no duplicates, no foreign Regions and no missing Regions (order does not matter)."
+  }
+}
+
+# Opt-in Regions must be enabled in the AWS account before deployment; the actual account
+# state is not queried (no AWS data sources). Official opt-in commercial Region list consulted
+# on 2026-12-31: https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html
+variable "guardduty_opt_in_regions" {
+  description = "Explicit list of commercial AWS opt-in Regions where GuardDuty, S3 Protection, Malware Protection for EC2 and EventBridge forwarding are also enabled. Each Region must be enabled in the account before deployment; the actual account state is not queried. Empty by default; non-commercial partitions are rejected."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = length(distinct(var.guardduty_opt_in_regions)) == length(var.guardduty_opt_in_regions)
+    error_message = "guardduty_opt_in_regions must not contain duplicates."
+  }
+
+  validation {
+    condition = alltrue([
+      for region in var.guardduty_opt_in_regions : contains([
+        "af-south-1",
+        "ap-east-1",
+        "ap-east-2",
+        "ap-south-2",
+        "ap-southeast-3",
+        "ap-southeast-4",
+        "ap-southeast-5",
+        "ap-southeast-6",
+        "ap-southeast-7",
+        "ca-west-1",
+        "eu-central-2",
+        "eu-south-1",
+        "eu-south-2",
+        "il-central-1",
+        "me-central-1",
+        "me-south-1",
+        "mx-central-1",
+      ], region)
+    ])
+    error_message = "guardduty_opt_in_regions must contain only official AWS commercial opt-in Regions: af-south-1, ap-east-1, ap-east-2, ap-south-2, ap-southeast-3, ap-southeast-4, ap-southeast-5, ap-southeast-6, ap-southeast-7, ca-west-1, eu-central-2, eu-south-1, eu-south-2, il-central-1, me-central-1, me-south-1, mx-central-1."
+  }
+
+  validation {
+    condition     = alltrue([for region in var.guardduty_opt_in_regions : !startswith(region, "cn-") && !startswith(region, "us-gov-")])
+    error_message = "guardduty_opt_in_regions must not contain non-commercial partition Regions (cn-* or us-gov-*)."
+  }
+
+  validation {
+    condition = !anytrue([
+      for region in var.guardduty_opt_in_regions : contains([
+        "ap-northeast-1",
+        "ap-northeast-2",
+        "ap-northeast-3",
+        "ap-south-1",
+        "ap-southeast-1",
+        "ap-southeast-2",
+        "ca-central-1",
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3",
+        "sa-east-1",
+        "us-east-1",
+        "us-east-2",
+        "us-west-1",
+        "us-west-2",
+      ], region)
+    ])
+    error_message = "guardduty_opt_in_regions must not overlap the 17 default commercial Regions validated in guardduty_regions."
   }
 }
