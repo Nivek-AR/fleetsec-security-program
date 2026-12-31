@@ -1,6 +1,6 @@
 # command: python poc/tests/legit_flows.py --json-output local/results/legit-flows.json
-# date_utc: 2026-12-31T11:12:21Z
-# commit: 3c7cd3b3750be3067dd1ba4725d4feac9b50dd08
+# date_utc: 2026-12-31T13:02:10Z
+# commit: dcaa459ac885e66865636f801ded647afd4c17b9
 # exit_code: 0
 
 Flujo legítimo                                            Resultado Evidencia

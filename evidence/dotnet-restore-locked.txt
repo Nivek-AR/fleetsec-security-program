@@ -1,12 +1,12 @@
 # command: bash -c dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode && dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode && dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode && dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode && dotnet restore lab/FleetSec.EdgeProxy/FleetSec.EdgeProxy.csproj --locked-mode && dotnet restore lab/FleetSec.DynamoInit/FleetSec.DynamoInit.csproj --locked-mode && dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode
-# date_utc: 2026-12-31T11:20:14Z
-# commit: 3c7cd3b3750be3067dd1ba4725d4feac9b50dd08
+# date_utc: 2026-12-31T13:15:34Z
+# commit: dcaa459ac885e66865636f801ded647afd4c17b9
 # exit_code: 0
 
   Determinando los proyectos que se van a restaurar...
   Todos los proyectos están actualizados para la restauración.
   Determinando los proyectos que se van a restaurar...
-  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\src\FleetSec.Api.Secure\FleetSec.Api.Secure.csproj (en 711 ms).
+  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\src\FleetSec.Api.Secure\FleetSec.Api.Secure.csproj (en 1,36 s).
   Determinando los proyectos que se van a restaurar...
   Todos los proyectos están actualizados para la restauración.
   Determinando los proyectos que se van a restaurar...
@@ -14,7 +14,7 @@
   Determinando los proyectos que se van a restaurar...
   Todos los proyectos están actualizados para la restauración.
   Determinando los proyectos que se van a restaurar...
-  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\lab\FleetSec.DynamoInit\FleetSec.DynamoInit.csproj (en 777 ms).
+  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\lab\FleetSec.DynamoInit\FleetSec.DynamoInit.csproj (en 1,05 s).
   Determinando los proyectos que se van a restaurar...
-  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\tests\FleetSec.Api.Secure.Tests\FleetSec.Api.Secure.Tests.csproj (en 862 ms).
+  Se ha restaurado C:\Users\nivek\Documents\PruebaTecnica\tests\FleetSec.Api.Secure.Tests\FleetSec.Api.Secure.Tests.csproj (en 920 ms).
   2 de 3 proyectos están actualizados para la restauración.

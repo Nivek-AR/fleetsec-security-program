@@ -26,6 +26,8 @@
 | Hallazgo inicial | GuardDuty `UnauthorizedAccess:IAMUser/ConsoleLoginSuccess.B` (T+00:00) |
 | Hallazgo de exfiltración DNS | GuardDuty `Trojan:EC2/DNSDataExfiltration` sobre `i-0abc1234def56789` (T+01:50) |
 
+**Mejora fuera de la ficha — Route 53 Resolver DNS Firewall:** la ficha no exige DNS Firewall y este playbook no lo ejecuta; la exfiltración por DNS del escenario se detecta con GuardDuty `Trojan:EC2/DNSDataExfiltration` (T+01:50). DNS Firewall queda registrado como mejora en el ADR-0004 y en la sección «Desafíos y Próximos Pasos» del README, sin cambiar el procedimiento de contención ni afirmar que esté desplegado.
+
 ### Marcadores y datos desconocidos (no inventar)
 
 La ficha es relativa (`T+...`) y no entrega región, fechas absolutas, nombres de recursos forenses ni ubicación de logs de origen. Los siguientes marcadores son **solo** para datos que la ficha no proporciona:

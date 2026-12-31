@@ -1,0 +1,50 @@
+# Final closing verification — PR de cierre
+# date_utc: 2026-12-31T13:19:42Z
+# tested_commit: dcaa459ac885e66865636f801ded647afd4c17b9
+# exit_code: 0
+
+== A1 — count_log_events sanitized error ==
+command: python -m unittest discover -s .github/security/tests -p 'test_poc_log_events.py' -v
+result: 5 tests OK (includes test_invalid_json_error_does_not_include_line_content: sensitive fictitious value absent from ValueError message)
+full Python suite: python -m unittest discover -s .github/security/tests -p 'test_*.py' -q -> Ran 367 tests ... OK
+
+== A2 — run-evidence.sh generated evidence list ==
+explicit generated list: 25 run_step outputs, validated in run_step; only those files are removed/regenerated and copied to runs.
+SHA-256 evidence/ecs-task-ephemeral-storage.txt before full run: 25c3bd1c3dfa00f8d2dd13d075dfbb2d51f33e2989dc0711d7e1a682f0c36ee6
+SHA-256 evidence/ecs-task-ephemeral-storage.txt after full run:  25c3bd1c3dfa00f8d2dd13d075dfbb2d51f33e2989dc0711d7e1a682f0c36ee6
+result: identical (file not deleted or regenerated)
+
+== A3 — intermittent DynamoDB Local readiness test ==
+root cause reproduced both isolated and in full suite: ManualTimeProvider fixed at 2026-12-25T12:00:00Z while DynamoDB Local enforces TTL against the real wall clock (2026-12-31); written items had TTL ~6 days in the past, so the TTL sweeper deleted them between operations:
+  - isolated failure: readiness assertion expected Ready(), actual degraded
+  - full-suite failure: Assert.NotNull(after) failed for the real counter item; DynamoDB Local Scan of the failed test table returned Items=[], Count=0
+fix: tests/FleetSec.Api.Secure.Tests/RateLimitOperationReadinessTests.cs uses TimeProvider.System so TTLs are future-dated relative to DynamoDB Local clock (no retries, no fixed waits, no skip).
+post-fix evidence on tested commit:
+  - 20/20 consecutive isolated runs of FullyQualifiedName~Real_dynamodb_local_operations: exit 0
+  - full .NET suite: 251/251 passed (0 failed, 0 skipped); full-suite repeated runs also passed 5/5
+  - full .NET suite via scripts/run-evidence.sh dotnet-test-secure: 251/251 passed (exit 0)
+
+== B — VAPT report/PDF ==
+source: docs/vapt/vapt-report.md (sha256 3b8dfb5178c387da80615eb76d00c6c798e2d80ca576112635bf8a2569101b7c)
+pdf: docs/vapt/FleetSec-VAPT-Report.pdf (sha256 7a42b9ccf7d52a2a6ccdd69ac6a25f7341a344513d7433a17f12069f871994e0; 13 pages)
+image: pandoc/latex@sha256:505c16cb042a5cb2e7825da6ea7368278e8eb8fc3aff06062e80f790ca00dec8 (pandoc 3.6.4)
+render: page 1 contains complete executive summary and not section 2; page 2 starts section 2; accents/ñ verified; 0 U+FFFD; 13 vectors and 15 endpoints extract; tables legible
+evidence: evidence/closing/vapt-pdf-build.txt, evidence/closing/vapt-render-check.txt, evidence/closing/vapt-page-1.txt
+
+== C — README final ==
+README.md sections 1-12 verified; exact 7.1 working-method phrase; 7.3 = 92 words (<=150); 17 ADR links; fulfillment matrix; consolidated improvements; video placeholder pending publication after merge; no forbidden internal terms.
+
+== D — cleanup ==
+local tool folder removed from .gitignore and .dockerignore and excluded locally in .git/info/exclude (not versioned)
+B1-06 and PDF-01..PDF-README rows updated with real state/evidence; threat-model section 7 and ADR-0003 decision current (no AWS account required, no deploy); DNS Firewall improvement in ADR-0004 and playbook next to GuardDuty Trojan:EC2/DNSDataExfiltration; PR registered in traceability.
+final forbidden-term check: git grep over all versioned files for the internal tooling term list -> 0 matches, exit code 1 (expected).
+
+== E — final local verification on tested commit ==
+tested_commit: dcaa459ac885e66865636f801ded647afd4c17b9
+.NET full suite: 251 passed, 0 failed, 0 skipped
+Python full suite: 367 tests OK
+scripts/run-evidence.sh: exit 0, all 25 run_step outputs in expected exit code (gitleaks-without-config=1, gitleaks-other-secret=1, gitleaks-same-value-other-path=1 expected; rest 0)
+evidence outputs: regenerated with # commit: dcaa459ac885e66865636f801ded647afd4c17b9
+post-down Docker volume inventory diff: empty (no new volumes)
+lab-setup-check: 26/26 PASS; HostConfig.Tmpfs exact /app/data and /tmp uid=1654,gid=1654,mode=755; no mounts outside allowed tmpfs
+regression-startup-readiness: 6/6 PASS (ready 200); regression-rate-limit-v07: 42/42 PASS

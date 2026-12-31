@@ -18,8 +18,37 @@ cd "$ROOT"
 RESULTS="local/results"
 LOGS="local/logs"
 EVIDENCE="evidence"
+GENERATED_EVIDENCE=(
+  poc-matrix
+  legit-flows
+  cvss-validation
+  password-cost
+  regression-redirects-v13
+  regression-ssrf-redirects-v03
+  regression-logging-v08
+  regression-users-duplicate
+  secure-hardening-check
+  secure-startup-jwt-key
+  regression-rate-limit-v07
+  regression-startup-readiness
+  regression-client-ip
+  isolation-zones
+  host-isolation
+  v10-zones
+  exposure-check
+  gitleaks-without-config
+  gitleaks-with-config
+  gitleaks-other-secret
+  gitleaks-same-value-other-path
+  dotnet-restore-locked
+  dotnet-test-secure
+  lab-setup-check
+  secret-leak-check
+)
 mkdir -p "$RESULTS" "$LOGS" "$EVIDENCE"
-rm -f "$EVIDENCE"/*.txt
+for name in "${GENERATED_EVIDENCE[@]}"; do
+  rm -f "$EVIDENCE/${name}.txt" "$EVIDENCE/${name}.txt.tmp"
+done
 
 COMMIT="$(git rev-parse HEAD)"
 STEP_FAILURES=0
@@ -29,6 +58,10 @@ run_step() {
   local name="$1"
   local expected="$2"
   shift 2
+  case " ${GENERATED_EVIDENCE[*]} " in
+    *" $name "*) ;;
+    *) echo "ERROR: run_step ${name} is not in GENERATED_EVIDENCE" >&2; exit 1 ;;
+  esac
   local out="$EVIDENCE/$name.txt"
   local tmp="$out.tmp"
   {
@@ -198,7 +231,9 @@ if [ -n "${EVIDENCE_RUN_LABEL:-}" ]; then
   RUN_DIR="${EVIDENCE}/runs/${EVIDENCE_RUN_LABEL}"
   rm -rf "$RUN_DIR"
   mkdir -p "$RUN_DIR"
-  cp "${EVIDENCE}"/*.txt "$RUN_DIR"/
+  for name in "${GENERATED_EVIDENCE[@]}"; do
+    cp "${EVIDENCE}/${name}.txt" "$RUN_DIR"/
+  done
   SCENARIO_F="$(python -c 'import json, sys
 try:
     items = json.load(open(sys.argv[1], encoding="utf-8"))

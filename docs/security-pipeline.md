@@ -585,6 +585,10 @@ posterior y su propia corrida queda sujeta a los mismos checks.
 
 ## Limitaciones conocidas, riesgos aceptados y deuda técnica
 
+El listado consolidado de mejoras no exigidas por la ficha está en la sección «Desafíos y Próximos
+Pasos» del README; esta sección conserva el detalle, la evidencia y las condiciones de cierre del
+backlog B3/B4.
+
 ### Riesgos aceptados y limitaciones
 
 | ID | Evidencia | Impacto | Prioridad | Condición de cierre |

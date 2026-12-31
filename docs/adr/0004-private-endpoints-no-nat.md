@@ -69,8 +69,15 @@ CloudFront + WAF y el ALB no quede expuesto.
 - Si CloudFront VPC Origins no está en el plan gratuito, se activa el respaldo declarado aquí y se
   registra la decisión en el archivo local del plan.
 
+## Mejoras fuera de la ficha
+
+- **Route 53 Resolver DNS Firewall como mejora:** la ficha no lo exige y no se implementa en el
+  módulo; la exfiltración por DNS del escenario 04 se detecta con GuardDuty
+  (`Trojan:EC2/DNSDataExfiltration`). Se registra como mejora en la sección «Desafíos y Próximos
+  Pasos» del README, junto con el resto de mejoras fuera de la ficha.
+
 ## Referencias
 
-- PLAN v3 — ARQUITECTURA (AWS staging y laboratorio), ANOTACIONES (CloudFront VPC Origins en orden)
 - `docs/adr/0007-lab-image-delivery.md`
 - `docs/threat-model.md` (T11, T19)
+- `README.md`, sección «Desafíos y Próximos Pasos»

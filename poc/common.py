@@ -76,7 +76,7 @@ def count_log_events(logs: str, marker: str) -> int:
     line. A line containing the marker that is not valid JSON raises ValueError.
     """
     count = 0
-    for raw_line in logs.splitlines():
+    for line_number, raw_line in enumerate(logs.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
@@ -85,7 +85,8 @@ def count_log_events(logs: str, marker: str) -> int:
         except json.JSONDecodeError as exc:
             if marker in line:
                 raise ValueError(
-                    f"invalid JSON log line containing marker {marker!r}: {line[:160]}"
+                    f"invalid JSON log line {line_number} ({type(exc).__name__}) "
+                    f"containing marker {marker!r}"
                 ) from exc
             continue
         if not isinstance(event, dict):

@@ -1,0 +1,57 @@
+# VAPT PDF render verification
+# command: pdftotext -enc UTF-8 -table docs/vapt/FleetSec-VAPT-Report.pdf -
+# command (page 1): pdftotext -enc UTF-8 -f 1 -l 1 -layout docs/vapt/FleetSec-VAPT-Report.pdf -
+
+page_count: 13
+page_1_verification:
+  contains "1. Resumen ejecutivo": PASS
+  contains "Riesgo global: CRÍTICO": PASS
+  contains "Top 3 hallazgos": PASS
+  contains "Acción inmediata recomendada": PASS
+  contains final "en Secure." of executive summary: PASS
+  does not contain "2. Fichas de hallazgos": PASS
+  page 2 starts with "2. Fichas de hallazgos V-01 a V-13": PASS
+page_1_text_file: evidence/closing/vapt-page-1.txt (extracted page 1)
+
+accent_and_ñ_verification:
+  contains 'diseño': PASS
+  contains 'contraseña': PASS
+  contains 'añade': PASS
+  contains 'autenticación': PASS
+  contains 'información': PASS
+  contains 'puntuación': PASS
+  contains 'protección': PASS
+  contains 'V-13 — Open Redirect': PASS
+  contains 'Ley 1581 de 2012': PASS
+  contains 'CRÍTICO': PASS
+  Unicode replacement character U+FFFD count: 0
+  mojibake sequences (Ã or Â): none
+
+table_verification (pdftotext -table):
+  summary table header 'Debilidad (CWE)': PASS
+  summary table header 'OWASP Top 10 2021': PASS
+  summary table header 'Puntuación': PASS
+  summary table header 'Ref. PDF': PASS
+  summary table lists V-01..V-13: PASS
+  all 13 CVSS vectors extract exactly: PASS
+  attack surface table header 'Método y ruta': PASS
+  attack surface table header 'Autenticación': PASS
+  attack surface table header 'Estado en Vulnerable': PASS
+  attack surface table header 'Estado en Secure': PASS
+  endpoint 'GET /api/v1/health': PASS
+  endpoint 'GET /api/v1/health/live': PASS
+  endpoint 'GET /api/v1/health/ready': PASS
+  endpoint 'GET /api/v1/openapi.yaml': PASS
+  endpoint 'POST /api/v1/auth/login': PASS
+  endpoint 'GET /api/v1/auth/me': PASS
+  endpoint 'GET /api/v1/auth/redirect': PASS
+  endpoint 'GET /api/v1/vehicles': PASS
+  endpoint 'GET /api/v1/drivers/{id}': PASS
+  endpoint 'GET /api/v1/reports/download': PASS
+  endpoint 'GET /api/v1/diagnostics/fetch': PASS
+  endpoint 'POST /api/v1/telemetry/import': PASS
+  endpoint 'POST /api/v1/users': PASS
+  endpoint 'GET /api/v1/admin/users': PASS
+  endpoint 'GET /api/v1/fleet/payments': PASS
+
+table_extraction_note: attack table is on page 12; pdftotext -table shows aligned columns and all 15 rows; summary tables are on page 2 with all 13 rows and vectors.
