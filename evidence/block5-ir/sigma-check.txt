@@ -1,5 +1,5 @@
 # command: python shutil.rmtree(~/.cache/pysigma/mitre_attack) && local/ir/venv-sigma/Scripts/sigma.exe check detections/sigma --fail-on-error
-# date_utc: 2026-12-31T03:13:05Z (start) .. 2026-12-31T03:13:25Z (end)
+# date_utc: 2026-12-31T04:45:25Z (start) .. 2026-12-31T04:45:48Z (end)
 # exit_code: 0
 # cache: ~/.cache/pysigma/mitre_attack removed before the run (persistent disk cache without expiry, outside the repository)
 # loaded_mitre_attack_version: 20.2 (sigma.data.mitre_attack.mitre_attack_version read in the same pySigma 2.5.0 environment after the run)
