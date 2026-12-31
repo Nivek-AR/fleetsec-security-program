@@ -143,6 +143,7 @@ run_step "password-cost" 0 python poc/tests/password_cost.py --json-output "$RES
 run_step "regression-redirects-v13" 0 python poc/tests/regression_redirects.py --json-output "$RESULTS/regression-redirects.json"
 run_step "regression-ssrf-redirects-v03" 0 python poc/tests/regression_ssrf_redirects.py --json-output "$RESULTS/regression-ssrf.json"
 run_step "regression-logging-v08" 0 python poc/tests/regression_logging.py --json-output "$RESULTS/regression-logging.json"
+run_step "regression-users-duplicate" 0 python poc/tests/regression_users_duplicate.py --json-output "$RESULTS/regression-users-duplicate.json"
 run_step "secure-hardening-check" 0 python poc/tests/secure_hardening_check.py --json-output "$RESULTS/hardening.json"
 run_step "secure-startup-jwt-key" 0 python poc/tests/secure_startup.py --json-output "$RESULTS/startup.json"
 run_step "regression-rate-limit-v07" 0 python poc/tests/regression_rate_limit.py --json-output "$RESULTS/regression-rate-limit.json"
