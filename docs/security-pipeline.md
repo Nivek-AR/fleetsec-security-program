@@ -99,21 +99,24 @@ scanner, regla y ruta, lleva un discriminador para que no colisionen:
 
 | Parser | Discriminador | Motivo |
 |---|---|---|
-| `trivy-image`, `trivy-fs` | `PkgName:InstalledVersion` y `PkgPath` cuando existe | Un mismo CVE afecta a varios paquetes del mismo target (por ejemplo `gcc-14-base`, `libgcc-s1`, `libstdc++6`) |
-| `semgrep` | línea inicial del resultado | Una misma regla puede coincidir en varias líneas del mismo archivo |
-| `gitleaks` | línea inicial del hallazgo | Dos secretos de la misma regla pueden estar en el mismo archivo |
+| `trivy-image`, `trivy-fs` | `PkgName:InstalledVersion`, `PkgPath` cuando existe y un hash corto del tuple crudo | Un mismo CVE afecta a varios paquetes del mismo target (por ejemplo `gcc-14-base`, `libgcc-s1`, `libstdc++6`); el hash separa tuples que el prefijo legible no distingue |
+| `semgrep` | línea y columna iniciales del resultado (solo línea si no viene columna) | Una misma regla puede coincidir en varias líneas del mismo archivo, o dos veces en la misma línea |
+| `gitleaks` | línea y columna iniciales del hallazgo (solo línea si no viene columna) | Dos secretos de la misma regla pueden estar en el mismo archivo o en la misma línea |
 | `terraform-gate` | hash corto del mensaje | La misma regla puede repetirse en el mismo recurso con mensajes distintos |
 
 Los identificadores de más de 240 caracteres se recortan y reciben un sufijo hash (`sha256`
-truncado) en lugar de truncarse a secas, para que dos hallazgos distintos no terminen con el mismo
-`id`. `checkov` (`check_id:resource:archivo`, con descarte de repetidos), `zap`
-(`plugin:método:ruta`, con descarte de repetidos), `image-pin` y `python-static` (línea incluida en
-la ruta o en la regla) no pueden repetir el `id` de hallazgos distintos; `sbom`,
-`expected-detection`, `build-and-test` y `policy-evaluator` no emiten hallazgos.
+truncado) en lugar de truncarse a secas, para que dos hallazgos distintos no colisionen por el
+recorte. `checkov` (`check_id:resource:archivo`) y `zap` (`plugin:método:ruta`, formato por
+endpoint registrado en ADR-0012) descartan las repeticiones con su propio conjunto `seen`, así que
+no emiten `id` duplicados: una repetición del mismo hallazgo se omite y no se convierte en un
+segundo hallazgo. `image-pin` incluye la línea en la ruta y `python-static` la línea y la columna
+en la regla; `sbom`, `expected-detection`, `build-and-test` y `policy-evaluator` no emiten
+hallazgos.
 
 Un `id` repetido sigue fallando cerrado: `evaluate_core.recompute_blocking` lanza
-`PipelineError("duplicate finding id: <id saneado>")` y `publish_policy.py` publica esa causa
-saneada en la descripción de `security-policy` en lugar de solo el tipo de excepción. Ningún
+`PipelineError("duplicate finding id: <id saneado>")`, con el id saneado y acotado por
+`sanitize_text` (redacta secretos y tokens largos antes de publicar), y `publish_policy.py` publica
+esa causa en la descripción de `security-policy` en lugar de solo el tipo de excepción. Ningún
 archivo de política (`policy.json`, `suppressions.json`, `gate_policy.py`) referencia ids de Trivy:
 las supresiones se comparan por `(regla, ruta)` y las excepciones de break-glass contra los
 `blocking` del run vigente, así que el formato del `id` no exige migración.

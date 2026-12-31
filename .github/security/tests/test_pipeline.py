@@ -276,6 +276,26 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(second["id"].endswith(":42"))
         self.assertEqual(first["severity"], "HIGH")
 
+    def test_semgrep_finding_for_result_discriminates_start_column(self) -> None:
+        def result(col: int | None) -> dict:
+            start = {"line": 10}
+            if col is not None:
+                start["col"] = col
+            return {
+                "check_id": "fleetsec-csharp-sql-concat",
+                "path": "src/FleetSec.Api/Program.cs",
+                "extra": {"severity": "ERROR", "message": "SQL concatenation"},
+                "start": start,
+            }
+
+        first = run_semgrep.finding_for_result(result(3), "full")
+        second = run_semgrep.finding_for_result(result(27), "full")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertTrue(first["id"].endswith(":10:3"))
+        self.assertTrue(second["id"].endswith(":10:27"))
+        line_only = run_semgrep.finding_for_result(result(None), "full")
+        self.assertTrue(line_only["id"].endswith(":10"))
+
     def test_gitleaks_finding_for_item_discriminates_start_line(self) -> None:
         def item(line: int) -> dict:
             return {
@@ -291,6 +311,76 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(second["line"], 9)
         self.assertTrue(first["id"].endswith(":3"))
         self.assertTrue(second["id"].endswith(":9"))
+
+    def test_gitleaks_finding_for_item_discriminates_start_column(self) -> None:
+        def item(column: int | None) -> dict:
+            data = {
+                "RuleID": "generic-api-key",
+                "File": "src/FleetSec.Api/appsettings.json",
+                "StartLine": 7,
+            }
+            if column is not None:
+                data["StartColumn"] = column
+            return data
+
+        first = run_gitleaks.finding_for_item(item(5), REPO_ROOT)
+        second = run_gitleaks.finding_for_item(item(21), REPO_ROOT)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertTrue(first["id"].endswith(":7:5"))
+        self.assertTrue(second["id"].endswith(":7:21"))
+        line_only = run_gitleaks.finding_for_item(item(None), REPO_ROOT)
+        self.assertTrue(line_only["id"].endswith(":7"))
+
+    def test_trivy_image_discriminator_separates_ambiguous_package_tuples(self) -> None:
+        commit = "c" * 40
+        target = "sha256:" + "c" * 64 + " (ubuntu 24.04)"
+        colon_split = [
+            {
+                "VulnerabilityID": "CVE-2026-4242",
+                "Severity": "HIGH",
+                "PkgName": "pkg",
+                "InstalledVersion": "1:2",
+            },
+            {
+                "VulnerabilityID": "CVE-2026-4242",
+                "Severity": "HIGH",
+                "PkgName": "pkg",
+                "InstalledVersion": "1",
+                "PkgPath": "2",
+            },
+        ]
+        path_variants = [
+            {
+                "VulnerabilityID": "CVE-2026-4242",
+                "Severity": "HIGH",
+                "PkgName": "pkg",
+                "InstalledVersion": "3",
+                "PkgPath": "dir/my lib",
+            },
+            {
+                "VulnerabilityID": "CVE-2026-4242",
+                "Severity": "HIGH",
+                "PkgName": "pkg",
+                "InstalledVersion": "3",
+                "PkgPath": "dir/my-lib",
+            },
+        ]
+        raw = {
+            "Trivy": {"Version": "0.77.0"},
+            "Results": [{"Target": target, "Vulnerabilities": colon_split + path_variants}],
+        }
+        report = trivy_image.evaluate(raw, self.policy, commit)
+        ids = [finding["id"] for finding in report["findings"]]
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(len(set(ids)), 4)
+        self.assertNotEqual(ids[0], ids[1])
+        self.assertNotEqual(ids[2], ids[3])
+        for finding_id in ids[0:2]:
+            self.assertIn("pkg:1:2", finding_id)
+        job_policy = next(job for job in self.policy["required_jobs"] if job["tool"] == "trivy-image")
+        evaluate_core.validate_trusted_report(
+            job_policy, report, commit, self.policy, security_dir=SECURITY_DIR
+        )
 
     def test_terraform_gate_finding_builder_discriminates_message(self) -> None:
         first_item = {
@@ -400,6 +490,46 @@ class PipelineTests(unittest.TestCase):
             evaluate_core.validate_trusted_report(
                 {"tool": "zap"}, report, "d" * 40, self.policy, security_dir=SECURITY_DIR
             )
+
+    def test_duplicate_finding_message_redacts_bearer_secret(self) -> None:
+        findings = [
+            common.make_finding(
+                scanner="zap",
+                rule="10038:Medium finding",
+                severity="LOW",
+                path="GET /api/v1/drivers/1",
+                message="first duplicate",
+            ),
+            common.make_finding(
+                scanner="zap",
+                rule="10038:Medium finding",
+                severity="HIGH",
+                path="GET /api/v1/drivers/1",
+                message="second duplicate",
+            ),
+        ]
+        for finding in findings:
+            finding["id"] = "Bearer abc123"
+        report = common.make_report(
+            tool="zap",
+            tool_version="ZAP-2.17.1",
+            commit="d" * 40,
+            findings=findings,
+            blocking=[],
+            complete=True,
+            metadata={
+                "coverage": {
+                    "protected_total": 9,
+                    "coverage_ratio": 1.0,
+                    "meets_threshold": True,
+                }
+            },
+        )
+        with self.assertRaises(common.PipelineError) as ctx:
+            evaluate_core.recompute_blocking("zap", report, self.policy)
+        message = str(ctx.exception)
+        self.assertTrue(message.startswith("duplicate finding id"))
+        self.assertNotIn("abc123", message)
 
     def test_trusted_workflow_events_exclude_manual_security_scan_dispatch(self) -> None:
         self.assertEqual(

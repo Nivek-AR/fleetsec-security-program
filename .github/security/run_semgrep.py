@@ -29,7 +29,12 @@ def finding_for_result(result: dict, mode: str) -> dict:
         severity = "LOW"
     start = result.get("start") if isinstance(result.get("start"), dict) else {}
     line = start.get("line")
-    discriminator = str(line) if line not in (None, "") else ""
+    col = start.get("col")
+    discriminator = ""
+    if line not in (None, ""):
+        discriminator = str(line)
+        if col not in (None, ""):
+            discriminator = f"{line}:{col}"
     return make_finding(
         scanner="semgrep",
         rule=check_id,

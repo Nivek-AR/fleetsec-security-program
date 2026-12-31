@@ -124,11 +124,13 @@ def trivy_package_discriminator(vuln: dict) -> str:
         vuln = {}
     pkg_name = str(vuln.get("PkgName") or "")
     installed = str(vuln.get("InstalledVersion") or "")
-    pkg_path = vuln.get("PkgPath")
+    raw_pkg_path = vuln.get("PkgPath")
+    pkg_path = raw_pkg_path if isinstance(raw_pkg_path, str) else ""
     discriminator = f"{pkg_name}:{installed}"
-    if isinstance(pkg_path, str) and pkg_path.strip():
+    if pkg_path.strip():
         discriminator += f":{normalize_path(pkg_path)}"
-    return discriminator
+    digest = hashlib.sha256("\x1f".join([pkg_name, installed, pkg_path]).encode("utf-8")).hexdigest()[:8]
+    return f"{discriminator}:{digest}"
 
 
 def make_finding(

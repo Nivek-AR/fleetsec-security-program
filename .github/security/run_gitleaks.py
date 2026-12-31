@@ -81,8 +81,13 @@ def finding_for_item(item: dict, repo: Path) -> dict:
     rule_id = str(item.get("RuleID") or "unknown-rule")
     file_path = relative_to_repo(str(item.get("File") or "unknown"), repo)
     start_line = item.get("StartLine")
+    start_column = item.get("StartColumn")
     line = int(start_line or 0) or None
-    discriminator = str(start_line) if start_line not in (None, "") else ""
+    discriminator = ""
+    if start_line not in (None, ""):
+        discriminator = str(start_line)
+        if start_column not in (None, ""):
+            discriminator = f"{start_line}:{start_column}"
     return make_finding(
         scanner="gitleaks",
         rule=rule_id,
