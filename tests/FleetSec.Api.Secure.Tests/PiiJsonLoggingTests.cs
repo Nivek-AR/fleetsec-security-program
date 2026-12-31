@@ -17,8 +17,9 @@ public sealed class ConsoleJsonCollection
 }
 
 /// <summary>
-/// End-to-end JSON console logging tests: the real PiiRedactingLoggerProvider wraps the real
-/// ConsoleLoggerProvider with the real JsonConsoleFormatter and the emitted JSON line is inspected.
+/// End-to-end JSON console logging tests: every logging assertion goes through a real
+/// ILoggerFactory configured like Program.cs. The single baseline control also uses a real
+/// ILoggerFactory (with the stock ConsoleLoggerProvider) to compare standard .NET formatting.
 /// </summary>
 [Collection("console-json")]
 public class PiiJsonLoggingTests
@@ -27,11 +28,13 @@ public class PiiJsonLoggingTests
     private const string PiiPhone = "+573000000001";
     private const string PiiDocument = "1000000001";
     private const string PiiName = "Ana Torres (ficticio)";
+    private const string PiiPlate = "PLT-999";
     private const string SafeFallbackMarker = "[REDACTION_FAILED]";
 
-    private static readonly string[] PiiValues = { PiiEmail, PiiPhone, PiiDocument, PiiName };
+    private static readonly string[] PiiValues = { PiiEmail, PiiPhone, PiiDocument, PiiName, PiiPlate };
+    private static readonly string[] PiiNameFragments = { "Ana", "Torres", "ficticio" };
 
-    private static string RunJsonLog(Action<ILogger> act, string category = "FleetSec.Tests")
+    private static string RunJsonLog(Action<ILogger> act, string category = "FleetSec.Tests", bool decorate = true)
     {
         var original = Console.Out;
         var writer = new StringWriter();
@@ -41,23 +44,35 @@ public class PiiJsonLoggingTests
             var services = new ServiceCollection();
             services.AddLogging(builder =>
             {
+                builder.ClearProviders();
                 builder.SetMinimumLevel(LogLevel.Trace);
+                builder.AddFilter("Microsoft", LogLevel.Warning);
+                builder.AddFilter("System", LogLevel.Warning);
                 builder.AddJsonConsole(options =>
                 {
                     options.IncludeScopes = true;
                     options.TimestampFormat = null;
                 });
+
+                if (decorate)
+                {
+                    foreach (var descriptor in builder.Services
+                                 .Where(descriptor => descriptor.ServiceType == typeof(ILoggerProvider))
+                                 .ToList())
+                    {
+                        builder.Services.Remove(descriptor);
+                    }
+
+                    builder.Services.AddSingleton<ILoggerProvider>(sp =>
+                        new PiiRedactingLoggerProvider(new ConsoleLoggerProvider(
+                            sp.GetRequiredService<IOptionsMonitor<ConsoleLoggerOptions>>(),
+                            sp.GetServices<ConsoleFormatter>())));
+                }
             });
+
             using var serviceProvider = services.BuildServiceProvider();
-            var options = serviceProvider.GetRequiredService<IOptionsMonitor<ConsoleLoggerOptions>>();
-            var formatters = serviceProvider.GetServices<ConsoleFormatter>();
-            var inner = new ConsoleLoggerProvider(options, formatters);
-            using (var provider = new PiiRedactingLoggerProvider(inner))
-            {
-                ((ISupportExternalScope)provider).SetScopeProvider(new LoggerExternalScopeProvider());
-                var logger = provider.CreateLogger(category);
-                act(logger);
-            }
+            var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger(category);
+            act(logger);
         }
         finally
         {
@@ -83,6 +98,9 @@ public class PiiJsonLoggingTests
 
     private static string StringProperty(JsonElement state, string name) =>
         state.GetProperty(name).GetString() ?? string.Empty;
+
+    private static string MessageOf(JsonDocument document) =>
+        document.RootElement.GetProperty("Message").GetString() ?? string.Empty;
 
     private sealed class ThrowingToString
     {
@@ -159,7 +177,15 @@ public class PiiJsonLoggingTests
             stateKeys);
         Assert.Contains(
             "indicator=QUOTE_BOOLEAN",
-            unionEvent.RootElement.GetProperty("Message").GetString(),
+            MessageOf(unionEvent),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "route=/api/v1/drivers/{id:int}",
+            MessageOf(unionEvent),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "parameter=q",
+            MessageOf(unionEvent),
             StringComparison.Ordinal);
 
         foreach (var document in documents)
@@ -168,6 +194,7 @@ public class PiiJsonLoggingTests
             Assert.DoesNotContain("1=1", document.RootElement.GetRawText(), StringComparison.Ordinal);
             Assert.DoesNotContain("S3cr3t", document.RootElement.GetRawText(), StringComparison.Ordinal);
             Assert.DoesNotContain(payload, document.RootElement.GetRawText(), StringComparison.Ordinal);
+            AssertNoPiiInJsonLine(document);
         }
     }
 
@@ -181,6 +208,21 @@ public class PiiJsonLoggingTests
         var state = StateOf(document);
         Assert.Equal("[REDACTED]", StringProperty(state, "Contact"));
         Assert.Equal("[REDACTED]", StringProperty(state, "Document"));
+        Assert.Equal("driver contact=[REDACTED] document=\"[REDACTED]\"", MessageOf(document));
+        AssertNoPiiInJsonLine(document);
+    }
+
+    [Fact]
+    public void Template_with_unmatched_sensitive_values_never_renders_original_values()
+    {
+        var output = RunJsonLog(logger =>
+            logger.LogInformation("driver {FullName} plate {Plate}", PiiName, PiiPlate));
+
+        var document = Assert.Single(ParseLines(output));
+        var state = StateOf(document);
+        Assert.Equal("[REDACTED]", StringProperty(state, "FullName"));
+        Assert.Equal("[REDACTED]", StringProperty(state, "Plate"));
+        Assert.Equal("driver [REDACTED] plate [REDACTED]", MessageOf(document));
         AssertNoPiiInJsonLine(document);
     }
 
@@ -196,7 +238,7 @@ public class PiiJsonLoggingTests
             new("E-mail", "sinpatron2"),
             new("DOCUMENT", "abc"),
             new("Phone", "nope"),
-            new("plate", "PLT-999"),
+            new("plate", PiiPlate),
             new("driver_id", 7),
         };
 
@@ -216,9 +258,14 @@ public class PiiJsonLoggingTests
         }
 
         Assert.Equal(7, jsonState.GetProperty("driver_id").GetInt32());
+        Assert.Equal(
+            "FullName=[REDACTED];full-name=[REDACTED];FULL_NAME=[REDACTED];E_Mail=[REDACTED];" +
+            "E-mail=[REDACTED];DOCUMENT=[REDACTED];Phone=[REDACTED];plate=[REDACTED];driver_id=7",
+            MessageOf(document));
         Assert.DoesNotContain("Valor Sin Patron", document.RootElement.GetRawText(), StringComparison.Ordinal);
-        Assert.DoesNotContain("PLT-999", document.RootElement.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(PiiPlate, document.RootElement.GetRawText(), StringComparison.Ordinal);
         Assert.DoesNotContain("sinpatron", document.RootElement.GetRawText(), StringComparison.Ordinal);
+        AssertNoPiiInJsonLine(document);
     }
 
     [Fact]
@@ -251,7 +298,9 @@ public class PiiJsonLoggingTests
         var state = StateOf(document);
         Assert.Equal(JsonValueKind.String, state.GetProperty("List").ValueKind);
         Assert.Equal(JsonValueKind.String, state.GetProperty("Items").ValueKind);
-        Assert.Contains("[REDACTED]", StringProperty(state, "Items"), StringComparison.Ordinal);
+        Assert.Equal("[REDACTED], [REDACTED], [REDACTED]", StringProperty(state, "List"));
+        Assert.Equal("[REDACTED]", StringProperty(state, "Items"));
+        Assert.Equal("list=[REDACTED], [REDACTED], [REDACTED] items=[REDACTED]", MessageOf(document));
         AssertNoPiiInJsonLine(document);
     }
 
@@ -290,7 +339,33 @@ public class PiiJsonLoggingTests
         var document = Assert.Single(ParseLines(output));
         var state = StateOf(document);
         Assert.Equal(12, state.GetProperty("DriverId").GetInt32());
+        Assert.Contains("driver=12", MessageOf(document), StringComparison.Ordinal);
         AssertNoPiiInJsonLine(document);
+    }
+
+    [Fact]
+    public void Full_name_with_spaces_is_redacted_with_following_sensitive_pair_in_template_and_interpolated_text()
+    {
+        var output = RunJsonLog(logger =>
+        {
+            logger.LogInformation("full_name={FullName} email={Email} driver={DriverId}", PiiName, PiiEmail, 7);
+            logger.LogWarning($"full_name={PiiName} email={PiiEmail}");
+        });
+
+        var documents = ParseLines(output);
+        Assert.Equal(2, documents.Count);
+        Assert.All(documents, document =>
+        {
+            var message = MessageOf(document);
+            Assert.Contains("full_name=\"[REDACTED]\"", message, StringComparison.Ordinal);
+            Assert.Contains("email=\"[REDACTED]\"", message, StringComparison.Ordinal);
+            AssertNoPiiInJsonLine(document);
+        });
+
+        var templateState = StateOf(documents[0]);
+        Assert.Equal("[REDACTED]", StringProperty(templateState, "FullName"));
+        Assert.Equal("[REDACTED]", StringProperty(templateState, "Email"));
+        Assert.Equal(7, templateState.GetProperty("DriverId").GetInt32());
     }
 
     [Fact]
@@ -312,11 +387,99 @@ public class PiiJsonLoggingTests
     }
 
     [Fact]
+    public void Non_structured_state_is_converted_and_redacted()
+    {
+        var output = RunJsonLog(logger =>
+            logger.Log(
+                LogLevel.Information,
+                new EventId(5),
+                $"plain full_name={PiiName} email={PiiEmail}",
+                null,
+                static (state, _) => state!));
+
+        var document = Assert.Single(ParseLines(output));
+        var message = MessageOf(document);
+        Assert.Contains("full_name=\"[REDACTED]\"", message, StringComparison.Ordinal);
+        Assert.Contains("email=\"[REDACTED]\"", message, StringComparison.Ordinal);
+        AssertNoPiiInJsonLine(document);
+    }
+
+    [Fact]
+    public void Non_sensitive_url_and_spaces_are_not_cut_or_over_redacted()
+    {
+        const string url = "https://example.test/api/v1/items?q=hello world&page=2";
+        const string note = "plain text with spaces and https://example.test/path";
+        var output = RunJsonLog(logger =>
+            logger.LogInformation("endpoint={Endpoint} note={Note}", url, note));
+
+        var document = Assert.Single(ParseLines(output));
+        var state = StateOf(document);
+        Assert.Equal(url, StringProperty(state, "Endpoint"));
+        Assert.Equal(note, StringProperty(state, "Note"));
+        Assert.Equal($"endpoint={url} note={note}", MessageOf(document));
+        Assert.DoesNotContain("[REDACTED]", MessageOf(document), StringComparison.Ordinal);
+        AssertNoPiiInJsonLine(document);
+    }
+
+    [Fact]
+    public void Safe_template_message_matches_standard_ILoggerFactory_formatting()
+    {
+        static void LogSafeTemplate(ILogger logger)
+        {
+            logger.LogInformation(
+                "safe {{literal}} align={Aligned,6} money={Amount,8:F2} repeat={Name}/{Name} none={Nullable} items={Items}",
+                42,
+                12.5m,
+                "first",
+                "second",
+                null,
+                new[] { "alpha", "beta" });
+        }
+
+        var decoratedOutput = RunJsonLog(LogSafeTemplate);
+        var standardOutput = RunJsonLog(LogSafeTemplate, decorate: false);
+
+        var decoratedDocument = Assert.Single(ParseLines(decoratedOutput));
+        var standardDocument = Assert.Single(ParseLines(standardOutput));
+        var decoratedMessage = MessageOf(decoratedDocument);
+        var standardMessage = MessageOf(standardDocument);
+
+        Assert.Equal(standardMessage, decoratedMessage);
+        Assert.Contains("{literal}", decoratedMessage, StringComparison.Ordinal);
+        Assert.Contains("align=    42", decoratedMessage, StringComparison.Ordinal);
+        Assert.Contains("money=   12.50", decoratedMessage, StringComparison.Ordinal);
+        Assert.Contains("repeat=first/second", decoratedMessage, StringComparison.Ordinal);
+        Assert.Contains("none=(null)", decoratedMessage, StringComparison.Ordinal);
+        Assert.Contains("items=alpha, beta", decoratedMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("[REDACTED]", decoratedMessage, StringComparison.Ordinal);
+        AssertNoPiiInJsonLine(decoratedDocument);
+    }
+
+    [Fact]
+    public void Rendering_failure_fails_closed_to_safe_marker()
+    {
+        var state = new List<KeyValuePair<string, object?>>
+        {
+            new("FullName", PiiName),
+            new("{OriginalFormat}", "broken {FullName"),
+        };
+
+        var output = RunJsonLog(logger =>
+            logger.Log(LogLevel.Information, new EventId(1), state, null, static (_, _) => "fallback"));
+
+        var document = Assert.Single(ParseLines(output));
+        Assert.Equal(SafeFallbackMarker, MessageOf(document));
+        Assert.Equal("[REDACTED]", StringProperty(StateOf(document), "FullName"));
+        AssertNoPiiInJsonLine(document);
+    }
+
+    [Fact]
     public void Exception_with_pii_is_redacted()
     {
         var output = RunJsonLog(logger =>
             logger.LogError(
-                new InvalidOperationException("failure email=" + PiiEmail + " document=" + PiiDocument),
+                new InvalidOperationException(
+                    $"failure email={PiiEmail} full_name={PiiName} document={PiiDocument}"),
                 "operation failed driver={DriverId}",
                 3));
 
@@ -334,6 +497,7 @@ public class PiiJsonLoggingTests
             using (logger.BeginScope(new Dictionary<string, object?>
                    {
                        ["Email"] = PiiEmail,
+                       ["FullName"] = PiiName,
                        ["contact"] = PiiEmail,
                        ["Document"] = "unmatched-doc",
                        ["collection"] = new PiiCollection(),
@@ -350,25 +514,53 @@ public class PiiJsonLoggingTests
         Assert.Contains("\"Scopes\"", raw, StringComparison.Ordinal);
         Assert.Contains("\"driver_id\":7", raw, StringComparison.Ordinal);
         Assert.Contains("\"Email\":\"[REDACTED]\"", raw, StringComparison.Ordinal);
+        Assert.Contains("\"FullName\":\"[REDACTED]\"", raw, StringComparison.Ordinal);
+        Assert.Contains("\"contact\":\"[REDACTED]\"", raw, StringComparison.Ordinal);
         Assert.Contains("\"Document\":\"[REDACTED]\"", raw, StringComparison.Ordinal);
         AssertNoPiiInJsonLine(document);
     }
 
     private static void AssertNoPiiInJsonLine(JsonDocument document)
     {
-        var raw = document.RootElement.GetRawText();
+        AssertNoPiiInText(document.RootElement.GetRawText());
+        AssertNoPiiInElement(document.RootElement);
+    }
+
+    private static void AssertNoPiiInElement(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                AssertNoPiiInText(element.GetString() ?? string.Empty);
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    AssertNoPiiInElement(item);
+                }
+
+                break;
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    AssertNoPiiInText(property.Name);
+                    AssertNoPiiInElement(property.Value);
+                }
+
+                break;
+        }
+    }
+
+    private static void AssertNoPiiInText(string text)
+    {
         foreach (var value in PiiValues)
         {
-            Assert.DoesNotContain(value, raw, StringComparison.Ordinal);
+            Assert.DoesNotContain(value, text, StringComparison.Ordinal);
         }
 
-        if (document.RootElement.TryGetProperty("State", out var state) &&
-            state.TryGetProperty("State.Message", out var stateMessage))
+        foreach (var fragment in PiiNameFragments)
         {
-            foreach (var value in PiiValues)
-            {
-                Assert.DoesNotContain(value, stateMessage.GetString() ?? string.Empty, StringComparison.Ordinal);
-            }
+            Assert.DoesNotContain(fragment, text, StringComparison.Ordinal);
         }
     }
 }
