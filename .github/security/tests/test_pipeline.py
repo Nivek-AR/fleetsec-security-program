@@ -879,6 +879,11 @@ class PipelineTests(unittest.TestCase):
             paths = [f["path"] for f in report["findings"]]
             self.assertTrue(any(p.startswith("build/Containerfile:") for p in paths))
             self.assertTrue(any(p.startswith("deploy/compose.override.yaml:") for p in paths))
+            ids = [f["id"] for f in report["findings"]]
+            self.assertEqual(len(ids), len(set(ids)))
+            policy = common.load_policy(SECURITY_DIR)
+            job_policy = next(job for job in policy["required_jobs"] if job["tool"] == "image-pin")
+            evaluate_core.validate_trusted_report(job_policy, report, "a" * 40, policy, security_dir=SECURITY_DIR)
         finally:
             tmp.cleanup()
 
