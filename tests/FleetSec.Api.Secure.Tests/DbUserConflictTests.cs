@@ -3,6 +3,12 @@ using Microsoft.Data.Sqlite;
 
 namespace FleetSec.Api.Secure.Tests;
 
+[CollectionDefinition("Database", DisableParallelization = true)]
+public sealed class DbCollectionDefinition
+{
+}
+
+[Collection("Database")]
 public class DbUserConflictTests
 {
     private static void WithTemporaryDatabase(Action test)
@@ -10,17 +16,15 @@ public class DbUserConflictTests
         var directory = Path.Combine(Path.GetTempPath(), "fleetsec-db-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var dbPath = Path.Combine(directory, "fleetsec.db");
-        var previous = Environment.GetEnvironmentVariable("FLEETSEC_DB");
-        Environment.SetEnvironmentVariable("FLEETSEC_DB", dbPath);
         try
         {
-            Db.Initialize();
-            test();
+            using (Db.UseTemporaryDatabase(dbPath))
+            {
+                test();
+            }
         }
         finally
         {
-            Environment.SetEnvironmentVariable("FLEETSEC_DB", previous);
-            SqliteConnection.ClearAllPools();
             if (Directory.Exists(directory))
             {
                 Directory.Delete(directory, recursive: true);
@@ -44,6 +48,44 @@ public class DbUserConflictTests
             Assert.Equal(2067, exception.SqliteExtendedErrorCode);
             Assert.True(SqliteErrors.IsUniqueConstraintViolation(exception));
         });
+    }
+
+    [Fact]
+    public void TemporaryDatabase_RestoresPreviousPathWhenDisposed()
+    {
+        var previousDirectory = Path.Combine(Path.GetTempPath(), "fleetsec-db-tests-" + Guid.NewGuid().ToString("N"));
+        var temporaryDirectory = Path.Combine(Path.GetTempPath(), "fleetsec-db-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(previousDirectory);
+        Directory.CreateDirectory(temporaryDirectory);
+        var previousPath = Path.Combine(previousDirectory, "fleetsec.db");
+        var temporaryPath = Path.Combine(temporaryDirectory, "fleetsec.db");
+        try
+        {
+            using (Db.UseTemporaryDatabase(previousPath))
+            {
+                Assert.Equal(previousPath, Db.DatabasePath);
+
+                using (Db.UseTemporaryDatabase(temporaryPath))
+                {
+                    Assert.Equal(temporaryPath, Db.DatabasePath);
+                }
+
+                Assert.Equal(previousPath, Db.DatabasePath);
+                Assert.Equal(4, Db.ListUsers().Count);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(previousDirectory))
+            {
+                Directory.Delete(previousDirectory, recursive: true);
+            }
+
+            if (Directory.Exists(temporaryDirectory))
+            {
+                Directory.Delete(temporaryDirectory, recursive: true);
+            }
+        }
     }
 
     [Fact]

@@ -22,10 +22,20 @@ internal static class Db
 
     private static string _dbPath = string.Empty;
 
+    internal static string DatabasePath => _dbPath;
+
     public static void Initialize()
     {
-        _dbPath = Environment.GetEnvironmentVariable("FLEETSEC_DB")
-                  ?? Path.Combine(AppContext.BaseDirectory, "data", "fleetsec.db");
+        InitializeSchema(ResolveProductionPath());
+    }
+
+    internal static string ResolveProductionPath() =>
+        Environment.GetEnvironmentVariable("FLEETSEC_DB")
+        ?? Path.Combine(AppContext.BaseDirectory, "data", "fleetsec.db");
+
+    internal static void InitializeSchema(string dbPath)
+    {
+        _dbPath = dbPath;
         Directory.CreateDirectory(Path.GetDirectoryName(_dbPath)!);
         if (File.Exists(_dbPath))
         {
@@ -73,6 +83,45 @@ internal static class Db
         AddVehicle(conn, 1, "FLT001", "Kenworth T680 (ficticio)", 1, "active");
         AddVehicle(conn, 2, "FLT002", "Volvo FH16 (ficticio)", 2, "active");
         AddVehicle(conn, 3, "FLT003", "Scania R500 (ficticio)", 3, "maintenance");
+    }
+
+    internal static TemporaryDatabaseScope UseTemporaryDatabase(string dbPath)
+    {
+        var previousPath = _dbPath;
+        InitializeSchema(dbPath);
+        return new TemporaryDatabaseScope(dbPath, previousPath);
+    }
+
+    internal sealed class TemporaryDatabaseScope : IDisposable
+    {
+        private readonly string _temporaryPath;
+        private readonly string _previousPath;
+        private bool _disposed;
+
+        internal TemporaryDatabaseScope(string temporaryPath, string previousPath)
+        {
+            _temporaryPath = temporaryPath;
+            _previousPath = previousPath;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            try
+            {
+                using var connection = new SqliteConnection($"Data Source={_temporaryPath}");
+                SqliteConnection.ClearPool(connection);
+            }
+            finally
+            {
+                _dbPath = _previousPath;
+            }
+        }
     }
 
     public static SqliteConnection Open()
