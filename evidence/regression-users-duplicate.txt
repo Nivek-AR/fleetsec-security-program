@@ -1,0 +1,15 @@
+# command: python poc/tests/regression_users_duplicate.py --json-output local/results/regression-users-duplicate.json
+# date_utc: 2026-12-31T05:53:26Z
+# commit: 0f5f6f9
+# exit_code: 0
+
+Caso                                                                          Resultado Detalle
+--------------------------------------------------------------------------------------------------------------------------------------------
+alta legítima de usuario -> 201 con role driver                               PASS      HTTP 201 role=driver
+mismo username de nuevo -> 409 con cuerpo exacto                              PASS      HTTP 409 exact_body=True
+10 altas simultáneas -> una 201 y nueve 409 sin reintentos                    PASS      201=1 409=9 other=0 all_bodies_ok=True
+admin lista exactamente un usuario con el username concurrente                PASS      HTTP 200 matches=1
+body con campo role -> 400 role_not_assignable                                PASS      HTTP 400 error=role_not_assignable
+logs secure contienen users.create conflict sin usernames generados           PASS      conflict_marker=True leaked_usernames=0
+
+B4-22 duplicate-user regression PASS: 6 of 6

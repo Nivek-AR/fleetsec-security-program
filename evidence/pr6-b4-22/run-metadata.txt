@@ -1,0 +1,37 @@
+run_id=52911275293
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52911275293
+run_name=Security Scan
+conclusion=success (13 jobs)
+head_sha=0f5f6f94342cbc4eec36d84d4ac2bd0a200c51d2
+tested_code_sha=0f5f6f94342cbc4eec36d84d4ac2bd0a200c51d2
+tested_code_run_id=52911275293
+tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52911275293
+started_at=2026-12-31T05:49:42Z
+updated_at=2026-12-31T05:55:32Z
+pipeline_duration_seconds=350.0
+pipeline_duration_minutes=5.83
+publisher_run_id=52911969886
+publisher_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52911969886
+publisher_head_note=workflow_run checks out main (c7457a1dbf63ae9658902cff7ba1211e41823710); publication targets the tested PR head status
+security_policy_status_id=62925712387
+security_policy_state=success
+security_policy_description=security gate passed
+security_policy_updated_at=2026-12-31T05:56:07Z
+evidence_generated_at_utc=2026-12-31T06:04:33Z
+evidence_commit_note=Evidence commit after tested code; final head CI run recorded in PR #50 description
+local_checks=dotnet 250/250; python unittest 362/362; regression_users_duplicate 6/6; git diff --check clean; protected paths unchanged
+case_results=evidence/regression-users-duplicate.txt (6/6 PASS: legit 201; duplicate 409 exact body; 10 concurrent one 201/nine 409/no 500; admin list exactly one; role 400 role_not_assignable; logs conflict marker present and no generated usernames)
+jobs:
+  build-and-test	success	2026-12-31T05:49:50Z	2026-12-31T05:50:37Z
+  checkov	success	2026-12-31T05:49:45Z	2026-12-31T05:50:37Z
+  dast-zap	success	2026-12-31T05:49:53Z	2026-12-31T05:51:17Z
+  expected-detection	success	2026-12-31T05:49:57Z	2026-12-31T05:50:27Z
+  gitleaks	success	2026-12-31T05:49:50Z	2026-12-31T05:50:02Z
+  image-pin-check	success	2026-12-31T05:49:50Z	2026-12-31T05:50:01Z
+  policy-evaluator	success	2026-12-31T05:55:23Z	2026-12-31T05:55:32Z
+  python-static	success	2026-12-31T05:49:48Z	2026-12-31T05:49:54Z
+  sbom	success	2026-12-31T05:49:49Z	2026-12-31T05:50:07Z
+  semgrep	success	2026-12-31T05:49:49Z	2026-12-31T05:50:06Z
+  terraform	success	2026-12-31T05:49:48Z	2026-12-31T05:55:18Z
+  trivy-fs	success	2026-12-31T05:49:49Z	2026-12-31T05:50:04Z
+  trivy-image	success	2026-12-31T05:49:48Z	2026-12-31T05:50:44Z
