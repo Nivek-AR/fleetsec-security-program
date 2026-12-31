@@ -31,9 +31,8 @@ def recompute_blocking(tool: str, report: dict[str, Any], policy: dict[str, Any]
         validate_finding_shape(finding)
         fid = finding["id"]
         if fid in seen_ids:
-            continue
+            raise PipelineError("duplicate finding id in report")
         seen_ids.add(fid)
-        scanner = finding["scanner"]
         severity = str(finding.get("severity") or "").upper()
         metadata = finding.get("metadata") if isinstance(finding.get("metadata"), dict) else {}
         blocked = False

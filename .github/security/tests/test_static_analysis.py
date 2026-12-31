@@ -44,6 +44,18 @@ class StaticAnalysisTests(unittest.TestCase):
             self.assertTrue(report["blocking"])
             self.assertTrue(any("syntax" in finding["rule"] for finding in report["findings"]))
 
+    def test_unused_local_variable_is_blocking_via_f841(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            security_dir = self._prepare_repo(tmp)
+            bad = repo / "scripts/unused_local.py"
+            bad.parent.mkdir(parents=True)
+            bad.write_text("def build():\n    leftover = 1\n    return 0\n", encoding="utf-8")
+            report = run_python_static.evaluate(repo, security_dir)
+            self.assertTrue(report["blocking"])
+            self.assertTrue(any("F841" in finding["rule"] for finding in report["findings"]))
+            self.assertIn("F841", report["metadata"]["ruff_rules"])
+
 
 if __name__ == "__main__":
     unittest.main()

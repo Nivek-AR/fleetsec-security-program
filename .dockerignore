@@ -1,7 +1,27 @@
-.git
-local
-Prueba
+# Strict build-context allowlist: exclude everything, then re-include only the exact
+# inputs required by docker/Dockerfile.* and the projects they restore/publish.
+**
+!global.json
+!docker/healthcheck-secure.sh
+!docs/openapi/fleetsec-openapi-v1.yaml
+!lab/FleetSec.Protocol/LabBrokerProtocol.cs
+!lab/FleetSec.DynamoInit/**
+!lab/FleetSec.EdgeProxy/**
+!lab/FleetSec.Secrets/**
+!lab/FleetSec.Sims/**
+!src/FleetSec.Api.Secure/**
+!src/FleetSec.Api.Vulnerable/**
+
+# Never ship build output, bytecode, VCS data or local-only trees even under an allow.
 **/bin
+**/bin/**
 **/obj
+**/obj/**
 **/__pycache__
-poc
+**/__pycache__/**
+**/.git
+**/.git/**
+local
+local/**
+Prueba
+Prueba/**

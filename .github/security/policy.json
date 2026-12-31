@@ -7,8 +7,7 @@
     "allowed_events": [
       "pull_request",
       "push",
-      "schedule",
-      "workflow_dispatch"
+      "schedule"
     ],
     "publisher_workflow": ".github/workflows/security-policy.yml"
   },
@@ -636,6 +635,53 @@
         "source": {
           "url": "https://docs.aws.amazon.com/config/latest/developerguide/s3-bucket-policy.html",
           "section": "Required Permissions for the Amazon S3 Bucket When Using Service-Linked Roles"
+        }
+      },
+      {
+        "id": "s3-forensic-deny-insecure-transport",
+        "resource_type": "aws_s3_bucket_policy",
+        "policy_kind": "bucket_policy",
+        "sid": "DenyForensicInsecureTransport",
+        "effect": "Deny",
+        "actions": [
+          "s3:*"
+        ],
+        "resources": [
+          "{forensic_bucket_arn}",
+          "{forensic_bucket_arn}/*"
+        ],
+        "conditions": {
+          "Bool": {
+            "aws:SecureTransport": "false"
+          }
+        },
+        "expected_uses": 1,
+        "reason": "Documented S3 bucket policy denies all s3:* actions over HTTP with Principal \"*\" (Deny) on the dedicated forensic bucket.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html#example-bucket-policies-use-case-HTTP-HTTPS-1",
+          "section": "Restrict access to only HTTPS requests"
+        }
+      },
+      {
+        "id": "s3-forensic-deny-version-deletion",
+        "resource_type": "aws_s3_bucket_policy",
+        "policy_kind": "bucket_policy",
+        "sid": "DenyForensicVersionDeletion",
+        "effect": "Deny",
+        "actions": [
+          "s3:DeleteObject",
+          "s3:DeleteObjectVersion"
+        ],
+        "resources": [
+          "{forensic_bucket_arn}",
+          "{forensic_bucket_arn}/*"
+        ],
+        "conditions": null,
+        "expected_uses": 1,
+        "reason": "Wildcard object ARN prefix is required to deny version deletion and delete markers for every object in the dedicated forensic bucket; both s3:DeleteObject and s3:DeleteObjectVersion are denied.",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html",
+          "section": "Managing delete markers with Object Lock"
         }
       }
     ],
@@ -1286,6 +1332,30 @@
         "source": {
           "url": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-events-iam-roles.html",
           "section": "Permissions required for EventBridge to access targets using IAM roles"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_secretsmanager_secret.fleetpay_api_key",
+        "fields": [
+          "kms_key_id"
+        ],
+        "reason": "CMK ARN is computed at apply; the FleetPay secret references aws_kms_key.secrets.arn created in the same plan.",
+        "allow_reference": "aws_kms_key.secrets.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html",
+          "section": "Permissions for the KMS key"
+        }
+      },
+      {
+        "address": "module.security_baseline.aws_s3_bucket_server_side_encryption_configuration.forensic",
+        "fields": [
+          "rule"
+        ],
+        "reason": "kms_master_key_id is computed at apply; the forensic bucket encryption rule references aws_kms_key.s3.arn created in the same plan.",
+        "allow_reference": "aws_kms_key.s3.arn",
+        "source": {
+          "url": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html",
+          "section": "Using server-side encryption with AWS KMS keys (SSE-KMS)"
         }
       }
     ]

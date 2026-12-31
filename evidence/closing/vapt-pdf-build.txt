@@ -1,5 +1,5 @@
-# VAPT PDF build evidence (closing)
-# date_utc: 2026-12-31T12:42:36Z
+# VAPT PDF build evidence (closing, updated after final review correction)
+# date_utc: 2026-12-31T14:23:54Z
 # source: docs/vapt/vapt-report.md
 # pdf: docs/vapt/FleetSec-VAPT-Report.pdf
 # script: scripts/build-vapt-pdf.sh
@@ -18,11 +18,11 @@ result: Built: docs/vapt/FleetSec-VAPT-Report.pdf
 exit_code: 0
 
 command: sha256sum docs/vapt/vapt-report.md docs/vapt/FleetSec-VAPT-Report.pdf
-3b8dfb5178c387da80615eb76d00c6c798e2d80ca576112635bf8a2569101b7c *docs/vapt/vapt-report.md
-7a42b9ccf7d52a2a6ccdd69ac6a25f7341a344513d7433a17f12069f871994e0 *docs/vapt/FleetSec-VAPT-Report.pdf
+78f6ad0117d9309b352e509975c3baa048be1b551239fd69feeec6c0023107a1 *docs/vapt/vapt-report.md
+d579034a05ddadae8aa44c97d10cab41b91455cb0b6697e6d29f39e3524f757f *docs/vapt/FleetSec-VAPT-Report.pdf
 
 script_sha256: e82de64ba78428ad60149e65f64c90cfb7b0ef571b0b46c089a130ed2256a3cd
 page_count: 13
 
 docker_flags: --rm --network none; source mounted read-only at /data/vapt-report.md; output at /data/FleetSec-VAPT-Report.pdf; repository compose project not modified; no other containers touched
-reproducibility: two consecutive builds produced identical PDF SHA-256 7a42b9ccf7d52a2a6ccdd69ac6a25f7341a344513d7433a17f12069f871994e0 (the build is deterministic: SOURCE_DATE_EPOCH/FORCE_SOURCE_DATE, pdflatex \pdfinfoomitdate=1 and \pdftrailerid{})
+reproducibility: two consecutive builds produced identical PDF SHA-256 d579034a05ddadae8aa44c97d10cab41b91455cb0b6697e6d29f39e3524f757f (deterministic build: SOURCE_DATE_EPOCH/FORCE_SOURCE_DATE, pdflatex date/trailer settings)

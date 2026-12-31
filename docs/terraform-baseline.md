@@ -53,21 +53,21 @@ Fijado: `required_version = "= 1.17.3"`, `version = "= 6.75.0"`, lockfiles commi
 | Archivo | Recursos |
 |---|---|
 | `modules/security-baseline/kms.tf` | `aws_kms_key.s3`, `aws_kms_key.logs` y `aws_kms_key.alerts` + sus alias; una sola key policy inline en cada `aws_kms_key` (con `Resource: "*"` en todas las declaraciones, semántica de KMS), rotación anual (`enable_key_rotation = true`) y policies con `jsonencode`; la CMK dedicada `alerts` tiene exactamente tres declaraciones (administración y los dos servicios de SNS) y la CMK `logs` conserva sus declaraciones de CloudWatch Logs, roles, CloudTrail, RDS, ECS y WAF sin `cloudwatch.amazonaws.com` ni `events.amazonaws.com` |
-| `modules/security-baseline/iam.tf` | `aws_iam_account_password_policy.main` (14/90/24), `aws_iam_role.flow_logs` + `aws_iam_role_policy.flow_logs` |
-| `modules/security-baseline/s3.tf` | `aws_s3_account_public_access_block.main` (S3.1, CIS 2.1.5; 4 flags), bucket de logs (`object_lock_enabled`), versionado, `aws_s3_bucket_public_access_block.logs` (S3.8, CIS 2.1.5; 4 flags), ownership `BucketOwnerEnforced`, SSE-KMS, lifecycle a Glacier 180 días, Object Lock `COMPLIANCE`, bucket policy |
-| `modules/security-baseline/cloudtrail.tf` | `aws_cloudwatch_log_group.cloudtrail` (CMK `logs`, retención 365 días), `aws_iam_role.cloudtrail_logs` + `aws_iam_role_policy.cloudtrail_logs` (trust `cloudtrail.amazonaws.com` limitado por `aws:SourceAccount` y `aws:SourceArn` del trail; escritura solo sobre el log group y sus log streams) y `aws_cloudtrail.main` multi-región, validación de integridad, CMK `s3`, bucket de logs y entrega a CloudWatch Logs (`cloud_watch_logs_group_arn` con sufijo `:*` y `cloud_watch_logs_role_arn`); sin `event_selector`, `advanced_event_selector` ni `exclude_management_event_sources`, con `include_global_service_events = true` |
+| `modules/security-baseline/iam.tf` | `aws_iam_account_password_policy.main` (14/90/24), `aws_iam_role.flow_logs` + `aws_iam_role_policy.flow_logs`; rol de ejecución ECS con `GetSecretValue` sobre los tres secretos de app y el secreto maestro administrado de RDS, y `kms:Decrypt` sobre `secrets`/`rds` con `ViaService` y `SecretARN` exactos |
+| `modules/security-baseline/s3.tf` | `aws_s3_account_public_access_block.main` (S3.1, CIS 2.1.5; 4 flags), bucket de logs (`object_lock_enabled`), versionado, `aws_s3_bucket_public_access_block.logs` (S3.8, CIS 2.1.5; 4 flags), ownership `BucketOwnerEnforced`, SSE-KMS, lifecycle a Glacier 180 días, Object Lock `COMPLIANCE`, bucket policy; ademas bucket forense dedicado `aws_s3_bucket.forensic` (`${name_prefix}-forensic`) con versionado, PAB, ownership, SSE-KMS con CMK `s3`, lifecycle solo transicion 180d + abort de multipart incompleto a 7d (sin expiracion ni noncurrent), Object Lock `COMPLIANCE` con `forensic_bucket_retention_days` (1..36500) y bucket policy que deniega transporte no TLS y eliminacion de versiones/delete markers (`s3:DeleteObject` y `s3:DeleteObjectVersion`) |
+| `modules/security-baseline/cloudtrail.tf` | `aws_cloudwatch_log_group.cloudtrail` (CMK `logs`, retencion 365 dias), `aws_iam_role.cloudtrail_logs` + `aws_iam_role_policy.cloudtrail_logs` y `aws_cloudtrail.main` multi-region con validacion de integridad, CMK `s3`, bucket de logs, entrega a CloudWatch Logs y dos `advanced_event_selector`: gestion read+write (`eventCategory = Management`, sin `readOnly`) y datos S3 `GetObject` (`AWS::S3::Object`) excluyendo el bucket propio del trail con `resources.ARN NotStartsWith arn:aws:s3:::<logs_bucket>/`; sin `event_selector` ni `exclude_management_event_sources`, con `include_global_service_events = true` |
 | `modules/security-baseline/monitoring.tf` | `aws_sns_topic.security_alerts` cifrado con la CMK dedicada `alerts`, `aws_sns_topic_policy.security_alerts` (administración de la cuenta propietaria; `sns:Publish` solo para `cloudwatch.amazonaws.com` y `events.amazonaws.com`, limitados por `aws:SourceAccount` y `aws:SourceArn`), `aws_sns_topic_subscription.security_alerts_email` (endpoint en `security_alert_email`) y exactamente cuatro `aws_cloudwatch_log_metric_filter` + cuatro `aws_cloudwatch_metric_alarm` con namespace `LogMetrics`, valor `"1"`/default `0`, Sum/300 s/umbral 1/`GreaterThanOrEqualToThreshold`/`notBreaching` y acción al topic de alertas |
 | `modules/security-baseline/config.tf` | `aws_iam_service_linked_role.config` (`config.amazonaws.com`), `aws_config_configuration_recorder.main` (service-linked role `AWSServiceRoleForConfig`; `all_supported = true` e `include_global_resource_types = true`), `aws_config_delivery_channel.main` (bucket de logs, prefijo `config`, CMK `s3`), `aws_config_configuration_recorder_status.main` (`is_enabled = true`) y siete `aws_config_config_rule`: `CLOUD_TRAIL_ENABLED`, `ENCRYPTED_VOLUMES`, `GUARDDUTY_ENABLED_CENTRALIZED`, `S3_BUCKET_PUBLIC_READ_PROHIBITED`, `IAM_PASSWORD_POLICY` (14/90/24 y requisitos de caracteres), `ROOT_ACCOUNT_MFA_ENABLED` e `IAM_ROOT_ACCESS_KEY_CHECK` |
-| `modules/security-baseline/guardduty.tf` | Variable `guardduty_regions` con las 17 regiones comerciales habilitadas por defecto (sin data sources); `aws_guardduty_detector.main` por región (`region = each.key`, `enable = true`, `finding_publishing_frequency = "FIFTEEN_MINUTES"`, sin bloque `datasources`) y `aws_guardduty_detector_feature` `S3_DATA_EVENTS` y `EBS_MALWARE_PROTECTION` en `ENABLED` por región; 16 `aws_cloudwatch_event_rule.guardduty_forward` + `aws_cloudwatch_event_target.guardduty_forward` fuera de us-east-1 hacia el bus por defecto de us-east-1 con un rol compartido `aws_iam_role.guardduty_forward` + `aws_iam_role_policy.guardduty_forward` (trust limitado por `aws:SourceAccount` y los 16 ARN exactos de reglas; permiso solo `events:PutEvents` sobre el ARN exacto del bus por defecto), regla central `aws_cloudwatch_event_rule.guardduty_central` en us-east-1 + `aws_cloudwatch_event_target.guardduty_central` al topic de alertas; sin `aws_cloudwatch_event_bus_policy` |
+| `modules/security-baseline/guardduty.tf` | Variables `guardduty_regions` (17 regiones comerciales por defecto) y `guardduty_opt_in_regions` (opt-in comerciales, default `[]`, validada contra la lista oficial, sin duplicados ni particiones no comerciales ni solape con las 17; sin data sources); `aws_guardduty_detector.main` por region del conjunto combinado (`region = each.key`, `enable = true`, `finding_publishing_frequency = "FIFTEEN_MINUTES"`, sin bloque `datasources`) y `aws_guardduty_detector_feature` `S3_DATA_EVENTS` y `EBS_MALWARE_PROTECTION` en `ENABLED` por region; `aws_cloudwatch_event_rule.guardduty_forward` + `aws_cloudwatch_event_target.guardduty_forward` fuera de us-east-1 (16 con el preset por defecto, mas las opt-in configuradas) hacia el bus por defecto de us-east-1 con un rol compartido `aws_iam_role.guardduty_forward` + `aws_iam_role_policy.guardduty_forward` (trust limitado por `aws:SourceAccount` y los ARN exactos de reglas; permiso solo `events:PutEvents` sobre el ARN exacto del bus por defecto), regla central en us-east-1 + target al topic de alertas; sin `aws_cloudwatch_event_bus_policy` |
 | `modules/security-baseline/securityhub.tf` | `aws_securityhub_account.main` (`enable_default_standards = false`) y `aws_securityhub_standards_subscription` para AWS Foundational Security Best Practices v1.0.0 y CIS AWS Foundations Benchmark v1.4.0 por ARN oficial |
 | `modules/security-baseline/vpc.tf` | VPC, IGW, subredes public/app/data en las AZ de `az_ids`, route tables (sólo la pública tiene ruta a IGW), `aws_default_security_group.default` sin reglas, `aws_network_acl.data` sin reglas (deny all) |
 | `modules/security-baseline/certificates.tf` | Dos `aws_acm_certificate` públicos (visor y origen) con `validation_method = "DNS"` en us-east-1, `aws_route53_record` CNAME de validación en `hosted_zone_id`, `aws_acm_certificate_validation` y `create_before_destroy`; sin comodines, sin data sources y sin registros DNS hacia el ALB |
 | `modules/security-baseline/alb.tf` | `aws_lb` interno en subredes app (`enable_deletion_protection`, `drop_invalid_header_fields`, `xff_header_processing_mode = "preserve"`), listener HTTPS 443 con `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09` y certificado del origen (sin listener HTTP), target group IP/HTTP/8080 con health check `GET /api/v1/health/ready` matcher 200, SG del ALB (entrada solo prefix list de CloudFront 443, salida solo SG de tareas 8080) y regla de entrada del SG de tareas solo desde el SG del ALB 8080 |
-| `modules/security-baseline/ecs.tf` | Además de 4b-1: `aws_ecs_service` FARGATE, `desired_count = 1`, `platform_version = "LATEST"`, `enable_execute_command = false`, deployment 100/0, subredes app con `assign_public_ip = false`, SG de tareas, load balancer al target group 8080 y `health_check_grace_period_seconds = 60`; la task definition agrega solo `TRUSTED_PROXY_NETWORKS` (CIDR de subredes app) y `FORWARDED_HEADERS_LIMIT = 1` |
+| `modules/security-baseline/ecs.tf` | `aws_ecs_service` FARGATE, `desired_count = 1`, `platform_version = "LATEST"`, `enable_execute_command = false`, deployment 100/0, subredes app con `assign_public_ip = false`, SG de tareas, load balancer al target group 8080 y `health_check_grace_period_seconds = 60`; la task definition agrega `TRUSTED_PROXY_NETWORKS`, `FORWARDED_HEADERS_LIMIT = 1` y los secretos `FLEETPAY_API_KEY` (ARN del secreto FleetPay) y `FLEETSEC_DB_CREDENTIALS` (ARN exacto `aws_db_instance.main.master_user_secret[0].secret_arn`); la app sigue en SQLite y no consume la credencial de RDS ni FleetPay en AWS |
 | `modules/security-baseline/flow_logs.tf` | `aws_cloudwatch_log_group.flow_logs` (CMK, retención), `aws_flow_log.cloudwatch` (rol), `aws_flow_log.s3` (sin rol) |
 | `modules/security-baseline/locals.tf` | ARNs determinísticos desde `account_id`, `aws_region` y `name_prefix` para que las policies queden conocidas en el plan |
-| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 97 pruebas con `mock_provider "aws"` (sin credenciales): cada control de 4a–4c, la declaración DescribeKey de CloudTrail con `Resource: "*"` (semántica de key policy de KMS), asociaciones de capa, tablas app/data sin rutas, NACL de data exacta, SG por defecto sin reglas, las declaraciones KMS de `logs`, `alerts` y las existentes, la CMK dedicada `alerts` (exactamente tres declaraciones, rotación, alias y topic), topic policy, CloudTrail→CloudWatch Logs y rol, cuatro filtros y cuatro alarmas con patrones exactos, Config (recorder, delivery channel, reglas y parámetros), GuardDuty por región y features, reglas de reenvío/central/rol de EventBridge, estándares de Security Hub y cada validación de variable |
-| `infra/staging/` | raíz de staging que llama al módulo; sin backend ni data sources; `infra/staging/tests/guardduty_regions.tftest.hcl` agrega 5 pruebas de la validación de `guardduty_regions` en la raíz (acepta las 17 en cualquier orden; rechaza `[us-east-1]`, una lista de 16, un duplicado y una región no autorizada) |
+| `modules/security-baseline/tests/security_baseline.tftest.hcl` | 109 pruebas con `mock_provider "aws"` (sin credenciales): cada control de 4a–4c mas A1–A5 (secretos RDS/FleetPay en task definition e IAM con condiciones exactas, forensic bucket con Object Lock/politica/lifecycle sin expiracion, salidas exactas, selectores avanzados de CloudTrail con cobertura de gestion y exclusion del bucket del trail, GuardDuty con region opt-in incluida, y rechazos de variables forenses/opt-in) |
+| `infra/staging/` | raíz de staging que llama al módulo; sin backend ni data sources; `infra/staging/tests/guardduty_regions.tftest.hcl` tiene 15 pruebas: 5 de `guardduty_regions`, aceptacion de una region opt-in y de los outputs forenses, y rechazos de retencion forense invalida, opt-in duplicado/invalido/particion/no comercial/solape |
 
 ## Matriz CMK → consumidores → condiciones
 
@@ -175,18 +175,49 @@ Decisiones asociadas:
   `logs:PutLogEvents` sobre el ARN exacto del log group y `:log-stream:*` de ese mismo log group
   (fuente: `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/send-cloudtrail-events-to-cloudwatch-logs.html`
   y `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-required-policy-for-cloudwatch-logs.html`).
-  El trail conserva `include_global_service_events = true` (valor por defecto del trail para todos
-  los eventos de administración de lectura y escritura, incluidos servicios globales), no declara
-  `event_selector` ni `advanced_event_selector` y no declara `exclude_management_event_sources`, por
-  lo que no excluye `kms.amazonaws.com` ni ningún otro origen. `terraform test` aserta estos
-  contratos, la ausencia de selectores/exclusiones y que las declaraciones existentes de la key
-  policy siguen intactas.
+  El trail conserva `include_global_service_events = true` (todos los eventos de administración,
+  incluidos servicios globales), declara dos `advanced_event_selector` y no declara
+  `event_selector` ni `exclude_management_event_sources`: (1) gestión read+write con
+  `eventCategory = Management` y sin selector `readOnly` (la guía oficial de CloudTrail documenta que
+  omitir `readOnly` captura lectura y escritura); (2) datos S3 `eventCategory = Data`,
+  `resources.type = AWS::S3::Object`, `eventName = GetObject` y `resources.ARN NotStartsWith`
+  `arn:aws:s3:::<logs_bucket>/` (ARN exacto del bucket del trail con barra final), que excluye el
+  bucket propio del trail. Fuente: *Logging data events with CloudTrail* y *Logging management
+  events* (`https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-data-events-with-cloudtrail.html`,
+  `https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-management-events-with-cloudtrail.html`,
+  consultadas el 2026-12-31). La telemetría de CloudTrail está modelada y validada en IaC; no se
+  afirma que se esté recibiendo en AWS (sin cuenta ni apply). `terraform test` aserta ambos
+  selectores y la exclusión del bucket; la key policy existente sigue intacta.
+
+## Bucket forense dedicado (A3)
+
+- `aws_s3_bucket.forensic` (`fleetsec-staging-forensic`): versionado `Enabled`, Object Lock
+  `COMPLIANCE` con retención por defecto `forensic_bucket_retention_days` (variable validada: entero
+  entre 1 y 36500 días; máximo documentado de AWS Object Lock de 100 años/36500 días:
+  `https://docs.aws.amazon.com/AmazonS3/latest/API/API_DefaultRetention.html` y
+  `https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html#object-lock-managing-retention-limits`),
+  SSE-KMS con la CMK `s3` (`bucket_key_enabled = false`), Block Public Access (4 flags),
+  ownership `BucketOwnerEnforced`. El valor por defecto 365 días es una **configuración operativa
+  configurable, no un periodo legal**.
+- Bucket policy: `DenyForensicInsecureTransport` deniega `s3:*` cuando
+  `aws:SecureTransport = false`; `DenyForensicVersionDeletion` deniega `s3:DeleteObject` y
+  `s3:DeleteObjectVersion` sobre el bucket y sus objetos, bloqueando delete markers y eliminación
+  de versiones (fuentes: ejemplo HTTPS-only de S3 y `object-lock-managing.html` sección
+  *Managing delete markers with Object Lock*). Sin lifecycle de expiración ni
+  `noncurrent_version_expiration`: solo transición a `GLACIER` a 180 días y
+  `abort_incomplete_multipart_upload` a 7 días (no elimina versiones completas/bloqueadas).
+- Salidas exactas en módulo y `infra/staging`: `forensic_bucket_name` y
+  `forensic_bucket_retention_days`. El playbook debe obtenerlas de estos outputs y verificar la
+  configuración antes de copiar evidencia.
 
 ## RDS PostgreSQL (4b-1)
 
-RDS se crea porque la ficha lo exige; la aplicación sigue en SQLite y **no hay consumidor de aplicación**:
-ninguna tarea ECS lee el secreto maestro de RDS. La NACL de data sigue sin reglas (deny all) y el SG de
-RDS (`aws_security_group.rds`) no tiene reglas de entrada ni de salida.
+RDS se crea porque la ficha lo exige; **la aplicación hoy usa SQLite y no consume la credencial de
+RDS**. La task definition referencia el ARN del secreto maestro administrado
+(`aws_db_instance.main.master_user_secret[0].secret_arn` como `FLEETSEC_DB_CREDENTIALS`) y el rol de
+ejecución ECS puede leerlo con condiciones exactas, pero ninguna ruta de aplicación lo usa: la NACL
+de data sigue sin reglas (deny all) y el SG de RDS (`aws_security_group.rds`) no tiene reglas de
+entrada ni de salida.
 
 - Motor `postgres`, versión `18.7`, grupo de parámetros `postgres18` con `rds.force_ssl=1`,
   `log_connections=1` y `log_statement=ddl`. `log_statement=ddl` es registro mínimo de sentencias, **no**
@@ -208,7 +239,11 @@ RDS (`aws_security_group.rds`) no tiene reglas de entrada ni de salida.
 - Secreto maestro administrado: `manage_master_user_password = true` y
   `master_user_secret_kms_key_id = aws_kms_key.rds.arn`; `aws_secretsmanager_secret_rotation.rds_master`
   sobre `aws_db_instance.main.master_user_secret[0].secret_arn` con `automatically_after_days = 30` y sin
-  `rotation_lambda_arn`.
+  `rotation_lambda_arn`. La task definition referencia el ARN exacto
+  (`aws_db_instance.main.master_user_secret[0].secret_arn`) en `FLEETSEC_DB_CREDENTIALS`; el rol de
+  ejecución recibe `secretsmanager:GetSecretValue` solo sobre ese ARN y `kms:Decrypt` sobre la CMK
+  `rds` con `kms:ViaService = secretsmanager.us-east-1.amazonaws.com` y
+  `kms:EncryptionContext:SecretARN` igual al ARN exacto del secreto; el rol de tarea no cambia.
 - Database Insights en modo Standard: `database_insights_mode = "standard"`,
   `performance_insights_enabled = true`, `performance_insights_kms_key_id = aws_kms_key.rds.arn` y
   retención por defecto de 7 días (`performance_insights_retention_period = 7`). Fuente: *Turning on the
@@ -234,31 +269,38 @@ RDS (`aws_security_group.rds`) no tiene reglas de entrada ni de salida.
   ARN completo del recurso (`arn:aws:rds:<region>:<cuenta>:db:<dbname>`) y `aws:SourceAccount` con
   la misma cuenta. `rds_log_group_and_monitoring_role` en `security_baseline.tftest.hcl` aserta el
   principal, los operadores `StringEquals`/`ArnEquals` y los valores exactos de ambas condiciones.
-- CMK `rds` (creada en el commit de RDS, su primer consumidor): rotación anual y key policy con una
-  sola declaración `KeyAdministration4b` (`Principal` raíz de la cuenta, `Action kms:*`, `Resource
-  "*"`, sin `Principal AWS "*"`). Es la política por defecto documentada por AWS KMS: la raíz con
-  `kms:*` **delega** la administración en políticas IAM y no restringe por sí sola el uso de la
-  clave. La restricción efectiva (`kms:ViaService rds.<region>.amazonaws.com`, `kms:CreateGrant` y
-  `kms:DescribeKey`) corresponde a las políticas IAM de los principales que crean o usan recursos
-  RDS; este módulo no crea un consumidor de aplicación para RDS. Fuentes: *AWS KMS Developer Guide —
-  Default key policy* (`https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html`)
-  y *Amazon RDS User Guide — AWS KMS key management*
-  (`https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html`). No se
-  mantiene una declaración raíz con `kms:ViaService`: duplicaba `kms:*` y no aplicaba una restricción
-  real.
+- CMK `rds`: rotación anual y key policy con una sola declaración `KeyAdministration4b`
+  (`Principal` raíz de la cuenta, `Action kms:*`, `Resource "*"`, sin `Principal AWS "*"`).
+  **No requiere cambio de key policy para el secreto maestro gestionado por RDS:** la guía oficial
+  *Password management with Amazon RDS and AWS Secrets Manager* (consultada el 2026-12-31,
+  `https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html`) exige al
+  principal que crea/modifica/restaura `kms:DescribeKey`, `secretsmanager:CreateSecret`,
+  `secretsmanager:TagResource` y, para la CMK, `kms:Decrypt`, `kms:GenerateDataKey` y
+  `kms:CreateGrant` en sus políticas IAM; no exige una declaración del principal de servicio
+  `rds.amazonaws.com` en la key policy. La key policy raíz con `kms:*` delega en IAM (AWS KMS
+  Developer Guide, *Default key policy*,
+  `https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html`), por lo que se
+  mantiene sin cambios. La restricción efectiva de lectura del secreto por la tarea está en la
+  política IAM del rol de ejecución ECS (`AllowReadRdsMasterSecret` y
+  `AllowDecryptRdsMasterSecretCmk`), con las condiciones exactas de Secrets Manager
+  (`https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-authz`).
 - Key policy de la CMK `logs`: declaración `AllowCloudWatchLogsRds` propia para el log group de RDS con
   `ArnEquals kms:EncryptionContext:aws:logs:arn` exacto de ese log group (una declaración por log group).
   Fuente: `https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions-lg`.
 
 ## Secretos de la aplicación (4b-1)
 
-Terraform crea `aws_secretsmanager_secret.jwt_signing_key` y
-`aws_secretsmanager_secret.auth_account_hmac_key` (`fleetsec-staging-jwt-signing-key` y
-`fleetsec-staging-auth-account-hmac-key`) cifrados con la CMK `secrets`, **sin
+Terraform crea `aws_secretsmanager_secret.jwt_signing_key`,
+`aws_secretsmanager_secret.auth_account_hmac_key` y `aws_secretsmanager_secret.fleetpay_api_key`
+(`fleetsec-staging-jwt-signing-key`, `fleetsec-staging-auth-account-hmac-key` y
+`fleetsec-staging-fleetpay-api-key`) cifrados con la CMK `secrets`, **sin valor ni
 `aws_secretsmanager_secret_version`**: ningún valor existe en Terraform, en el plan, en el state ni en
 Git. Sin versión los secretos no son utilizables; antes de un primer arranque real los valores de
-`JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` se cargan fuera de banda con un procedimiento controlado
-(`docs/secrets-policy.md`) y nunca entran al repositorio.
+`JWT_SIGNING_KEY`, `AUTH_ACCOUNT_HMAC_KEY` y `FLEETPAY_API_KEY` se cargan fuera de banda con un
+procedimiento controlado (paso de aprovisionamiento fuera de Terraform, `docs/secrets-policy.md`) y
+nunca entran al repositorio. La task definition referencia `FLEETPAY_API_KEY` al ARN de
+`aws_secretsmanager_secret.fleetpay_api_key` y **no se declara que la app consuma FleetPay en AWS**
+(la app usa SQLite y no tiene cliente FleetPay desplegado en este baseline).
 
 - CMK `secrets` (creada en el commit de los secretos, su primer consumidor): rotación anual y key
   policy con una sola declaración `KeyAdministration4b` (`Principal` raíz, `Action kms:*`,
@@ -266,8 +308,8 @@ Git. Sin versión los secretos no son utilizables; antes de un primer arranque r
   la administración en IAM y no restringe por sí sola el uso. La restricción efectiva está en la
   política IAM del rol de ejecución ECS (`AllowDecryptAppSecretsCmk`): `kms:Decrypt` con
   `StringEquals kms:ViaService = secretsmanager.us-east-1.amazonaws.com` y
-  `kms:EncryptionContext:SecretARN` exactamente los dos secretos de la app (ver sección IAM de
-  4b-1). Fuentes: *AWS KMS Developer Guide — Default key policy*
+  `kms:EncryptionContext:SecretARN` exactamente los tres secretos de la app (JWT, HMAC y FleetPay;
+  el secreto maestro de RDS usa la CMK `rds` con su propia declaración). Fuentes: *AWS KMS Developer Guide — Default key policy*
   (`https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html`) y *Secret
   encryption and decryption in AWS Secrets Manager → Permissions for the KMS key*
   (`https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-authz`).
@@ -277,8 +319,10 @@ Git. Sin versión los secretos no son utilizables; antes de un primer arranque r
   `AUTH_ACCOUNT_HMAC_KEY` cambia los hashes de cuenta y rotar `JWT_SIGNING_KEY` invalida las sesiones
   activas; la rotación automática requiere soporte de versiones de clave en la aplicación (pendiente en
   backlog). Mientras tanto la rotación es manual, con el procedimiento de `docs/secrets-policy.md`.
-- Skip inline `CKV2_AWS_57` en los dos secretos, con razón, fecha, responsable y referencia
-  (ver tabla de skips).
+  El secreto FleetPay sigue el mismo patrón sin valor/versión y con rotación manual; su carga es un
+  paso fuera de Terraform.
+- Skip inline `CKV2_AWS_57` en los tres secretos de la app (JWT, HMAC y FleetPay), con razón, fecha,
+  responsable y referencia (ver tabla de skips).
 
 ## ECR (4b-1)
 
@@ -386,14 +430,20 @@ clústeres de la cuenta).
   - `AllowEcsTaskLogWrites`: `logs:CreateLogStream`, `logs:PutLogEvents` sobre el log group de la tarea
     y su sufijo de streams (`{ecs_task_log_group_arn}` y `{ecs_task_log_group_arn}:*`, excepción
     `iam-ecs-log-streams` con `expected_uses = 1`).
-  - `AllowReadAppSecrets`: `secretsmanager:GetSecretValue` solo sobre los ARN de los dos secretos de la
-    app (por referencia a `aws_secretsmanager_secret.*.arn`).
+  - `AllowReadAppSecrets`: `secretsmanager:GetSecretValue` solo sobre los ARN de los tres secretos de
+    la app (JWT, HMAC y FleetPay, por referencia a `aws_secretsmanager_secret.*.arn`).
   - `AllowDecryptAppSecretsCmk`: `kms:Decrypt` sobre la CMK `secrets` con `StringEquals
     kms:ViaService = secretsmanager.us-east-1.amazonaws.com` y
-    `kms:EncryptionContext:SecretARN` exactamente los ARN de los dos secretos de la app (fuente:
+    `kms:EncryptionContext:SecretARN` exactamente los ARN de los tres secretos de la app (fuente:
     *Secret encryption and decryption in AWS Secrets Manager → Secrets Manager encryption context*,
     `https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-encryption-context`).
-    Sin permisos sobre otras CMK ni otros secretos y **sin acceso al secreto maestro de RDS**.
+  - `AllowReadRdsMasterSecret`: `secretsmanager:GetSecretValue` solo sobre el ARN exacto del secreto
+    maestro gestionado por RDS (`aws_secretsmanager_secret_rotation.rds_master` usa el mismo ARN).
+  - `AllowDecryptRdsMasterSecretCmk`: `kms:Decrypt` sobre la CMK `rds` con `StringEquals
+    kms:ViaService = secretsmanager.us-east-1.amazonaws.com` y
+    `kms:EncryptionContext:SecretARN` igual al ARN exacto del secreto maestro de RDS.
+    El rol de ejecución no tiene permisos sobre otras CMK ni otros secretos; el **rol de tarea
+    permanece sin cambios** (solo DynamoDB).
 - **Rol de tarea** (`fleetsec-staging-ecs-task`): una sola declaración con `dynamodb:GetItem`,
   `dynamodb:PutItem` y `dynamodb:DeleteItem` sobre el ARN de la tabla (las escrituras condicionales de
   `DynamoDbRateLimitStore` usan `PutItem`/`DeleteItem` con `ConditionExpression`). Nada más: el uso de
@@ -448,8 +498,10 @@ Sin servicio ECS en este PR: el servicio, su `platform_version`, el target group
     (`RATE_LIMIT_STORE=dynamodb`, `DYNAMODB_TABLE=fleetsec-staging-rate-limits`, `AWS_REGION=us-east-1`,
     `FLEETSEC_DB=/app/data/fleetsec.db`); **ninguna** variable del laboratorio local
     (`DYNAMODB_SERVICE_URL`, `*_URL`, `DIAG_ALLOWED_HOSTS`, hosts `*-sim`, etc.);
-  - `secrets`: `JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` con `valueFrom` al ARN del recurso
-    `aws_secretsmanager_secret.*.arn` (sin valores);
+  - `secrets`: `JWT_SIGNING_KEY`, `AUTH_ACCOUNT_HMAC_KEY` y `FLEETPAY_API_KEY` con `valueFrom` al
+    ARN de `aws_secretsmanager_secret.*.arn`, y `FLEETSEC_DB_CREDENTIALS` con `valueFrom` exacto a
+    `aws_db_instance.main.master_user_secret[0].secret_arn` (sin valores); la app hoy usa SQLite y
+    no consume la credencial de RDS ni FleetPay en AWS;
   - `mountPoints`: `app-data` en `/app/data` (SQLite) y `tmp` en `/tmp` (temporales de .NET), ambos
     escribibles;
   - `logConfiguration` `awslogs` al log group cifrado `/{prefix}/ecs/app`.
@@ -791,12 +843,16 @@ reglas de SG sueltas, `security_group_id`, `referenced_security_group_id` y `pre
 o el `prefix_list_id` exactos del gateway endpoint. `managed_policy_arns` ausente en los roles de
 monitoreo de RDS y de ECS (políticas adjuntas o inline por recursos propios). La política
 `ecs_execution_secrets` es desconocida en el plan porque contiene los ARN calculados de los
-dos secretos y de la CMK `secrets`, y solo se tolera con la referencia exacta a
+secretos y de las CMK `secrets`/`rds`, y se tolera con la referencia exacta base a
 `aws_secretsmanager_secret.jwt_signing_key.arn`, `aws_secretsmanager_secret.auth_account_hmac_key.arn`
-y `aws_kms_key.secrets.arn`. En la task definition, `execution_role_arn`, `task_role_arn` y
-`container_definitions` se toleran con la referencia exacta a `aws_iam_role.ecs_execution.arn`,
-`aws_iam_role.ecs_task.arn` y los dos secretos de la app; los log groups de ECS con
-`aws_kms_key.logs.arn`.
+y `aws_kms_key.secrets.arn` (la política incluye además `fleetpay_api_key` y el secreto maestro de
+RDS con su CMK, asertados por `terraform test`). En la task definition, `execution_role_arn`,
+`task_role_arn` y `container_definitions` se toleran con la referencia exacta a
+`aws_iam_role.ecs_execution.arn`, `aws_iam_role.ecs_task.arn` y los secretos de la app; los log
+groups de ECS con `aws_kms_key.logs.arn`. La corrección final agrega dos tolerancias estrictas
+nuevas (`aws_secretsmanager_secret.fleetpay_api_key.kms_key_id` y
+`aws_s3_bucket_server_side_encryption_configuration.forensic.rule`) y dos excepciones de wildcard
+del bucket forense (`s3-forensic-deny-insecure-transport` y `s3-forensic-deny-version-deletion`).
 
 El 4b-2b agrega solo dos tolerancias nuevas, ambas de `kms_key_id` en los log groups de WAF
 (`aws_cloudwatch_log_group.waf_cloudfront` y `aws_cloudwatch_log_group.waf_alb`) con referencia
@@ -999,8 +1055,8 @@ llegando al origen y **no es una sanitización de otros logs**.
 | `aws_cloudwatch_log_group.waf_cloudfront` | `kms_key_id` | `aws_kms_key.logs.arn` | ARN de CMK calculado al aplicar; el log group de WAF referencia la CMK de logs del mismo plan | `encrypt-log-data-kms.html` (Encrypt log data in CloudWatch Logs using AWS KMS) |
 | `aws_cloudwatch_log_group.waf_alb` | `kms_key_id` | `aws_kms_key.logs.arn` | ARN de CMK calculado al aplicar; el log group de WAF referencia la CMK de logs del mismo plan | `encrypt-log-data-kms.html` (Encrypt log data in CloudWatch Logs using AWS KMS) |
 
-- **Checkov 3.4.17:** 218 recursos reales (109 por raíz: `modules/security-baseline` e
-  `infra/staging`), 0 findings; **seis skips nuevos** autorizados en `aws_cloudfront_distribution`,
+- **Checkov 3.4.17:** 314 recursos evaluados (157 por raíz: `modules/security-baseline` e
+  `infra/staging`), 0 failed y 18 skipped por raíz; los skips nuevos de la corrección final están
   listados en la tabla de skips con razón, fecha, responsable y referencia. Ningún otro skip.
 
 ## 4c — Monitoreo y cumplimiento (PR 4c)
@@ -1109,18 +1165,22 @@ llegando al origen y **no es una sanitización de otros logs**.
 
 ### GuardDuty y EventBridge HIGH+
 
-- Variable `guardduty_regions` con la lista explícita y validada de las 17 regiones comerciales
-  habilitadas por defecto: `ap-northeast-1`, `ap-northeast-2`, `ap-northeast-3`, `ap-south-1`,
-  `ap-southeast-1`, `ap-southeast-2`, `ca-central-1`, `eu-central-1`, `eu-north-1`, `eu-west-1`,
-  `eu-west-2`, `eu-west-3`, `sa-east-1`, `us-east-1`, `us-east-2`, `us-west-1`, `us-west-2`. La
-  lista se contrastó con la tabla oficial de regiones
-  (`https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html`, consultada
-  el 2026-12-29): coincide exactamente con las regiones de opt-in status *Not required*; las
-  regiones opt-in *Required* quedan fuera. Validación en módulo y raíz: exige exactamente el
-  conjunto de las 17 regiones comerciales habilitadas por defecto (17 elementos, sin duplicados, sin
-  regiones ajenas y sin faltantes), comparado como conjunto independientemente del orden. Pruebas
-  en módulo y raíz: acepta las 17 en cualquier orden y rechaza `[us-east-1]`, una lista de 16, una
-  lista con un duplicado y una con una región no autorizada. Sin data sources.
+- Variables `guardduty_regions` (17 regiones comerciales habilitadas por defecto: `ap-northeast-1`,
+  `ap-northeast-2`, `ap-northeast-3`, `ap-south-1`, `ap-southeast-1`, `ap-southeast-2`,
+  `ca-central-1`, `eu-central-1`, `eu-north-1`, `eu-west-1`, `eu-west-2`, `eu-west-3`,
+  `sa-east-1`, `us-east-1`, `us-east-2`, `us-west-1`, `us-west-2`) y `guardduty_opt_in_regions`
+  (default `[]`; opt-in comerciales oficiales: `af-south-1`, `ap-east-1`, `ap-east-2`,
+  `ap-south-2`, `ap-southeast-3`, `ap-southeast-4`, `ap-southeast-5`, `ap-southeast-6`,
+  `ap-southeast-7`, `ca-west-1`, `eu-central-2`, `eu-south-1`, `eu-south-2`, `il-central-1`,
+  `me-central-1`, `me-south-1`, `mx-central-1`). La lista oficial se consultó el 2026-12-31 en
+  `https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html`. Validaciones en
+  módulo y raíz: las 17 por defecto siguen siendo exactamente obligatorias; `guardduty_opt_in_regions`
+  rechaza duplicados, regiones inválidas, particiones no comerciales (`cn-*`, `us-gov-*`) y solape
+  con las 17 por defecto. **No se consulta el estado real de la cuenta (sin data sources): la lista
+  debe reflejar las regiones opt-in habilitadas en la cuenta antes de desplegar y el estado actual
+  de la cuenta no fue consultado.** Los detectores, features y reglas de reenvío usan el conjunto
+  combinado local (`guardduty_all_regions`). Pruebas en módulo y raíz: aceptan las 17 en cualquier
+  orden, aceptan una región opt-in y rechazan los casos inválidos/duplicados/particiones/solape.
 - Evidencia oficial de disponibilidad de GuardDuty en las 17 regiones:
   `https://docs.aws.amazon.com/general/latest/gr/guardduty.html` (endpoints de GuardDuty en las 17
   regiones), `https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_regions.html` (sin
@@ -1139,7 +1199,7 @@ llegando al origen y **no es una sanitización de otros logs**.
 - **Costo potencial:** S3 Protection, Malware Protection for EC2 y los snapshots EBS pueden generar
   cargos; no hay estimación verificada sin cuenta real y cualquier activación real requiere
   estimación y aprobación. Referencia: `https://docs.aws.amazon.com/guardduty/latest/ug/guardduty-pricing.html`.
-- **EventBridge HIGH+:** en las 16 regiones distintas de us-east-1 existe una regla
+- **EventBridge HIGH+:** en las regiones del conjunto combinado distintas de us-east-1 (16 con el preset por defecto, mas las opt-in configuradas) existe una regla
   `aws_cloudwatch_event_rule.guardduty_forward` (`region = each.key`, nombre
   `<prefijo>-guardduty-high-forward`) con patrón `source = ["aws.guardduty"]`,
   `detail-type = ["GuardDuty Finding"]` y `detail.severity[0].numeric = [">=", 7]`, y un target al
@@ -1206,18 +1266,25 @@ llegando al origen y **no es una sanitización de otros logs**.
   (`events.amazonaws.com`, `sts:AssumeRole`, `aws:SourceAccount` exacto y la lista exacta de los 16
   ARN, sin comodines ni condiciones extra); cualquier otro ARN de región distinta sigue fallando con
   `ARN_CONDITION_MISMATCH`.
-- `terraform test`: 97/97 pruebas en `modules/security-baseline` (incluye la CMK dedicada `alerts`
-  con exactamente tres declaraciones, rotación y alias, el topic cifrado con esa CMK, la CMK de logs
-  sin `cloudwatch.amazonaws.com` ni `events.amazonaws.com` y con el resto intacto, y las
-  validaciones de `guardduty_regions` con los casos de conjunto exacto) y 5/5 pruebas en
-  `infra/staging` para la validación de `guardduty_regions` de la raíz. `test_terraform_controls.py`
-  agrega controles estáticos de exactamente cuatro filtros y cuatro alarmas, ausencia de
-  selectores/exclusiones en CloudTrail, retiro de `CKV2_AWS_10`, permanencia de `CKV_AWS_252` y
-  ausencia de `aws_cloudwatch_event_bus_policy` y de `datasources` deprecado en GuardDuty.
+- **Correcciones finales T1 (A1–A5):** plan offline real de **235 recursos**, gate limpio (0 findings,
+  0 errors, **105 casos de fixture** incluido el HCL `port-variable`); adiciones estrictas de la
+  política: 2 excepciones de wildcard del bucket forense (`s3-forensic-deny-insecure-transport` y
+  `s3-forensic-deny-version-deletion`) y 2 tolerancias (`aws_secretsmanager_secret.fleetpay_api_key.kms_key_id`,
+  `aws_s3_bucket_server_side_encryption_configuration.forensic.rule`), con razón y fuente oficial.
+  `terraform test`: **109/109** en `modules/security-baseline` y **15/15** en `infra/staging`;
+  `test_terraform_controls.py` actualizado (selectores avanzados de CloudTrail, secretos/bucket sin
+  valores, outputs forenses). Checkov 3.4.17: **0 failed** en `modules/security-baseline` e
+  `infra/staging` (`157` recursos y `18` skipped por raíz; sin skips nuevos no justificados).
+- `terraform test`: 97/97 pruebas base de 4c en `modules/security-baseline` y 5/5 base en
+  `infra/staging` (ampliadas a 109/15 arriba). `test_terraform_controls.py` agrega controles
+  estáticos de exactamente cuatro filtros y cuatro alarmas, selectores avanzados de CloudTrail,
+  retiro de `CKV2_AWS_10`, permanencia de `CKV_AWS_252` y ausencia de `aws_cloudwatch_event_bus_policy`
+  y de `datasources` deprecado en GuardDuty.
 - Checkov 3.4.17 sin findings (0 failed) en `modules/security-baseline` e `infra/staging`; el
   inventario de skips actualizado está abajo. `CKV2_AWS_10` se retiró; `CKV_AWS_252` se mantiene
-  como excepción aceptada; el único skip nuevo autorizado es `CKV2_AWS_3` en
-  `aws_guardduty_detector`.
+  como excepción aceptada; los skips nuevos autorizados de esta corrección son `CKV2_AWS_57` en
+  `aws_secretsmanager_secret.fleetpay_api_key` y los tres del bucket forense (`CKV_AWS_18`,
+  `CKV_AWS_144`, `CKV2_AWS_62`).
 
 ## Reglas del gate sobre `plan.json` (`terraform_gate.py`)
 
@@ -1354,6 +1421,10 @@ key policy (`WILDCARD_NOT_ALLOWED`) y `Resource "*"` en una política IAM (`WILD
 | `CKV2_AWS_3` | `aws_guardduty_detector.main` (una directiva inline en el bloque; cubre sus 17 instancias) | no aplicable (no es un falso positivo): Checkov 3.4.17 (`GuardDutyIsEnabled.json`) exige conexión desde cada `aws_guardduty_detector` a `aws_guardduty_organization_configuration` con `auto_enable` o `auto_enable_organization_members` `ALL`/`NEW`, que solo existe con AWS Organizations; el proyecto es de cuenta única sin Organizations (ADR-0003). La habilitación real de GuardDuty en las 17 regiones la prueban `terraform test` (`enable = true` y sus features por región). Responsable Kevin Avilez, 2026-12-30. Referencia: `docs/adr/0003-single-account-no-organizations.md`; definición del check `checkov/terraform/checks/graph_checks/aws/GuardDutyIsEnabled.json`; `docs/terraform-baseline.md` 4c | no aplica (cuenta única sin Organizations) |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.jwt_signing_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
 | `CKV2_AWS_57` | `aws_secretsmanager_secret.auth_account_hmac_key` | aceptación de riesgo (no falso positivo): secreto sin versión en Terraform y rotación automática pendiente de soporte de versiones de clave en la app; rotación manual documentada. Responsable Kevin Avilez, 2026-12-28 | retiro con rotación automática en backlog |
+| `CKV2_AWS_57` | `aws_secretsmanager_secret.fleetpay_api_key` | aceptación de riesgo (no falso positivo): secreto FleetPay sin valor ni versión en Terraform y rotación manual pendiente de soporte de versiones de clave; la app no consume FleetPay en AWS en este baseline. Responsable Kevin Avilez, 2026-12-31. Referencia: `docs/secrets-policy.md` sección 4; `docs/terraform-baseline.md` | retiro con rotación automática en backlog |
+| `CKV_AWS_18` | `aws_s3_bucket.forensic` | bucket forense dedicado; el access logging de S3 exigiría otro bucket y queda fuera de esta corrección | fuera de alcance |
+| `CKV_AWS_144` | `aws_s3_bucket.forensic` | arquitectura de cuenta única y región única (us-east-1); replicación cross-region no es parte del bucket forense | fuera de alcance |
+| `CKV2_AWS_62` | `aws_s3_bucket.forensic` | el bucket forense recibe copias manuales/snapshots; las notificaciones de eventos S3 no son parte de esta corrección | fuera de alcance |
 | `CKV_AWS_91` | `aws_lb.main` | aceptación de riesgo (no falso positivo): no se habilitan access logs del ALB para no almacenar URIs con datos personales (Ley 1581) y porque la ficha no los exige; el logging del WAF (4b-2b) da telemetría de seguridad pero no reemplaza los datos operativos del ALB, que quedan como riesgo residual. Responsable Kevin Avilez, aprobado 2026-12-29. Referencia: `docs/security-pipeline.md` B4-13; Ley 1581 de 2012 | retro con access logs filtrados/redactados o cuando la ficha lo exija (B4-13 abierto como riesgo residual; access logs en Próximos Pasos, no 4b-2b) |
 | `CKV_AWS_86` | `aws_cloudfront_distribution.main` | aceptación de riesgo (no falso positivo): sin access logs de CloudFront para no almacenar URIs con datos personales (Ley 1581); control distinto de `CKV_AWS_91` (ALB) con la misma razón de datos personales; el logging del WAF es telemetría de seguridad y no reemplaza los access logs operativos de CloudFront (riesgo residual). Responsable Kevin Avilez, 2026-12-29. Referencia: `docs/security-pipeline.md` B4-13 y B4-20; Ley 1581 de 2012 | B4-13 abierto como riesgo residual; access logs de CloudFront en Próximos Pasos |
 | `CKV_AWS_374` | `aws_cloudfront_distribution.main` | decisión de diseño (no falso positivo): la geo se aplica en el web ACL de CloudFront (CO/PE/US) para admitir excepciones temporales por IP; la restricción de CloudFront se declara explícitamente `restriction_type = "none"`. Responsable Kevin Avilez, 2026-12-29. Referencia: `docs/terraform-baseline.md` 4b-2b; `docs/security-pipeline.md` B4-20 | no aplica (la geo vive en el WAF) |
@@ -1369,8 +1440,10 @@ la tabla. En 4c **se retiró `CKV2_AWS_10`** (CloudTrail ya entrega a CloudWatch
 rol y CMK), `CKV_AWS_252` se mantiene como excepción aceptada con la razón nueva y **se agregó un
 único skip nuevo autorizado, `CKV2_AWS_3`**, en el bloque `aws_guardduty_detector` (una directiva
 inline que cubre sus 17 instancias; no aplica en cuenta única sin Organizations, ADR-0003). En
-total quedan 14 directivas de skip inline vigentes (CKV2_AWS_3 cuenta 17 instancias en el resumen de
-Checkov: 30 skipped por raíz); ningún otro skip nuevo.
+total quedan **18 directivas de skip inline vigentes**: las 14 anteriores más `CKV2_AWS_57` en
+`aws_secretsmanager_secret.fleetpay_api_key` y `CKV_AWS_18`, `CKV_AWS_144` y `CKV2_AWS_62` en
+`aws_s3_bucket.forensic`. Checkov 3.4.17 reportó 18 skipped por raíz (0 failed) en la verificación
+local; ningún otro skip nuevo.
 
 Nota de comportamiento verificado con Checkov 3.4.17: los comentarios `#checkov:skip` en Terraform
 sólo aplican cuando están **dentro** del bloque del recurso (antes del primer atributo); colocados

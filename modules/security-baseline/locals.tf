@@ -1,8 +1,9 @@
 locals {
-  logs_bucket_name    = "${var.name_prefix}-logs"
-  flow_log_group_name = "/${var.name_prefix}/vpc-flow-logs"
-  trail_name          = "${var.name_prefix}-trail"
-  flow_logs_role_name = "${var.name_prefix}-vpc-flow-logs"
+  logs_bucket_name     = "${var.name_prefix}-logs"
+  forensic_bucket_name = "${var.name_prefix}-forensic"
+  flow_log_group_name  = "/${var.name_prefix}/vpc-flow-logs"
+  trail_name           = "${var.name_prefix}-trail"
+  flow_logs_role_name  = "${var.name_prefix}-vpc-flow-logs"
 
   rds_identifier           = "${var.name_prefix}-pg"
   rds_parameter_group_name = "${var.name_prefix}-postgres18"
@@ -13,8 +14,9 @@ locals {
   # Built from validated inputs to avoid a dependency cycle with the DB instance role reference.
   rds_instance_arn = "arn:aws:rds:${var.aws_region}:${var.account_id}:db:${local.rds_identifier}"
 
-  jwt_secret_name  = "${var.name_prefix}-jwt-signing-key"
-  hmac_secret_name = "${var.name_prefix}-auth-account-hmac-key"
+  jwt_secret_name      = "${var.name_prefix}-jwt-signing-key"
+  hmac_secret_name     = "${var.name_prefix}-auth-account-hmac-key"
+  fleetpay_secret_name = "${var.name_prefix}-fleetpay-api-key"
 
   ecr_repository_name = "${var.name_prefix}-api"
 
@@ -30,13 +32,14 @@ locals {
   ecs_exec_log_group_name = "/${var.name_prefix}/ecs/exec"
 
   # ARNs are built from validated inputs so policy documents are fully known at plan time.
-  logs_bucket_arn    = "arn:aws:s3:::${local.logs_bucket_name}"
-  flow_log_group_arn = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.flow_log_group_name}"
-  trail_arn          = "arn:aws:cloudtrail:${var.aws_region}:${var.account_id}:trail/${local.trail_name}"
-  flow_logs_role_arn = "arn:aws:iam::${var.account_id}:role/${local.flow_logs_role_name}"
-  account_root_arn   = "arn:aws:iam::${var.account_id}:root"
-  logs_service_arn   = "arn:aws:logs:${var.aws_region}:${var.account_id}:*"
-  flow_log_arn_scope = "arn:aws:ec2:${var.aws_region}:${var.account_id}:vpc-flow-log/*"
+  logs_bucket_arn     = "arn:aws:s3:::${local.logs_bucket_name}"
+  forensic_bucket_arn = "arn:aws:s3:::${local.forensic_bucket_name}"
+  flow_log_group_arn  = "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:${local.flow_log_group_name}"
+  trail_arn           = "arn:aws:cloudtrail:${var.aws_region}:${var.account_id}:trail/${local.trail_name}"
+  flow_logs_role_arn  = "arn:aws:iam::${var.account_id}:role/${local.flow_logs_role_name}"
+  account_root_arn    = "arn:aws:iam::${var.account_id}:root"
+  logs_service_arn    = "arn:aws:logs:${var.aws_region}:${var.account_id}:*"
+  flow_log_arn_scope  = "arn:aws:ec2:${var.aws_region}:${var.account_id}:vpc-flow-log/*"
   # Exact trail ARN for the CloudTrail encryption context. The legitimate ARN
   # wildcard patterns are the Flow Logs trust policy suffix (vpc-flow-log/*), the
   # vended log delivery source scope (arn:aws:logs:<region>:<account>:*) and the
@@ -147,4 +150,5 @@ locals {
 
   guardduty_central_rule_name = "${var.name_prefix}-guardduty-high-alerts"
   guardduty_central_rule_arn  = "arn:aws:events:${var.aws_region}:${var.account_id}:rule/${local.guardduty_central_rule_name}"
+  guardduty_all_regions       = concat(var.guardduty_regions, var.guardduty_opt_in_regions)
 }

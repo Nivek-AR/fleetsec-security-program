@@ -14,11 +14,13 @@ ACCOUNT = "111122223333"
 REGION = "us-east-1"
 PREFIX = "fleetsec-staging"
 BUCKET = f"{PREFIX}-logs"
+FORENSIC_BUCKET = f"{PREFIX}-forensic"
 LOG_GROUP = f"/{PREFIX}/vpc-flow-logs"
 TRAIL = f"{PREFIX}-trail"
 ROLE = f"{PREFIX}-vpc-flow-logs"
 
 BUCKET_ARN = f"arn:aws:s3:::{BUCKET}"
+FORENSIC_BUCKET_ARN = f"arn:aws:s3:::{FORENSIC_BUCKET}"
 LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{LOG_GROUP}"
 TRAIL_ARN = f"arn:aws:cloudtrail:{REGION}:{ACCOUNT}:trail/{TRAIL}"
 ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{ROLE}"
@@ -68,6 +70,7 @@ ORIGIN_DOMAIN_NAME = "origin.fleetsec.example.test"
 ALB_SG = f"{PREFIX}-alb"
 JWT_SECRET_NAME = f"{PREFIX}-jwt-signing-key"
 HMAC_SECRET_NAME = f"{PREFIX}-auth-account-hmac-key"
+FLEETPAY_SECRET_NAME = f"{PREFIX}-fleetpay-api-key"
 KMS_SERVICE_ACTIONS = [
     "kms:Encrypt",
     "kms:Decrypt",
@@ -534,6 +537,29 @@ def bucket_policy(bucket_arn: str = BUCKET_ARN, account: str = ACCOUNT) -> dict[
     }
 
 
+def forensic_bucket_policy(bucket_arn: str = FORENSIC_BUCKET_ARN) -> dict[str, Any]:
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "DenyForensicInsecureTransport",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "s3:*",
+                "Resource": [bucket_arn, f"{bucket_arn}/*"],
+                "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+            },
+            {
+                "Sid": "DenyForensicVersionDeletion",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+                "Resource": [bucket_arn, f"{bucket_arn}/*"],
+            },
+        ],
+    }
+
+
 def assume_role_policy() -> dict[str, Any]:
     return {
         "Version": "2012-10-17",
@@ -830,6 +856,125 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         {"bucket": {"references": ["aws_s3_bucket.logs.id", "aws_s3_bucket.logs"]}},
     )
     add(
+        "aws_s3_bucket.forensic",
+        "aws_s3_bucket",
+        {"bucket": FORENSIC_BUCKET, "object_lock_enabled": True, "force_destroy": False, "tags": _tags(FORENSIC_BUCKET)},
+        {
+            "arn": True,
+            "id": True,
+            "object_lock_configuration": True,
+            "versioning": True,
+            "lifecycle_rule": True,
+            "logging": True,
+            "policy": True,
+            "server_side_encryption_configuration": True,
+            "acl": True,
+            "bucket_domain_name": True,
+            "bucket_prefix": True,
+            "bucket_region": True,
+            "bucket_regional_domain_name": True,
+            "cors_rule": True,
+            "grant": True,
+            "hosted_zone_id": True,
+            "replication_configuration": True,
+            "request_payer": True,
+            "website": True,
+            "website_domain": True,
+            "website_endpoint": True,
+        },
+        {"bucket": {"references": ["local.forensic_bucket_name"]}},
+    )
+    add(
+        "aws_s3_bucket_versioning.forensic",
+        "aws_s3_bucket_versioning",
+        {"versioning_configuration": [{"status": "Enabled"}]},
+        {"bucket": True, "id": True, "versioning_configuration": [{"mfa_delete": True}]},
+        {"bucket": {"references": ["aws_s3_bucket.forensic.id", "aws_s3_bucket.forensic"]}},
+    )
+    add(
+        "aws_s3_bucket_public_access_block.forensic",
+        "aws_s3_bucket_public_access_block",
+        {
+            "block_public_acls": True,
+            "block_public_policy": True,
+            "ignore_public_acls": True,
+            "restrict_public_buckets": True,
+        },
+        {"bucket": True, "id": True},
+        {"bucket": {"references": ["aws_s3_bucket.forensic.id", "aws_s3_bucket.forensic"]}},
+    )
+    add(
+        "aws_s3_bucket_ownership_controls.forensic",
+        "aws_s3_bucket_ownership_controls",
+        {"rule": [{"object_ownership": "BucketOwnerEnforced"}]},
+        {"bucket": True, "id": True},
+        {"bucket": {"references": ["aws_s3_bucket.forensic.id", "aws_s3_bucket.forensic"]}},
+    )
+    add(
+        "aws_s3_bucket_server_side_encryption_configuration.forensic",
+        "aws_s3_bucket_server_side_encryption_configuration",
+        {
+            "rule": [
+                {
+                    "bucket_key_enabled": False,
+                    "apply_server_side_encryption_by_default": [{"sse_algorithm": "aws:kms"}],
+                }
+            ]
+        },
+        {
+            "bucket": True,
+            "id": True,
+            "rule": [
+                {
+                    "apply_server_side_encryption_by_default": [{"kms_master_key_id": True}],
+                    "blocked_encryption_types": True,
+                }
+            ],
+        },
+        {
+            "bucket": {"references": ["aws_s3_bucket.forensic.id", "aws_s3_bucket.forensic"]},
+            "rule": [
+                {
+                    "apply_server_side_encryption_by_default": [
+                        {"kms_master_key_id": {"references": ["aws_kms_key.s3.arn", "aws_kms_key.s3"]}}
+                    ],
+                    "bucket_key_enabled": {"constant_value": False},
+                }
+            ],
+        },
+    )
+    add(
+        "aws_s3_bucket_lifecycle_configuration.forensic",
+        "aws_s3_bucket_lifecycle_configuration",
+        {
+            "rule": [
+                {
+                    "id": "glacier-after-180-days",
+                    "status": "Enabled",
+                    "transition": [{"days": 180, "storage_class": "GLACIER"}],
+                    "abort_incomplete_multipart_upload": [{"days_after_initiation": 7}],
+                    "filter": [{}],
+                }
+            ]
+        },
+        {"bucket": True, "id": True, "expected_bucket_owner": True},
+        {"bucket": {"references": ["aws_s3_bucket.forensic.id", "aws_s3_bucket.forensic"]}},
+    )
+    add(
+        "aws_s3_bucket_object_lock_configuration.forensic",
+        "aws_s3_bucket_object_lock_configuration",
+        {"rule": [{"default_retention": [{"mode": "COMPLIANCE", "days": 365}]}]},
+        {"bucket": True, "id": True},
+        {"bucket": {"references": ["aws_s3_bucket.forensic.id", "aws_s3_bucket.forensic"]}},
+    )
+    add(
+        "aws_s3_bucket_policy.forensic",
+        "aws_s3_bucket_policy",
+        {"policy": json.dumps(forensic_bucket_policy(), sort_keys=True)},
+        {"bucket": True, "id": True},
+        {"bucket": {"references": ["aws_s3_bucket.forensic.id", "aws_s3_bucket.forensic"]}},
+    )
+    add(
         "aws_kms_key.s3",
         "aws_kms_key",
         {
@@ -1072,6 +1217,17 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
             "name": HMAC_SECRET_NAME,
             "description": "Account HMAC key (AUTH_ACCOUNT_HMAC_KEY) for FleetSec API. Value loaded out of band; no version in Terraform.",
             "tags": _tags(HMAC_SECRET_NAME),
+        },
+        {"arn": True, "id": True, "kms_key_id": True, "policy": True, "recovery_window_in_days": True, "tags_all": True},
+        {"kms_key_id": {"references": ["aws_kms_key.secrets.arn", "aws_kms_key.secrets"]}},
+    )
+    add(
+        "aws_secretsmanager_secret.fleetpay_api_key",
+        "aws_secretsmanager_secret",
+        {
+            "name": FLEETPAY_SECRET_NAME,
+            "description": "FleetPay API key (FLEETPAY_API_KEY) for FleetSec API. Value loaded out of band; no version in Terraform.",
+            "tags": _tags(FLEETPAY_SECRET_NAME),
         },
         {"arn": True, "id": True, "kms_key_id": True, "policy": True, "recovery_window_in_days": True, "tags_all": True},
         {"kms_key_id": {"references": ["aws_kms_key.secrets.arn", "aws_kms_key.secrets"]}},
@@ -1429,7 +1585,10 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
                 "references": [
                     "aws_secretsmanager_secret.jwt_signing_key.arn",
                     "aws_secretsmanager_secret.auth_account_hmac_key.arn",
+                    "aws_secretsmanager_secret.fleetpay_api_key.arn",
+                    "aws_db_instance.main.master_user_secret[0].secret_arn",
                     "aws_kms_key.secrets.arn",
+                    "aws_kms_key.rds.arn",
                     "local.secrets_endpoint",
                 ]
             },
@@ -1526,6 +1685,8 @@ def base_resources() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
                     "local.dynamodb_table_name",
                     "aws_secretsmanager_secret.jwt_signing_key.arn",
                     "aws_secretsmanager_secret.auth_account_hmac_key.arn",
+                    "aws_secretsmanager_secret.fleetpay_api_key.arn",
+                    "aws_db_instance.main.master_user_secret[0].secret_arn",
                 ]
             },
         },
@@ -2643,6 +2804,7 @@ def build_plan(variant: str = "positive") -> dict[str, Any]:
         remove("aws_s3_bucket_lifecycle_configuration.logs")
     elif variant == "s3-bucket-missing":
         remove("aws_s3_bucket.logs")
+        remove("aws_s3_bucket.forensic")
     elif variant == "policy-unparseable":
         changes.append(
             _change(

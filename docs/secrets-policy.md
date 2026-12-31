@@ -32,8 +32,8 @@ compose.
 | AWS desde GitHub Actions | OIDC con trust policy restringida a repo + environment, `id-token: write` solo en el job de AWS |
 | AWS desde la sesión de ejecución | credenciales temporales con MFA (propuesta de Pi en la anotación de acceso a AWS); nunca root, nunca access key |
 | API en ejecución | variables de entorno, archivo montado o URL interna de un broker en memoria (`FLEETPAY_API_KEY(_FILE/_URL)`, `JWT_SIGNING_KEY(_FILE/_URL)`, `AUTH_ACCOUNT_HMAC_KEY(_FILE/_URL)`, `FLEETPAY_URL`, `DIAG_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`). Secure se niega a arrancar si la clave JWT o la clave HMAC de cuenta faltan, tienen menos de 256 bits de material (medidos en bytes), son conocidas/de baja entropía o si ambas son la misma clave |
-| API en AWS | Secrets Manager entregado a la tarea ECS por su IAM role (no en la definición desplegada): Terraform crea `fleetsec-staging-jwt-signing-key` y `fleetsec-staging-auth-account-hmac-key` **sin versión** y cifrados con la CMK `secrets`; los valores se cargan fuera de banda antes del primer arranque real, nunca en el repositorio |
-| Credencial de RDS | Secreto maestro administrado de RDS (`manage_master_user_password`) cifrado con la CMK `rds`, con `aws_secretsmanager_secret_rotation` a 30 días y **sin `rotation_lambda_arn`**: RDS rota el secreto sin Lambda (`docs/adr/0016-terraform-security-baseline-4a.md`, `docs/terraform-baseline.md` 4b-1). El SG de RDS no tiene reglas y ninguna tarea ECS lee este secreto |
+| API en AWS | Secrets Manager entregado a la tarea ECS por su IAM role (no en la definición desplegada): Terraform crea `fleetsec-staging-jwt-signing-key`, `fleetsec-staging-auth-account-hmac-key` y `fleetsec-staging-fleetpay-api-key` **sin valor ni versión** y cifrados con la CMK `secrets`; la task definition referencia `JWT_SIGNING_KEY`, `AUTH_ACCOUNT_HMAC_KEY` y `FLEETPAY_API_KEY` por ARN y el rol de ejecución tiene `GetSecretValue` solo sobre esos ARN exactos y `kms:Decrypt` sobre la CMK `secrets` con `kms:ViaService` y `kms:EncryptionContext:SecretARN` exactos. La carga de valores es un paso de aprovisionamiento fuera de Terraform antes del primer arranque real, nunca en el repositorio; la app no consume FleetPay en AWS en este baseline |
+| Credencial de RDS | Secreto maestro administrado de RDS (`manage_master_user_password`) cifrado con la CMK `rds`, con `aws_secretsmanager_secret_rotation` a 30 días y **sin `rotation_lambda_arn`**: RDS rota el secreto sin Lambda (`docs/adr/0016-terraform-security-baseline-4a.md`, `docs/terraform-baseline.md` 4b-1). La task definition referencia el ARN exacto (`aws_db_instance.main.master_user_secret[0].secret_arn`) como `FLEETSEC_DB_CREDENTIALS`; el rol de ejecución tiene `GetSecretValue` solo sobre ese ARN y `kms:Decrypt` sobre la CMK `rds` con `kms:ViaService = secretsmanager.us-east-1.amazonaws.com` y `kms:EncryptionContext:SecretARN` exacto, sin cambio de key policy (docs oficiales RDS: permisos IAM al principal creador/rotador, la key policy raíz `kms:*` delega en IAM). La app hoy usa SQLite y no consume esa credencial; el SG de RDS no tiene reglas |
 | Estado de Terraform | bucket dedicado con SSE-KMS, versionado y `use_lockfile` (ADR-0005) |
 | Evidencia | bucket dedicado con SSE-KMS, versionado y Object Lock COMPLIANCE |
 
@@ -41,6 +41,11 @@ compose.
 
 - Credencial de RDS: secreto maestro administrado por RDS con rotación de **30 días sin Lambda**
   (`aws_secretsmanager_secret_rotation` sin `rotation_lambda_arn`), cifrado con la CMK `rds`.
+  La key policy `rds` no requiere cambios: la guía oficial de RDS exige permisos IAM
+  (`kms:DescribeKey`, `kms:Decrypt`, `kms:GenerateDataKey`, `kms:CreateGrant`,
+  `secretsmanager:CreateSecret`, `secretsmanager:TagResource`) al principal que crea/modifica/restaura,
+  y la key policy raíz con `kms:*` delega en IAM; la restricción de lectura está en la política IAM
+  del rol de ejecución ECS con `ViaService` y `SecretARN` exactos.
 - CMK por servicio (`rds`, `s3`, `ecs`, `secrets`, `ecr`, `dynamodb`) con rotación anual y key policy
   sin `Principal "*"` (bloque 4a/4b-1).
 - `JWT_SIGNING_KEY` y `AUTH_ACCOUNT_HMAC_KEY` del lab: claves aleatorias generadas por
@@ -48,20 +53,46 @@ compose.
   no se escriben en archivos, volúmenes ni variables de entorno de contenedores. En AWS se sirven
   desde Secrets Manager (claves separadas) y la rotación de la clave JWT invalidaría las sesiones
   activas.
-- **Rotación de los secretos de la app en AWS (procedimiento manual).** Terraform crea los secretos sin
-  versión; antes del primer arranque real un operador autorizado carga cada valor fuera de banda (por
-  ejemplo con `aws secretsmanager put-secret-value`, canal controlado, sin pegarlo en el repositorio,
-  en logs ni en la definición de la tarea) y reinicia el servicio para que la tarea reciba la versión
-  nueva. Rotación manual: (1) generar el valor nuevo fuera del repo; (2) crear la versión nueva con
+- **Rotación de los secretos de la app en AWS (procedimiento manual).** Terraform crea los secretos
+  (JWT, HMAC y FleetPay) sin valor ni versión; antes del primer arranque real un operador autorizado
+  carga cada valor fuera de banda como paso de aprovisionamiento fuera de Terraform (por ejemplo con
+  `aws secretsmanager put-secret-value`, canal controlado, sin pegarlo en el repositorio, en logs ni
+  en la definición de la tarea) y reinicia el servicio para que la tarea reciba la versión nueva.
+  Rotación manual: (1) generar el valor nuevo fuera del repo; (2) crear la versión nueva con
   `AWSCURRENT` en el secreto correspondiente; (3) reiniciar las tareas para que tomen el valor;
   (4) confirmar que las sesiones nuevas funcionan. Rotar `JWT_SIGNING_KEY` invalida las sesiones
   activas; rotar `AUTH_ACCOUNT_HMAC_KEY` cambia los hashes de cuenta existentes (los contadores por
-  cuenta viejos dejan de corresponder). **Riesgo aceptado:** no hay rotación automática porque requiere
-  soporte de versiones de clave en la aplicación; queda pendiente en backlog con el skip `CKV2_AWS_57`
-  documentado.
+  cuenta viejos dejan de corresponder). La rotación de `FLEETPAY_API_KEY` es manual y no se declara que
+  la tarea ECS en AWS consuma FleetPay (la app usa SQLite y no está integrada a FleetPay en AWS en
+  este baseline). **Riesgo aceptado:** no hay rotación automática porque requiere soporte de versiones
+  de clave en la aplicación; queda pendiente en backlog con el skip `CKV2_AWS_57` documentado.
 - La credencial FleetPay de la zona segura también la genera `secrets-broker` en memoria con
   entropía propia y es distinta de la sintética de V-10. El valor sintético de V-10 no se rota: no
   abre nada real y solo lo usa el `fleetpay-sim` de la zona vulnerable (derivado del fuente).
+
+## 7. Controles relacionados de la corrección final (A1–A5)
+
+- **Bucket forense dedicado A3:** `fleetsec-staging-forensic` con versionado, Block Public Access,
+  SSE-KMS con CMK `s3`, bucket policy que deniega transporte no TLS y eliminación de versiones/delete
+  markers (`s3:DeleteObject` y `s3:DeleteObjectVersion`), Object Lock `COMPLIANCE` con retención
+  `forensic_bucket_retention_days` (entero 1..36500; máximo AWS 36500 días/100 años) y lifecycle solo
+  de transición a Glacier 180 días más abort de multipart incompleto a 7 días, sin expiración ni
+  `noncurrent_version_expiration`. La retención es una configuración operativa por defecto,
+  configurable, **no un periodo legal**. Outputs exactos en módulo y `infra/staging`:
+  `forensic_bucket_name` y `forensic_bucket_retention_days`.
+- **GuardDuty A4:** las 17 regiones por defecto siguen siendo obligatorias; `guardduty_opt_in_regions`
+  (default `[]`) admite solo la lista oficial de regiones opt-in comerciales, rechaza duplicados,
+  regiones inválidas, `cn-*`/`us-gov-*` y solape con las 17. El estado real de la cuenta no se
+  consulta; la lista debe reflejar las regiones opt-in habilitadas antes de desplegar.
+- **CloudTrail A5:** dos `advanced_event_selector` (gestión read+write con `eventCategory = Management`
+  sin `readOnly`, y datos S3 `GetObject` de `AWS::S3::Object` excluyendo el bucket del trail con
+  `resources.ARN NotStartsWith arn:aws:s3:::<logs_bucket>/`). La telemetría está modelada y validada
+  en IaC; no se afirma que se esté recibiendo en AWS.
+- **Gate y Checkov:** tolerancias nuevas estrictas para `aws_secretsmanager_secret.fleetpay_api_key.kms_key_id`
+  y `aws_s3_bucket_server_side_encryption_configuration.forensic.rule`; excepciones de wildcard
+  `s3-forensic-deny-insecure-transport` y `s3-forensic-deny-version-deletion`; skips justificados en
+  `docs/terraform-baseline.md` (`CKV2_AWS_57` en FleetPay y `CKV_AWS_18`/`CKV_AWS_144`/`CKV2_AWS_62`
+  en el bucket forense). Gate limpio (0 findings) y Checkov 3.4.17 con 0 failed en ambas raíces.
 
 ## 5. Excepciones de escáneres
 

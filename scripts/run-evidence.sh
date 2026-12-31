@@ -40,6 +40,9 @@ GENERATED_EVIDENCE=(
   gitleaks-with-config
   gitleaks-other-secret
   gitleaks-same-value-other-path
+  gitleaks-aws-key
+  gitleaks-jwt
+  gitleaks-db-password
   dotnet-restore-locked
   dotnet-test-secure
   lab-setup-check
@@ -194,6 +197,9 @@ printf 'string api_key = "9f2c7a41d8e64b0fa3c5d1e7b8a2c4d6";\n' > local/tmp/gitl
 run_step "gitleaks-other-secret" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-probe --config .gitleaks.toml --no-banner --redact --verbose --log-level error
 python poc/tests/make_gitleaks_path_probe.py >/dev/null
 run_step "gitleaks-same-value-other-path" 1 local/tools/gitleaks.exe dir local/tmp/gitleaks-same-value --config .gitleaks.toml --no-banner --redact --verbose --log-level error
+run_step "gitleaks-aws-key" 1 python poc/tests/gitleaks_synthetic_probe.py --kind aws-key --gitleaks local/tools/gitleaks.exe
+run_step "gitleaks-jwt" 1 python poc/tests/gitleaks_synthetic_probe.py --kind jwt --gitleaks local/tools/gitleaks.exe
+run_step "gitleaks-db-password" 1 python poc/tests/gitleaks_synthetic_probe.py --kind db-password --gitleaks local/tools/gitleaks.exe
 run_step "dotnet-restore-locked" 0 bash -c "dotnet restore src/FleetSec.Api.Vulnerable/FleetSec.Api.Vulnerable.csproj --locked-mode && dotnet restore src/FleetSec.Api.Secure/FleetSec.Api.Secure.csproj --locked-mode && dotnet restore lab/FleetSec.Sims/FleetSec.Sims.csproj --locked-mode && dotnet restore lab/FleetSec.Secrets/FleetSec.Secrets.csproj --locked-mode && dotnet restore lab/FleetSec.EdgeProxy/FleetSec.EdgeProxy.csproj --locked-mode && dotnet restore lab/FleetSec.DynamoInit/FleetSec.DynamoInit.csproj --locked-mode && dotnet restore tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --locked-mode"
 run_step "dotnet-test-secure" 0 env DYNAMODB_SERVICE_URL=http://127.0.0.1:18000 \
   dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj -v q --nologo

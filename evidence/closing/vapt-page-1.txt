@@ -1,5 +1,6 @@
 # command: pdftotext -enc UTF-8 -f 1 -l 1 -layout docs/vapt/FleetSec-VAPT-Report.pdf -
-# note: extracted page 1 of the versioned PDF (executive summary must be contained on page 1)
+# date_utc: 2026-12-31T14:23:54Z
+# note: extracted page 1 of the versioned PDF (executive summary must fit page 1)
 
                            Informe VAPT — FleetSec
 

@@ -1,0 +1,32 @@
+# CEO summary PDF build evidence
+# date_utc: 2026-12-31T14:27:18Z (start) .. 2026-12-31T14:27:44Z (end)
+# source: docs/incident-response/ceo-summary.md
+# pdf: docs/incident-response/FleetSec-CEO-Summary.pdf
+# script: scripts/build-ceo-summary-pdf.sh
+
+command: docker image inspect pandoc/latex:3.6.4 --format '{{.Id}} {{index .RepoDigests 0}}'
+result: sha256:505c16cb042a5cb2e7825da6ea7368278e8eb8fc3aff06062e80f790ca00dec8 pandoc/latex@sha256:505c16cb042a5cb2e7825da6ea7368278e8eb8fc3aff06062e80f790ca00dec8
+image_digest: sha256:505c16cb042a5cb2e7825da6ea7368278e8eb8fc3aff06062e80f790ca00dec8
+image_reference: pandoc/latex@sha256:505c16cb042a5cb2e7825da6ea7368278e8eb8fc3aff06062e80f790ca00dec8
+
+command: docker run --rm --network none pandoc/latex@sha256:505c16cb042a5cb2e7825da6ea7368278e8eb8fc3aff06062e80f790ca00dec8 pandoc --version | head -1
+result: pandoc 3.6.4
+pandoc_version: 3.6.4
+
+command: bash scripts/build-ceo-summary-pdf.sh
+run1: Built: /c/Users/nivek/Documents/PruebaTecnica/docs/incident-response/FleetSec-CEO-Summary.pdf
+run1_pdf_sha256: 7a1bed43ba580a29d9dcdd1839ab335e3881eadafdd5467664e2174b63508554
+run2: Built: /c/Users/nivek/Documents/PruebaTecnica/docs/incident-response/FleetSec-CEO-Summary.pdf
+run2_pdf_sha256: 7a1bed43ba580a29d9dcdd1839ab335e3881eadafdd5467664e2174b63508554
+exit_code: 0
+reproducibility: PASS (two consecutive builds produced identical PDF SHA-256 7a1bed43ba580a29d9dcdd1839ab335e3881eadafdd5467664e2174b63508554; SOURCE_DATE_EPOCH/FORCE_SOURCE_DATE plus \pdfinfoomitdate=1 and \pdftrailerid{})
+
+command: sha256sum docs/incident-response/ceo-summary.md docs/incident-response/FleetSec-CEO-Summary.pdf
+c78fdafebdab841d5de90b1f3869caf5866deea416e1d8537b3d4087a7b963bb *docs/incident-response/ceo-summary.md
+7a1bed43ba580a29d9dcdd1839ab335e3881eadafdd5467664e2174b63508554 *docs/incident-response/FleetSec-CEO-Summary.pdf
+
+source_sha256: c78fdafebdab841d5de90b1f3869caf5866deea416e1d8537b3d4087a7b963bb
+pdf_sha256: 7a1bed43ba580a29d9dcdd1839ab335e3881eadafdd5467664e2174b63508554
+script_sha256: 4a5db922f1a8d7dee48e7e488f19564862f1c8e91db2c6b80b7be1ccd6981af9
+docker_flags: --rm --network none; source mounted read-only at /data/ceo-summary.md; output at /data/FleetSec-CEO-Summary.pdf; repository compose project not modified; no other containers touched
+page_count: 1

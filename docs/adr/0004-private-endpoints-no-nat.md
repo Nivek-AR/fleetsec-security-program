@@ -28,7 +28,7 @@ CloudFront + WAF y el ALB no quede expuesto.
    - **Endpoints gateway (4b-1):** `s3` y `dynamodb`, asociados **solo** a las tablas de ruta app; los
      prefix lists de esos dos gateway endpoints son las únicas salidas de prefijo del SG de tareas.
    - **NACL de data cerrada:** la NACL de data no tiene reglas (deny all) en 4a/4b-1; el SG de RDS no
-     tiene reglas de entrada ni de salida y RDS no tiene consumidor de aplicación. Las subredes app y
+     tiene reglas de entrada ni de salida y la app sigue en SQLite: no consume la credencial RDS, aunque la task definition referencia el secreto maestro administrado y el task execution role tiene permiso acotado para leerlo/descifrarlo. Las subredes app y
      public mantienen la NACL por defecto y el control lo hacen los security groups.
    - **DNS sin filtrado por SG:** el SG de tareas no lleva regla de DNS. AWS documenta que el tráfico
      hacia el resolver de la VPC (Route 53 Resolver) no se puede filtrar con security groups ni network
@@ -38,7 +38,7 @@ CloudFront + WAF y el ALB no quede expuesto.
    - **Limitación de SQLite en ECS:** la aplicación sigue en SQLite dentro de la tarea Fargate
      (`/app/data/fleetsec.db`, volumen efímero). Se prevé **una sola tarea**, sin persistencia
      compartida entre réplicas ni entre reinicios: los datos de la app son efímeros y se pierden al
-     reiniciar la tarea. La migración de la app a PostgreSQL (RDS, ya creado sin consumidor) queda en
+     reiniciar la tarea. La migración de la app a PostgreSQL (RDS ya creado; la credencial existe y está referenciada pero la app no la consume) queda en
      backlog; el rate limiter compartido usa DynamoDB.
 4. **Respaldo declarado** si VPC Origins no está disponible en la cuenta/plan: **ALB público con WAF
    regional detrás de CloudFront**, restringido al **prefix list de CloudFront** (por eso el borde

@@ -290,6 +290,8 @@ class PlanContext:
         trail_name = f"{prefix}-trail"
         flow_logs_role_name = f"{prefix}-vpc-flow-logs"
         logs_bucket_arn = f"arn:{partition}:s3:::{logs_bucket_name}"
+        forensic_bucket_name = f"{prefix}-forensic"
+        forensic_bucket_arn = f"arn:{partition}:s3:::{forensic_bucket_name}"
         trail_arn = f"arn:{partition}:cloudtrail:{region}:{account}:trail/{trail_name}"
         flow_log_group_arn = f"arn:{partition}:logs:{region}:{account}:log-group:{flow_log_group_name}"
         rds_log_group_name = f"/aws/rds/instance/{prefix}-pg/postgresql"
@@ -305,6 +307,8 @@ class PlanContext:
             "name_prefix": prefix,
             "logs_bucket_name": logs_bucket_name,
             "logs_bucket_arn": logs_bucket_arn,
+            "forensic_bucket_name": forensic_bucket_name,
+            "forensic_bucket_arn": forensic_bucket_arn,
             "flow_log_group_name": flow_log_group_name,
             "flow_log_group_arn": flow_log_group_arn,
             "trail_name": trail_name,

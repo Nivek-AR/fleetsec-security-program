@@ -71,6 +71,40 @@ resource "aws_cloudtrail" "main" {
   cloud_watch_logs_role_arn     = local.cloudtrail_role_arn
   tags                          = merge(local.common_tags, { Name = local.trail_name })
 
+  # Advanced event selectors (AWS CloudTrail User Guide - Logging data events with CloudTrail and
+  # Logging management events, consulted 2026-12-31): the management selector keeps all read and
+  # write management events because no readOnly field selector is declared (official example
+  # eventCategory = Management); the S3 data selector logs GetObject data events and excludes the
+  # trail's own logs bucket with resources.ARN NotStartsWith and the exact bucket ARN plus trailing
+  # slash. Basic event_selector and exclude_management_event_sources are not declared.
+  advanced_event_selector {
+    name = "management-events-read-write"
+    field_selector {
+      field  = "eventCategory"
+      equals = ["Management"]
+    }
+  }
+
+  advanced_event_selector {
+    name = "s3-object-get-events-excluding-trail-bucket"
+    field_selector {
+      field  = "eventCategory"
+      equals = ["Data"]
+    }
+    field_selector {
+      field  = "resources.type"
+      equals = ["AWS::S3::Object"]
+    }
+    field_selector {
+      field  = "eventName"
+      equals = ["GetObject"]
+    }
+    field_selector {
+      field           = "resources.ARN"
+      not_starts_with = ["${local.logs_bucket_arn}/"]
+    }
+  }
+
   depends_on = [
     aws_s3_bucket_policy.logs,
     aws_kms_key.s3,

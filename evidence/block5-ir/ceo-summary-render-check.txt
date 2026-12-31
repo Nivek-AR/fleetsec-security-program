@@ -1,0 +1,72 @@
+# CEO summary PDF render verification
+# date_utc: 2026-12-31T14:28:49Z
+# pdf: docs/incident-response/FleetSec-CEO-Summary.pdf
+# command: pdftotext -enc UTF-8 -layout docs/incident-response/FleetSec-CEO-Summary.pdf -
+# command (page 1): pdftotext -enc UTF-8 -f 1 -l 1 -layout docs/incident-response/FleetSec-CEO-Summary.pdf -
+# command (page 2): pdftotext -enc UTF-8 -f 2 -l 2 -layout docs/incident-response/FleetSec-CEO-Summary.pdf -
+
+pdftotext_availability: /mingw64/bin/pdftotext (poppler-utils already installed; no packages installed)
+page_count_from_pdftotext_formfeeds: 1
+page_1_chars: 3757
+page_2_chars: 0
+full_extraction_equals_page_1: PASS
+page_count: 1
+page_count_verification: PASS
+text_chars_extracted: 3794
+
+page_text_checks:
+  contains 'Qué ocurrió': PASS
+  contains 'Confirmado': PASS
+  contains 'Falta determinar': PASS
+  contains 'Ley 1581 de 2012': PASS
+  contains 'artículo 17 literal n)': PASS
+  contains 'artículo 18 literal k)': PASS
+  contains 'quince (15) días hábiles': PASS
+  contains 'Título V de la Circular Única de la SIC': PASS
+  contains 'numeral 2.1, literal f, sub-literal ii': PASS
+  contains 'Circular 001 del 9 de enero de 2026, Diario Oficial 53.362': PASS
+  contains '3 acciones inmediatas': PASS
+  contains 'Contener y preservar evidencia': PASS
+  contains 'Determinar el contenido de lo descargado': PASS
+  contains 'Preparar el reporte a la SIC': PASS
+  contains '45,7 GB': PASS
+  contains '~49 GB': PASS
+  contains 'Superintendencia de Industria y Comercio': PASS
+  contains 'Titulares': PASS
+  contains 'La Ley 1581 no fija el plazo': PASS
+  ends with final acción inmediata text: PASS
+
+legibility_and_accent_verification:
+  contains 'Qué ocurrió': PASS
+  contains 'dirección': PASS
+  contains 'anonimización': PASS
+  contains 'Inició sesión': PASS
+  contains 'administración': PASS
+  contains 'información': PASS
+  contains 'depósito': PASS
+  contains 'auditoría': PASS
+  contains 'había': PASS
+  contains 'configuración': PASS
+  contains 'Superintendencia': PASS
+  contains 'protección': PASS
+  contains 'Titulares': PASS
+  contains 'artículo': PASS
+  contains 'códigos': PASS
+  contains 'Título': PASS
+  contains 'Única': PASS
+  contains 'vía': PASS
+  contains 'quince': PASS
+  contains 'días': PASS
+  contains 'hábiles': PASS
+  contains 'área': PASS
+  contains 'página': PASS
+  contains 'Protección': PASS
+  contains 'está': PASS
+  contains 'actúa': PASS
+  contains 'comunicación': PASS
+  Unicode replacement character U+FFFD count: 0
+  mojibake sequences (Ã or Â): none
+  raw control characters other than form feed/newline/tab: 0
+  configured_fontsize: 10pt; configured_geometry_margin: 1.5cm (single-page layout)
+
+result: PASS

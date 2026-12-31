@@ -679,13 +679,6 @@ def run_supervise(
     if active_run is not None and int(active_run.get("id") or 0) != run_id:
         return {"action": "skipped", "reason": "active_watcher_exists"}
 
-    inputs = {
-        "pr_number": correlation["pr_number"],
-        "head_sha": correlation["head_sha"],
-        "expires_at": expires,
-        "watchdog_key": correlation["watchdog_key"],
-        "chunk": correlation["chunk"],
-    }
     evaluation = _evaluate_with_retries(client, policy, pr, now_fn, sleep_fn, security_dir)
     if evaluation["state"] == "failure":
         description = evaluation["description"]

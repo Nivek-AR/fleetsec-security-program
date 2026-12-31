@@ -1,0 +1,37 @@
+# Final review corrections — pre-change code and official documentation verification
+# date_utc: 2026-12-31T14:14Z
+# base_commit: 92806d3d48d267049fe77f105fa0c6aab68bfe28
+
+## Code verification before changes (commands and observed evidence)
+- A1 RDS master secret: `modules/security-baseline/rds.tf` configures `manage_master_user_password = true` and `master_user_secret_kms_key_id = aws_kms_key.rds.arn`; `aws_secretsmanager_secret_rotation.rds_master` references `aws_db_instance.main.master_user_secret[0].secret_arn`. `grep -n "master_user_secret" modules/security-baseline/*.tf` found it only in rds.tf; ecs.tf/iam.tf had no reference and the execution role had no GetSecretValue/kms permission for it. Confirmed as described.
+- A2 FleetPay secret: `modules/security-baseline/secrets.tf` had only jwt_signing_key and auth_account_hmac_key (no fleetpay resource); `ecs.tf` secrets only JWT_SIGNING_KEY and AUTH_ACCOUNT_HMAC_KEY; `iam.tf` GetSecretValue only the two app secrets. Confirmed missing as described.
+- A3 Forensic bucket: `grep -n "forensic" modules/security-baseline/*.tf infra/staging/*.tf` had no bucket resource or outputs; `docs/incident-response/playbook.md` used `<FORENSIC_BUCKET>` and `<RETENTION_PERIOD>` with manual comparison. Confirmed as described.
+- A4 GuardDuty: `modules/security-baseline/guardduty.tf` iterated only `var.guardduty_regions` (exactly 17 validated default regions); no opt-in variable existed. Confirmed as described.
+- A5 CloudTrail: `grep -n "event_selector\|advanced_event" modules/security-baseline/cloudtrail.tf` returned no matches; existing test asserted no selectors. Confirmed as described.
+- B6 Playbook step 5: playbook stated "Este paso no tiene rollback" and "Por qué el Paso 5 no tiene rollback". Confirmed as described.
+- B7 CEO summary: `docs/incident-response/ceo-summary.md` existed (16 lines) with no PDF or one-page render evidence in `docs/incident-response/`. Confirmed missing as described.
+- B8 Sigma: `local/ir/venv-sigma/Scripts/sigma.exe` exists (sigma-cli 4.2.0 environment); `sha256sum detections/sigma/*.yml` matched all five hashes in `evidence/block5-ir/sigma-check.txt` before the run. Rerun required by spec after any rule comment change.
+- B3-M01: `.github/security/evaluate_core.py:33` had `if fid in seen_ids: continue` (silently ignored duplicate IDs). Confirmed.
+- B3-M02: `.github/security/publish_policy.py:971` computed `available_for_other_workflows = hourly_limit - max_single - reserve` while `peak_initial=799` left margin 1 against 800. Confirmed.
+- B3-M04: `.github/workflows/security-scan.yml` restore key line 52 `pip-${{ runner.os }}-3.12-pyyaml-6.0.3-ruff-0.17.8` vs save key line 62 `pip-${{ runner.os }}-3.12-pyyaml-6.0.3`. Confirmed mismatch.
+- B3-M05: `.github/security/publish_medium_issues.py:51` looped `for page in range(1, 21)` (2,000 issue cap). Confirmed.
+- B3-M06: `.github/security/run_python_static.py:21` `RUFF_RULES = "F401,F821,F822,F823"` (no F841). Confirmed.
+- B3-M09: `.github/security/policy.json` `allowed_events` included `workflow_dispatch`, while `publish_policy.py` rejected `workflow_run` events other than `pull_request`/`push`/`schedule`. Confirmed.
+- PiiRedactor: `src/FleetSec.Api.Secure/PiiLogging.cs` lines 22-37: only `JsonFieldPattern` passed `RegexTimeout=250ms`; Email/Phone/Document patterns had no timeout. Confirmed.
+
+## Official documentation consulted (2026-12-31 UTC)
+- AWS ECS task execution role (task execution role pulls secrets for task definition via secretsmanager:GetSecretValue and kms:Decrypt; not accessible to app containers directly): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html
+- AWS ECS task definition secrets (Secrets Manager valueFrom, json-key syntax): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-env-vars-secretsmanager.html
+- AWS ECS task execution IAM role: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html
+- AWS RDS password management with Secrets Manager (manage_master_user_password, customer managed KMS key, rotation): https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html
+- AWS Secrets Manager encryption and KMS key permissions (kms:ViaService, SecretARN encryption context): https://docs.aws.amazon.com/secretsmanager/latest/userguide/cmk.html and https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-overview.html
+- AWS S3 Object Lock (versioning required, COMPLIANCE cannot be overwritten/deleted before retention, default retention Days or Years, max 100 years / 36,500 days): https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html , https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html , https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html , https://docs.aws.amazon.com/AmazonS3/latest/API/API_DefaultRetention.html
+- AWS S3 deny insecure transport bucket policy example: https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html#example-bucket-policies-use-case-HTTP-HTTPS-1
+- AWS CloudTrail advanced event selectors (official example eventCategory Management; S3 Data resources.type AWS::S3::Object, eventName GetObject, resources.ARN NotStartsWith with trailing slash; no readOnly selector logs read+write): https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-data-events-with-cloudtrail.html
+- AWS Regions default vs opt-in (Default Regions launched before 2019-03-20; official opt-in list: af-south-1, ap-east-1, ap-east-2, ap-south-2, ap-southeast-3, ap-southeast-4, ap-southeast-5, ap-southeast-6, ap-southeast-7, ca-west-1, eu-central-2, eu-south-1, eu-south-2, il-central-1, me-central-1, me-south-1, mx-central-1; non-commercial partitions excluded): https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html
+- GitHub Actions dependency caching (exact key hit, restore/save key alignment, cannot change existing cache): https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching
+- GitHub workflow_run triggering events: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run
+- GitHub REST pagination (100 per page, continue until short page): https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
+- AWS CloudWatch Logs export task cancellation and states (new command in playbook rollback): https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CancelExportTask.html and https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_DescribeExportTasks.html
+- Terraform AWS provider resources (advanced_event_selector, object_lock_configuration, RDS master_user_secret, ECS task definition secrets): https://registry.terraform.io/providers/hashicorp/aws/6.75.0/docs/resources/cloudtrail , https://registry.terraform.io/providers/hashicorp/aws/6.75.0/docs/resources/s3_bucket_object_lock_configuration , https://registry.terraform.io/providers/hashicorp/aws/6.75.0/docs/resources/db_instance , https://registry.terraform.io/providers/hashicorp/aws/6.75.0/docs/resources/ecs_task_definition , https://registry.terraform.io/providers/hashicorp/aws/6.75.0/docs/resources/secretsmanager_secret
+- Sigma rule validation: sigma-cli 4.2.0 `sigma check detections/sigma --fail-on-error` (local pinned environment; rule formats documented by SigmaHQ project). Result and hashes recorded in evidence/block5-ir/sigma-check.txt after rerun.
