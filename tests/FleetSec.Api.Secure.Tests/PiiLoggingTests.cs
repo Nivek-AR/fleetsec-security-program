@@ -256,6 +256,28 @@ public class PiiLoggingTests
     }
 
     [Fact]
+    public void Sensitive_key_variants_follow_normalize_key_equivalence_and_block_longer_suffixes()
+    {
+        const string name = "Ana Torres (ficticio)";
+        var input =
+            $"FullName={name} full-name={name} FULL_NAME={name} E_Mail={name} " +
+            $"f_u_l_l_n_a_m_e={name} f__u-l_l_n_a_m_e={name}";
+        var redacted = PiiRedactor.Redact(input);
+
+        Assert.Equal(6, redacted.Split("[REDACTED]").Length - 1);
+        foreach (var fragment in new[] { "Ana", "Torres", "ficticio" })
+        {
+            Assert.DoesNotContain(fragment, redacted, StringComparison.Ordinal);
+        }
+
+        const string negative = "x-full_name=valor-seguro x_email=valor-seguro2 xfull_name=valor-seguro3";
+        Assert.Equal(negative, PiiRedactor.Redact(negative));
+        Assert.Equal(
+            "x-full_name=valor-seguro full-name=\"[REDACTED]\"",
+            PiiRedactor.Redact($"x-full_name=valor-seguro full-name={name}"));
+    }
+
+    [Fact]
     public void Null_and_empty_inputs_do_not_throw()
     {
         Assert.Equal(string.Empty, PiiRedactor.Redact(string.Empty));

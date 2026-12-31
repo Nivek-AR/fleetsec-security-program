@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Globalization;
 using System.Text.Json;
 using FleetSec.Api.Secure;
 using Microsoft.AspNetCore.Http;
@@ -366,6 +367,103 @@ public class PiiJsonLoggingTests
         Assert.Equal("[REDACTED]", StringProperty(templateState, "FullName"));
         Assert.Equal("[REDACTED]", StringProperty(templateState, "Email"));
         Assert.Equal(7, templateState.GetProperty("DriverId").GetInt32());
+    }
+
+    [Fact]
+    public void Sensitive_key_variants_are_redacted_in_interpolated_state_and_scope()
+    {
+        static string VariantLine(string value) =>
+            $"FullName={value} full-name={value} FULL_NAME={value} E_Mail={value} f_u_l_l_n_a_m_e={value}";
+
+        var output = RunJsonLog(logger =>
+        {
+            logger.LogInformation(VariantLine(PiiName));
+            logger.Log(
+                LogLevel.Information,
+                new EventId(11),
+                VariantLine(PiiName),
+                null,
+                static (state, _) => state!);
+            using (logger.BeginScope(VariantLine(PiiName)))
+            {
+                logger.LogWarning("inside variant scope");
+            }
+        });
+
+        var documents = ParseLines(output);
+        Assert.Equal(3, documents.Count);
+        Assert.All(documents, document =>
+        {
+            var raw = document.RootElement.GetRawText();
+            Assert.True(raw.Split("[REDACTED]").Length - 1 >= 5, raw);
+            AssertNoPiiInJsonLine(document);
+        });
+    }
+
+    [Fact]
+    public void Negative_key_suffix_is_not_redacted_and_following_hyphenated_pair_is_redacted()
+    {
+        var output = RunJsonLog(logger =>
+        {
+            logger.LogInformation(
+                $"x-full_name=valor-seguro full-name={PiiName} x-email=valor-seguro2 E_Mail={PiiName}");
+            using (logger.BeginScope($"x-full_name=valor-seguro full-name={PiiName}"))
+            {
+                logger.LogWarning("inside mixed scope");
+            }
+        });
+
+        var documents = ParseLines(output);
+        Assert.Equal(2, documents.Count);
+        var raw = string.Join("\n", documents.Select(document => document.RootElement.GetRawText()));
+        Assert.Contains("x-full_name=valor-seguro", raw, StringComparison.Ordinal);
+        Assert.Contains("x-email=valor-seguro2", raw, StringComparison.Ordinal);
+        var message = MessageOf(documents[0]);
+        Assert.Contains("full-name=\"[REDACTED]\"", message, StringComparison.Ordinal);
+        Assert.Contains("E_Mail=\"[REDACTED]\"", message, StringComparison.Ordinal);
+        Assert.All(documents, AssertNoPiiInJsonLine);
+    }
+
+    [Fact]
+    public void IFormattable_values_keep_native_formatting_parity_and_redact_when_modified()
+    {
+        var createdAt = new DateTime(2026, 12, 30, 15, 4, 5, DateTimeKind.Utc);
+        var atOffset = new DateTimeOffset(2026, 12, 30, 10, 4, 5, TimeSpan.FromHours(-5));
+        var duration = TimeSpan.FromMinutes(90);
+        var id = Guid.Parse("12345678-1234-1234-1234-123456789abc");
+
+        void LogSafe(ILogger logger) => logger.LogInformation(
+            "format created={CreatedAt:O} offset={AtOffset:yyyy-MM-dd HH:mm:ss zzz} duration={Duration:c} id={Id}",
+            createdAt,
+            atOffset,
+            duration,
+            id);
+
+        var decorated = Assert.Single(ParseLines(RunJsonLog(LogSafe)));
+        var standard = Assert.Single(ParseLines(RunJsonLog(LogSafe, decorate: false)));
+        var message = MessageOf(decorated);
+        Assert.Equal(MessageOf(standard), message);
+        Assert.Contains(createdAt.ToString("O", CultureInfo.InvariantCulture), message, StringComparison.Ordinal);
+        Assert.Contains(
+            atOffset.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture),
+            message,
+            StringComparison.Ordinal);
+        Assert.Contains(duration.ToString("c", CultureInfo.InvariantCulture), message, StringComparison.Ordinal);
+        Assert.Contains(id.ToString("D", CultureInfo.InvariantCulture), message, StringComparison.Ordinal);
+        Assert.DoesNotContain("[REDACTED]", message, StringComparison.Ordinal);
+        AssertNoPiiInJsonLine(decorated);
+
+        var redactedGuid = Guid.Parse("00000000-0000-0000-0000-1000000001ab");
+        var expectedRepresentation = PiiRedactor.Redact(
+            redactedGuid.ToString(null, CultureInfo.InvariantCulture));
+        var output = RunJsonLog(logger => logger.LogInformation("reference={Id}", redactedGuid));
+        var document = Assert.Single(ParseLines(output));
+        var state = StateOf(document);
+        Assert.Equal(JsonValueKind.String, state.GetProperty("Id").ValueKind);
+        Assert.Equal(expectedRepresentation, StringProperty(state, "Id"));
+        Assert.Equal($"reference={expectedRepresentation}", MessageOf(document));
+        Assert.DoesNotContain(PiiDocument, document.RootElement.GetRawText(), StringComparison.Ordinal);
+        AssertNoPiiInJsonLine(document);
     }
 
     [Fact]

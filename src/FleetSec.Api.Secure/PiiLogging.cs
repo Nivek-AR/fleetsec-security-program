@@ -12,8 +12,15 @@ public static class PiiRedactor
 {
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
 
+    private const string SensitiveFieldPattern =
+        "f[_-]*u[_-]*l[_-]*l[_-]*n[_-]*a[_-]*m[_-]*e"
+        + "|d[_-]*o[_-]*c[_-]*u[_-]*m[_-]*e[_-]*n[_-]*t"
+        + "|e[_-]*m[_-]*a[_-]*i[_-]*l"
+        + "|p[_-]*h[_-]*o[_-]*n[_-]*e"
+        + "|p[_-]*l[_-]*a[_-]*t[_-]*e";
+
     private static readonly Regex JsonFieldPattern = new(
-        @"(?<![A-Za-z0-9_])(?<field>""?(?:full_name|document|email|phone|plate)""?\s*[:=]\s*)(?:""[^""]*""|\[REDACTED\]|\[REDACTION_FAILED\]|[^\r\n,;}\]]*?)(?=$|[\r\n,;}\]]|\s+[A-Za-z_][A-Za-z0-9_]*\s*[:=])",
+        @"(?<![A-Za-z0-9_-])(?<field>""?(?:" + SensitiveFieldPattern + @")""?\s*[:=]\s*)(?:""[^""]*""|\[REDACTED\]|\[REDACTION_FAILED\]|[^\r\n,;}\]]*?)(?=$|[\r\n,;}\]]|\s+[A-Za-z_][A-Za-z0-9_-]*\s*[:=])",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -124,7 +131,7 @@ internal static class PiiSanitizer
                 return SanitizeEnumerable(enumerable);
             }
 
-            if (IsNumeric(value))
+            if (IsPreservedScalar(value))
             {
                 var representation = ConvertToString(value);
                 var redacted = PiiRedactor.Redact(representation);
@@ -222,6 +229,10 @@ internal static class PiiSanitizer
             return SafeFallbackValue;
         }
     }
+
+    private static bool IsPreservedScalar(object value) =>
+        IsNumeric(value)
+        || value is DateTime or DateTimeOffset or TimeSpan or Guid;
 
     private static bool IsNumeric(object value) =>
         value is sbyte or byte or short or ushort or int or uint or long or ulong
