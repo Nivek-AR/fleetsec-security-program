@@ -768,6 +768,19 @@ chmod 700 "$EVIDENCE_WORK_DIR"
 MANIFIESTO_VERSIONES="manifiesto-versiones.jsonl"
 # JSONL de solo agregar: crear si no existe, nunca truncar; un reintento conserva las líneas previas.
 : >> "$MANIFIESTO_VERSIONES"
+
+append_manifest() {
+  python3 -c '
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+obj = json.load(sys.stdin)
+if not isinstance(obj, dict):
+    raise SystemExit("manifest line must be a JSON object")
+with path.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n")
+    fh.flush()
+' "$MANIFIESTO_VERSIONES" <<<"$1"
+}
 ```
 
 Si `SOURCE_LOG_URI` no empieza por `s3://`, registrar en el expediente (`evidencia-source-uri-limitacion.json`) la limitación `source_uri_no_s3` y usar el mecanismo del origen real; los bloques siguientes solo aplican a S3.
@@ -919,8 +932,6 @@ jq --arg K "$SOURCE_KEY" '
    DeleteMarkers: ((.DeleteMarkers // []) | map(select(.Key == $K)))}' \
   "$SOURCE_INVENTORY_RAW" > "$SOURCE_INVENTORY"
 jq '{DeleteMarkers: (.DeleteMarkers // [])}' "$SOURCE_INVENTORY" > "$SOURCE_DELETE_MARKERS"
-jq -r '.Versions[]? | [.Key, .VersionId, (.Size | tostring), (.LastModified // "")] | @tsv' \
-  "$SOURCE_INVENTORY" > "$SOURCE_VERSIONS_TSV"
 ```
 
 **Procedimiento B — prefijo S3 (`MODO_S3=prefijo` o `MODO_S3=bucket_completo`).** Se usa cuando `SOURCE_LOG_URI` termina en `/`: `s3://bucket/prefijo/` con prefijo lógico no vacío terminado en `/`, o `s3://bucket/` únicamente con la autorización registrada en la selección. El inventario incluye todas las versiones bajo el prefijo (coincidencia textual del prefijo completo, incluido el `/` final) y guarda todos los delete markers en un registro aparte:
@@ -945,17 +956,76 @@ jq --arg P "$SOURCE_PREFIX" '
    DeleteMarkers: ((.DeleteMarkers // []) | map(select(.Key | startswith($P))))}' \
   "$SOURCE_INVENTORY_RAW" > "$SOURCE_INVENTORY"
 jq '{DeleteMarkers: (.DeleteMarkers // [])}' "$SOURCE_INVENTORY" > "$SOURCE_DELETE_MARKERS"
-jq -r '.Versions[]? | [.Key, .VersionId, (.Size | tostring), (.LastModified // "")] | @tsv' \
-  "$SOURCE_INVENTORY" > "$SOURCE_VERSIONS_TSV"
 ```
 
-En ambos procedimientos, si el inventario de versiones está vacío o alguna versión carece de `VersionId` válido (`null`), detenerse y registrar el GAP; los delete markers quedan solo en `$SOURCE_DELETE_MARKERS` (clave, `VersionId`, fecha, `IsLatest`) y no entran a `$SOURCE_VERSIONS_TSV`. Antes de descargar, verificar espacio temporal suficiente para **la versión más grande del inventario más un margen fijo del 10 %** (redondeado hacia arriba; no la suma total, porque los temporales de origen y destino nunca coexisten):
+En ambos procedimientos, si el inventario de versiones está vacío o alguna versión carece de `VersionId` válido (`null`), detenerse y registrar el GAP; los delete markers quedan solo en `$SOURCE_DELETE_MARKERS` (clave, `VersionId`, fecha, `IsLatest`) y no entran a `$SOURCE_VERSIONS_TSV`.
+
+**Limitación del transporte TSV (claves no soportadas).** `jq @tsv` escapa tabulación (`\t`), salto de línea (`\n`), retorno de carro (`\r`) y barra invertida (`\\`), y `read -r` no revierte esos escapes: una clave que contenga cualquiera de esos caracteres se leería distinta y `get-object` usaría una clave diferente de la inventariada. Por eso, antes de generar `$SOURCE_VERSIONS_TSV` y antes de cualquier copia, se valida directamente `$SOURCE_INVENTORY` (JSON original). Cada versión cuya clave contenga tabulación, LF, CR o barra invertida se registra en el manifiesto JSONL como `FAIL` con motivo `"clave no soportada por el transporte"` y su identidad completa (`source_bucket`, `source_key` original serializada en JSON y `source_version_id`), sin usar TSV para registrarla. Si hay al menos una, el procedimiento se detiene con código distinto de cero antes de generar el TSV y antes de iniciar cualquier copia (`get-object` y `s3 cp` no se invocan), y la cadena de custodia no puede declararse completa. La función `append_manifest` se define en 5.3.1 para que esta validación y la copia compartan la misma lógica append-only; tras pasar la validación se genera `$SOURCE_VERSIONS_TSV` y se comprueba el espacio temporal.
 
 ```bash
+if ! python3 - "$SOURCE_BUCKET" "$SOURCE_INVENTORY" "$EVIDENCE_WORK_DIR/claves-no-soportadas.jsonl" <<'PY'
+import datetime, json, pathlib, sys
+bucket, inventory_path, out_path = sys.argv[1:4]
+data = json.loads(pathlib.Path(inventory_path).read_text(encoding="utf-8"))
+lines = []
+for version in data.get("Versions") or []:
+    key = version.get("Key")
+    if isinstance(key, str) and any(ch in key for ch in "\t\n\r\\"):
+        lines.append({
+            "manifest_version": 1,
+            "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "status": "FAIL",
+            "reason": "clave no soportada por el transporte",
+            "source_bucket": bucket,
+            "source_key": key,
+            "source_version_id": version.get("VersionId"),
+            "source_size_bytes": version.get("Size"),
+            "source_sha256": None,
+            "dest_bucket": None,
+            "dest_key": None,
+            "dest_version_id": None,
+            "dest_size_bytes": None,
+            "dest_sha256": None,
+            "dest_retention_mode": None,
+            "dest_retain_until": None,
+            "upload_performed": False,
+            "source_temp_cleanup": "not_created",
+            "destination_temp_cleanup": "not_created",
+            "existing_dest_version_ids": [],
+        })
+pathlib.Path(out_path).write_text(
+    "".join(json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n" for obj in lines),
+    encoding="utf-8",
+)
+PY
+then
+  echo "GAP: no se pudo ejecutar la validación de claves no soportadas; detenerse antes de copiar" >&2
+  exit 1
+fi
+UNSUPPORTED_KEYS_FILE="$EVIDENCE_WORK_DIR/claves-no-soportadas.jsonl"
+[ -f "$UNSUPPORTED_KEYS_FILE" ] || {
+  echo "GAP: falta el resultado de validación de claves no soportadas; detenerse antes de copiar" >&2; exit 1;
+}
+UNSUPPORTED_COUNT=0
+while IFS= read -r LINEA_MANIFIESTO; do
+  [ -n "$LINEA_MANIFIESTO" ] || continue
+  if ! append_manifest "$LINEA_MANIFIESTO"; then
+    echo "GAP: no se pudo registrar FAIL de clave no soportada en el manifiesto; detenerse" >&2
+    exit 1
+  fi
+  UNSUPPORTED_COUNT=$((UNSUPPORTED_COUNT + 1))
+done < "$UNSUPPORTED_KEYS_FILE"
+if [ "$UNSUPPORTED_COUNT" -gt 0 ]; then
+  echo "FAIL: ${UNSUPPORTED_COUNT} versión(es) con clave no soportada por el transporte; detenerse antes de generar TSV o copiar" >&2
+  exit 1
+fi
+
 jq -e '(.Versions // []) | length > 0 and all(.[]; ((.VersionId // "") != "" and .VersionId != "null"))' \
   "$SOURCE_INVENTORY" >/dev/null || {
   echo "GAP: inventario de versiones vacío o con VersionId inválido; detenerse" >&2; exit 1;
 }
+jq -r '.Versions[]? | [.Key, .VersionId, (.Size | tostring), (.LastModified // "")] | @tsv' \
+  "$SOURCE_INVENTORY" > "$SOURCE_VERSIONS_TSV"
 MAX_VERSION_BYTES="$(awk -F'\t' 'BEGIN {m = 0} {if ($3 + 0 > m) m = $3 + 0} END {print m}' "$SOURCE_VERSIONS_TSV")"
 NEEDED_BYTES="$(( MAX_VERSION_BYTES + (MAX_VERSION_BYTES + 9) / 10 ))"
 AVAILABLE_BYTES="$(df -Pk "$EVIDENCE_WORK_DIR" | awk 'NR == 2 {print $4 * 1024}')"
@@ -1006,19 +1076,6 @@ secure_delete_temp() {
     return 1
   fi
   printf '%s;verified_removed' "$method"
-}
-
-append_manifest() {
-  python3 -c '
-import json, pathlib, sys
-path = pathlib.Path(sys.argv[1])
-obj = json.load(sys.stdin)
-if not isinstance(obj, dict):
-    raise SystemExit("manifest line must be a JSON object")
-with path.open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n")
-    fh.flush()
-' "$MANIFIESTO_VERSIONES" <<<"$1"
 }
 
 version_last_status() {
@@ -1405,7 +1462,7 @@ El manifiesto debe registrar, como mínimo, los campos exigidos. Se construye en
 | SHA-256 de cada archivo | SHA-256 local de la versión exacta de origen (`source_sha256`) y de la versión exacta descargada del destino (`dest_sha256`, `get-object --version-id`) registrados en cada línea final `PASS`/`FAIL` de `manifiesto-versiones.jsonl`, con la clave única por versión; el `ETag` no se usa como hash; para snapshots no hay archivo descargable: registrar `SnapshotId`, `VolumeId`, estado, tamaño, cifrado y etiquetas, y explicar que el hash de archivo no aplica al snapshot EBS. |
 | Snapshots | `VolumeId`, `SnapshotId`, `State`, `StartTime`, `VolumeSize`, `Encrypted`, `KmsKeyId` y `Tags` de `evidencia-snapshot-*.json`. |
 | Autorización de bucket completo | Solo si `SOURCE_LOG_URI` es `s3://bucket/`: `evidencia-autorizacion-bucket-completo.jsonl` con `responsable`, `fecha_utc`, `alcance` y `referencia_autorizacion`; requiere `ALLOW_FULL_BUCKET_INVENTORY=yes`, `FULL_BUCKET_INVENTORY_AUTHORIZATION_REF` no vacío y `FULL_BUCKET_INVENTORY_RESPONSIBLE` no vacío antes de inventariar o copiar. |
-| Resultado de verificaciones | Versionado `Enabled`, Object Lock `Enabled`, retención por defecto `COMPLIANCE` y duración observada vs. `<RETENTION_PERIOD>`, retención `COMPLIANCE` + `RetainUntilDate` de cada versión de destino, comparación de tamaños y SHA-256 origen/destino, limpieza de ambos temporales registrada y verificada, precondiciones de 5.3.1 (incluido espacio para la versión más grande + 10 %), delete markers separados, limitaciones de eventos/regiones del Paso 3 y estado `completed` de cada snapshot, estados finales de cada export task y resultado `PASS/FAIL`; `PASS` solo tras verificar SHA-256, tamaño, retención `COMPLIANCE` y eliminación de ambos temporales, y `FAIL` con motivo y todos los datos de destino conocidos, incluida una subida ya hecha y no verificada; si alguna versión no termina en `PASS` (`FAIL`, `IN_PROGRESS` o sin línea final) o hay algún GAP, no declarar evidencia completa. |
+| Resultado de verificaciones | Versionado `Enabled`, Object Lock `Enabled`, retención por defecto `COMPLIANCE` y duración observada vs. `<RETENTION_PERIOD>`, retención `COMPLIANCE` + `RetainUntilDate` de cada versión de destino, comparación de tamaños y SHA-256 origen/destino, limpieza de ambos temporales registrada y verificada, precondiciones de 5.3.1 (incluido espacio para la versión más grande + 10 %), validación de claves no soportadas por el transporte TSV sobre el inventario JSON original (cada clave con tabulación, LF, CR o barra invertida queda como `FAIL` con motivo `clave no soportada por el transporte` y detiene el procedimiento antes de copiar), delete markers separados, limitaciones de eventos/regiones del Paso 3 y estado `completed` de cada snapshot, estados finales de cada export task y resultado `PASS/FAIL`; `PASS` solo tras verificar SHA-256, tamaño, retención `COMPLIANCE` y eliminación de ambos temporales, y `FAIL` con motivo y todos los datos de destino conocidos, incluida una subida ya hecha y no verificada; si alguna versión no termina en `PASS` (`FAIL`, `IN_PROGRESS` o sin línea final) o hay algún GAP, no declarar evidencia completa. |
 
 ### Por qué el Paso 5 no tiene rollback
 
