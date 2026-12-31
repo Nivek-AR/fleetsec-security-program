@@ -251,7 +251,10 @@ public class RateLimitOperationReadinessTests
         using var client = DynamoDbRateLimitStore.CreateClient(serviceUrl, "us-east-1");
         await new DynamoTableInitializer(client, table).EnsureAsync();
 
-        var time = new ManualTimeProvider();
+        // Use the real clock: DynamoDB Local enforces TTL against the wall clock, so a fixed
+        // historical manual time would make every written item already expired and let the TTL
+        // sweeper delete the real counter between reads.
+        var time = TimeProvider.System;
         var logger = new RecordingLogger();
         var options = Options(intervalMs: 500);
         var primary = new DynamoDbRateLimitStore(client, table, time);
