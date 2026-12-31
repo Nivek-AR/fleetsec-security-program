@@ -296,6 +296,21 @@ class PipelineTests(unittest.TestCase):
         line_only = run_semgrep.finding_for_result(result(None), "full")
         self.assertTrue(line_only["id"].endswith(":10"))
 
+    def test_semgrep_sanitization_collisions_yield_distinct_stable_ids(self) -> None:
+        def result(path: str) -> dict:
+            return {
+                "check_id": "fleetsec-csharp-sql-concat",
+                "path": path,
+                "extra": {"severity": "ERROR", "message": "SQL concatenation"},
+                "start": {"line": 10, "col": 3},
+            }
+
+        spaced = run_semgrep.finding_for_result(result("src/my file.cs"), "full")
+        hyphenated = run_semgrep.finding_for_result(result("src/my-file.cs"), "full")
+        self.assertNotEqual(spaced["id"], hyphenated["id"])
+        self.assertEqual(spaced["id"], run_semgrep.finding_for_result(result("src/my file.cs"), "full")["id"])
+        self.assertEqual(hyphenated["id"], run_semgrep.finding_for_result(result("src/my-file.cs"), "full")["id"])
+
     def test_gitleaks_finding_for_item_discriminates_start_line(self) -> None:
         def item(line: int) -> dict:
             return {
@@ -330,6 +345,40 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(second["id"].endswith(":7:21"))
         line_only = run_gitleaks.finding_for_item(item(None), REPO_ROOT)
         self.assertTrue(line_only["id"].endswith(":7"))
+
+    def test_trivy_image_target_sanitization_collisions_yield_distinct_valid_ids(self) -> None:
+        commit = "1" * 40
+        vuln = {
+            "VulnerabilityID": "CVE-2026-7777",
+            "Severity": "HIGH",
+            "PkgName": "pkg",
+            "InstalledVersion": "1.0.0",
+        }
+        raw = {
+            "Trivy": {"Version": "0.77.0"},
+            "Results": [
+                {"Target": "dir/my lib", "Vulnerabilities": [dict(vuln)]},
+                {"Target": "dir/my-lib", "Vulnerabilities": [dict(vuln)]},
+            ],
+        }
+        report = trivy_image.evaluate(raw, self.policy, commit)
+        ids = [finding["id"] for finding in report["findings"]]
+        self.assertEqual(len(ids), 2)
+        self.assertNotEqual(ids[0], ids[1])
+        job_policy = next(job for job in self.policy["required_jobs"] if job["tool"] == "trivy-image")
+        evaluate_core.validate_trusted_report(
+            job_policy, report, commit, self.policy, security_dir=SECURITY_DIR
+        )
+
+    def test_lossless_finding_id_keeps_exact_format_without_digest(self) -> None:
+        finding = common.make_finding(
+            scanner="checkov",
+            rule="CKV_AWS_24:aws_security_group.x",
+            severity="HIGH",
+            path="main.tf",
+            message="CKV_AWS_24 failed for aws_security_group.x",
+        )
+        self.assertEqual(finding["id"], "checkov:CKV_AWS_24:aws_security_group.x:main.tf")
 
     def test_trivy_image_discriminator_separates_ambiguous_package_tuples(self) -> None:
         commit = "c" * 40
@@ -434,6 +483,49 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(severities["10020"], "LOW")
         self.assertEqual(len(blocking), 1)
         self.assertNotIn("http", json.dumps(report))
+
+    def test_zap_long_paths_are_bounded_valid_and_distinct(self) -> None:
+        prefix = "/api/v1/" + "a" * 232
+        first_path = prefix + "b" * 80
+        second_path = prefix + "c" * 80
+        self.assertEqual(len(first_path), 320)
+        self.assertEqual(len(second_path), 320)
+        raw = {
+            "site": [
+                {
+                    "alerts": [
+                        {
+                            "pluginid": "40018",
+                            "riskcode": "2",
+                            "alert": "Long path finding",
+                            "instances": [
+                                {"uri": f"http://secure{first_path}", "method": "GET"},
+                                {"uri": f"http://secure{second_path}", "method": "GET"},
+                            ],
+                        }
+                    ]
+                }
+            ]
+        }
+        coverage = {
+            "protected_total": 9,
+            "covered_total": 9,
+            "coverage_ratio": 1.0,
+            "required_ratio": 0.8,
+            "meets_threshold": True,
+        }
+        commit = "d" * 40
+        report, findings, _ = dast_stage.parse_zap_report(raw, self.policy, commit, coverage)
+        ids = [finding["id"] for finding in findings]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
+        for finding_id in ids:
+            self.assertLessEqual(len(finding_id), common.MAX_FINDING_ID_LEN)
+            self.assertTrue(finding_id.startswith("zap:40018:GET:"))
+        job_policy = next(job for job in self.policy["required_jobs"] if job["tool"] == "zap")
+        evaluate_core.validate_trusted_report(
+            job_policy, report, commit, self.policy, security_dir=SECURITY_DIR
+        )
 
     def test_zap_high_finding_recomputed_as_blocking(self) -> None:
         report = common.make_report(

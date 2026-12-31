@@ -108,15 +108,21 @@ def sanitize_markdown(value: Any, max_len: int = 3000) -> str:
     return text
 
 
+def bound_id(raw: str) -> str:
+    raw = str(raw)
+    cleaned = SAFE_ID_RE.sub("-", raw)
+    if cleaned == raw and len(cleaned) <= MAX_FINDING_ID_LEN:
+        return cleaned
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    suffix = "-" + digest
+    return cleaned[: MAX_FINDING_ID_LEN - len(suffix)] + suffix
+
+
 def finding_id(scanner: str, rule: str, path: str, discriminator: str = "") -> str:
     parts = [scanner, rule, normalize_path(path)]
     if discriminator:
         parts.append(discriminator)
-    cleaned = SAFE_ID_RE.sub("-", ":".join(parts))
-    if len(cleaned) > MAX_FINDING_ID_LEN:
-        digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
-        return cleaned[: MAX_FINDING_ID_LEN - 17] + "-" + digest
-    return cleaned
+    return bound_id(":".join(parts))
 
 
 def trivy_package_discriminator(vuln: dict) -> str:
