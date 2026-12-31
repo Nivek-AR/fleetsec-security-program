@@ -1,0 +1,54 @@
+# Local verification — PR 6 / B4-22 duplicate user registration
+# date_utc: 2026-12-31T06:04:33Z
+# tested_commit: 0f5f6f94342cbc4eec36d84d4ac2bd0a200c51d2
+# exit_code: 0
+
+== git diff --check ==
+exit=0 (no whitespace errors in committed diff)
+
+== protected paths unchanged (README.md, Terraform, workflows, watchdog) ==
+git diff --name-only c7457a1dbf63ae9658902cff7ba1211e41823710..HEAD lists only:
+docs/openapi/fleetsec-openapi-v1.yaml
+docs/security-pipeline.md
+docs/terraform-baseline.md
+docs/traceability-matrix.md
+poc/tests/regression_users_duplicate.py
+scripts/run-evidence.sh
+src/FleetSec.Api.Secure/Program.cs
+src/FleetSec.Api.Secure/SqliteErrors.cs
+tests/FleetSec.Api.Secure.Tests/DbUserConflictTests.cs
+
+== .NET tests ==
+command: env DYNAMODB_SERVICE_URL=http://127.0.0.1:18000 dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj -v q --nologo
+result: Correctas! - Con error: 0, Superado: 250, Omitido: 0, Total: 250 (net10.0)
+exit=0
+focused DbUserConflictTests: 2/2 passed (real UNIQUE violation 19/2067 identified; real NOT NULL violation 1299 not identified)
+
+== Python unittest discover (CI suite) ==
+command: python -m unittest discover -s .github/security/tests -p 'test_*.py' -q
+result: Ran 362 tests ... OK
+exit=0
+
+== HTTP regression (FleetSec.Api.Secure in compose, project fleetsec only) ==
+evidence/regression-users-duplicate.txt exit_code=0: 6/6 PASS
+  - legitimate create -> 201 role driver
+  - same username again -> 409 exact body {"error":"username_taken"}
+  - 10 concurrent creates released by threading.Barrier(10) -> exactly one 201, nine 409, no 500, all 10 responses checked, no retries
+  - GET /api/v1/admin/users -> exactly one user with the concurrent username
+  - role field in body -> 400 role_not_assignable
+  - docker compose logs secure contains "users.create conflict" and none of the generated usernames
+
+== run-evidence.sh full local run note ==
+The new step regression-users-duplicate passed (exit 0). Three unrelated pre-existing compose
+integration steps failed on main and were not modified (outside this change's scope):
+regression-rate-limit-v07 and regression-startup-readiness count the literal marker twice in JSON
+logs (Message plus State {OriginalFormat}), and lab-setup-check reports the two declared Dockerfile
+VOLUME mounts (/app/data, /tmp) of fleetsec-secure. Original tracked evidence files were restored;
+only evidence/regression-users-duplicate.txt and this directory are added by the evidence commit.
+
+== GitHub CI for tested commit ==
+Security Scan run 52911275293 success 13/13 jobs (5.83 min)
+https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52911275293
+Security Policy Publisher run 52911969886 success
+https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52911969886
+security-policy status 62925712387 success (2026-12-31T05:56:07Z)
