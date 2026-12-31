@@ -26,7 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from common import SEED_PASSWORD, ensure_dynamo_table, http  # noqa: E402
+from common import SEED_PASSWORD, count_log_events, ensure_dynamo_table, http  # noqa: E402
 
 IMAGE = "fleetsec-lab-secure"
 NETWORK = "fleetsec-secure-edge"
@@ -76,7 +76,7 @@ def wait_dynamo_available(timeout: float = 40.0) -> bool:
 
 
 def event_count(logs: str, marker: str) -> int:
-    return logs.count(marker)
+    return count_log_events(logs, marker)
 
 
 def has_no_pii(logs: str) -> bool:

@@ -31,7 +31,7 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
-from common import SEED_PASSWORD, ensure_dynamo_table, http  # noqa: E402
+from common import SEED_PASSWORD, count_log_events, ensure_dynamo_table, http  # noqa: E402
 from regression_rate_limit import Container, DYNAMO_URL  # noqa: E402
 
 
@@ -213,12 +213,12 @@ def main() -> int:
                 and ready_body.get("status") == "degraded"
                 and login == 200
                 and bool(login_body.get("access_token"))
-                and logs.count("auth.rate_limit.degraded") == 1
+                and count_log_events(logs, "auth.rate_limit.degraded") == 1
                 and "auth.rate_limit.recovered" not in logs
             )
             return ok, (
                 f"live={live.status} ready={ready_status}:{ready_body.get('status')} login={login} "
-                f"degraded_events={logs.count('auth.rate_limit.degraded')}"
+                f"degraded_events={count_log_events(logs, 'auth.rate_limit.degraded')}"
             )
 
         check("app starts with DynamoDB down, is live and ready in degraded mode, and serves login", degraded_startup)

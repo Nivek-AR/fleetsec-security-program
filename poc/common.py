@@ -68,6 +68,34 @@ def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+def count_log_events(logs: str, marker: str) -> int:
+    """Count structured JSON log events whose Message string contains the marker.
+
+    Every non-empty line is one JSON event. Only the top-level Message string counts, so
+    the same marker repeated in State (for example State.{OriginalFormat}) counts once per
+    line. A line containing the marker that is not valid JSON raises ValueError.
+    """
+    count = 0
+    for raw_line in logs.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError as exc:
+            if marker in line:
+                raise ValueError(
+                    f"invalid JSON log line containing marker {marker!r}: {line[:160]}"
+                ) from exc
+            continue
+        if not isinstance(event, dict):
+            continue
+        message = event.get("Message")
+        if isinstance(message, str) and marker in message:
+            count += 1
+    return count
+
+
 def unique_suffix() -> str:
     return uuid.uuid4().hex[:8]
 
