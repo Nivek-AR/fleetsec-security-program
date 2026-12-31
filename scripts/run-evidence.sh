@@ -21,7 +21,7 @@ EVIDENCE="evidence"
 mkdir -p "$RESULTS" "$LOGS" "$EVIDENCE"
 rm -f "$EVIDENCE"/*.txt
 
-COMMIT="$(git rev-parse --short HEAD)"
+COMMIT="$(git rev-parse HEAD)"
 STEP_FAILURES=0
 docker volume ls -q | LC_ALL=C sort -u > "$RESULTS/volumes-before.txt"
 
