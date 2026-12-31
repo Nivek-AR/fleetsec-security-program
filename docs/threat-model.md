@@ -108,10 +108,16 @@ STRIDE por superficie, con el requisito del PDF que lo cubre.
   funciones real.
 - El PDF pide mínimo 8/10 remediaciones; este repositorio entrega las 10 obligatorias y las 3 bonus.
 
-## 7. Fuera de alcance (en esta fase)
+## 7. Fuera de alcance (decisión vigente para la entrega)
 
-- Despliegue real en AWS, preflight de cuenta, crédito y servicios permitidos: bloque 4-5, pendiente de
-  conectar la cuenta AWS.
-- Pipeline DevSecOps, ZAP autenticado, break-glass operativo en GitHub: bloque 3.
-- VAPT formal en PDF, IOCs enriquecidos, Sigma, playbook IR, MITRE ATT&CK y resumen CEO: bloque 6.
-- Reporte de IA completo y video: bloque 7 y 9.
+- **Sin despliegue real en AWS ni conexión de cuenta AWS:** la ficha no exige cuenta AWS ni despliegue
+  real; la decisión vigente es no desplegar (ADR-0003). La IaC de `modules/security-baseline` e
+  `infra/staging` se valida localmente con `terraform validate`, `terraform test`, plan offline y
+  Checkov; el apply real, el preflight de cuenta y la medición del puntaje de Security Hub son
+  N/A operativo sin cuenta AWS.
+- **Entregables de la ficha completos:** el pipeline DevSecOps, el módulo Terraform, el informe VAPT
+  en PDF, las reglas Sigma, el playbook IR, el mapeo MITRE ATT&CK, el RCA, el resumen CEO y el plan de
+  remediación P1/P2/P3 están versionados y verificados localmente.
+- **Video de sustentación:** queda reservado el lugar del enlace en el README; se publica después del
+  merge.
+- **Mejoras fuera de la ficha:** se consolidan en la sección «Desafíos y Próximos Pasos» del README.

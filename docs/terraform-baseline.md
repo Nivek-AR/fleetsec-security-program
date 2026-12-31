@@ -1449,7 +1449,10 @@ cumplidas:
   logs (skip `CKV_AWS_91`) y CloudFront tampoco (skip `CKV_AWS_86`); el logging del WAF es
   telemetría de seguridad y no reemplaza los datos operativos del ALB ni de CloudFront.
 
-### Próximos pasos fuera de la ficha
+### Mejoras fuera de la ficha
+
+El listado consolidado de mejoras no exigidas por la ficha, con su razón, está en la sección
+«Desafíos y Próximos Pasos» del README; aquí se conserva la justificación técnica y la evidencia.
 
 - Access logs del ALB y de CloudFront (B4-13).
 - Matriz de ruta + método + autenticación + query strings de la OpenAPI contra la configuración de

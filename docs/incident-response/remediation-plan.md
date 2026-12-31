@@ -1,5 +1,8 @@
 # Plan de remediación post-incidente — FleetSec (entregable 04)
 
+Las mejoras no exigidas por la ficha se consolidan, con su razón, en la sección «Desafíos y
+Próximos Pasos» del README; este plan conserva las acciones P1/P2/P3 del incidente y sus GAP.
+
 Acciones organizadas por prioridad (P1 inmediata, P2 corto plazo, P3 estructural). Los esfuerzos son estimaciones de planeación, no mediciones. Las áreas responsables son propuestas organizativas. Los controles existentes se referencian por recurso de `modules/security-baseline`; cuando no existe control en el repo se indica como GAP, sin asumir despliegue en una cuenta real.
 
 ## P1 — Inmediatas (contención, evidencia y cierre del vector)
