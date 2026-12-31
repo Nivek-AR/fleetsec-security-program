@@ -81,6 +81,9 @@ services:
         ipv4_address: 203.0.113.131
       secure-ingress:
         ipv4_address: 203.0.113.201
+    tmpfs:
+      - /app/data:uid=1654,gid=1654,mode=755
+      - /tmp:uid=1654,gid=1654,mode=755
     environment:
       SECRETS_BROKER_CA_URL: http://secrets-broker:8090/ca
       JWT_SIGNING_KEY_URL: https://secrets-broker:8443/secrets/jwt-signing-key

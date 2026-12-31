@@ -119,6 +119,10 @@ class Container:
         merged.update(env)
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
         cmd = ["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:8080"]
+        cmd += [
+            "--tmpfs", "/app/data:uid=1654,gid=1654,mode=755",
+            "--tmpfs", "/tmp:uid=1654,gid=1654,mode=755",
+        ]
         if network:
             cmd += ["--network", network]
         for key, value in merged.items():
