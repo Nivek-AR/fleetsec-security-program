@@ -1,6 +1,6 @@
 # command: python poc/tests/regression_v10_zones.py --json-output local/results/v10-zones.json
-# date_utc: 2026-12-27T00:11:24Z
-# commit: 62fc34f
+# date_utc: 2026-12-31T11:19:50Z
+# commit: 3c7cd3b3750be3067dd1ba4725d4feac9b50dd08
 # exit_code: 0
 
 Caso                                                                                      Resultado Detalle

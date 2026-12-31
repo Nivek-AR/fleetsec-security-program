@@ -1,6 +1,6 @@
 # command: python poc/tests/host_isolation.py --json-output local/results/host-isolation.json
-# date_utc: 2026-12-27T00:11:20Z
-# commit: 62fc34f
+# date_utc: 2026-12-31T11:19:46Z
+# commit: 3c7cd3b3750be3067dd1ba4725d4feac9b50dd08
 # exit_code: 0
 
 Caso                                                                                        Resultado Detalle
@@ -14,7 +14,7 @@ fleetsec-sims-vulnerable cannot reach internal gateways on fleetsec ports       
 Vulnerable SSRF cannot reach host.docker.internal or gateway on fleetsec ports (502)        PASS      http://host.docker.internal:18000/->502:fetch_failed; http://host.docker.internal:18001/->502:fetch_failed; http://host.docker.internal:18002/->502:fetch_failed; http://host.docker.internal:18081/->502:fetch_failed ... (12 targets)
 demo endpoints remain reachable from the host on 127.0.0.1 (Vulnerable/Secure 200)          PASS      vulnerable=200 secure=200
 PoC support ports remain reachable from the host (FleetPay sim 401, DynamoDB 400)           PASS      fleetpay=401 dynamodb=400
-only the two fixed-map edge proxies publish ports, exactly the required fleetsec ports      PASS      published={'secure-edge-proxy': {'18002', '18000'}, 'vulnerable-edge-proxy': {'18081', '18001'}}
+only the two fixed-map edge proxies publish ports, exactly the required fleetsec ports      PASS      published={'secure-edge-proxy': {'18002', '18000'}, 'vulnerable-edge-proxy': {'18001', '18081'}}
 every published host port is bound to 127.0.0.1                                             PASS      all_loopback=True
 
 Host isolation PASS: 11 of 11

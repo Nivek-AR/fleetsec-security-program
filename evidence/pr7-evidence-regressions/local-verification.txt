@@ -1,0 +1,102 @@
+# Local verification — PR 7 evidence regression corrections
+# date_utc: 2026-12-31T11:22:38Z
+# tested_commit: 3c7cd3b3750be3067dd1ba4725d4feac9b50dd08
+# exit_code: 0
+
+== git diff --check ==
+exit=0 (no whitespace errors in committed diff)
+
+== protected paths unchanged (README.md, Terraform, workflows, watchdog, Dockerfile.secure) ==
+git diff --name-only 5e86b7249aed3131db215096b009b02b078cc684..HEAD lists only:
+.github/security/tests/test_poc_log_events.py
+compose.yaml
+docs/security-pipeline.md
+docs/traceability-matrix.md
+poc/common.py
+poc/tests/lab_setup_check.py
+poc/tests/regression_rate_limit.py
+poc/tests/regression_startup_readiness.py
+poc/tests/secure_startup.py
+scripts/run-evidence.sh
+src/FleetSec.Api.Secure/Db.cs
+tests/FleetSec.Api.Secure.Tests/DbUserConflictTests.cs
+Dockerfile.secure unchanged (VOLUME ["/app/data", "/tmp"] intact); README.md, Terraform, workflows and watchdog unchanged.
+
+== UID/GID verified from the rebuilt Secure image ==
+image: fleetsec-lab-secure:latest
+image_id: sha256:70dbf1118f7b9a4ca14bd6505db626d0657d84ba3b1d9fffb75a8609fa1e45e8
+config_user: 1654
+config_volumes: {"/app/data": {}, "/tmp": {}}
+id -u: 1654
+id -g: 1654
+id: uid=1654(app) gid=1654(app) groups=1654(app)
+
+== Effective HostConfig.Tmpfs and Mounts (real docker inspect) ==
+HostConfig.Tmpfs:
+  /app/data: uid=1654,gid=1654,mode=755
+  /tmp: uid=1654,gid=1654,mode=755
+Mounts: [] (docker 29.8.1 does not list HostConfig.Tmpfs entries in .Mounts; lab_setup_check accepts only the allowed tmpfs entries if a daemon exposes them)
+lab-setup-check: 26/26 PASS (including exact HostConfig.Tmpfs, allowed Mounts, no other mounts)
+GET /api/v1/health/ready -> 200 (regression-startup-readiness PASS 6/6)
+
+== .NET suite (full) ==
+command: docker compose up -d (fleetsec project; DynamoDB Local healthy) && env DYNAMODB_SERVICE_URL=http://127.0.0.1:18000 dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --logger "console;verbosity=normal" -v q --nologo && docker compose down
+result: 251 passed, 0 failed, 0 skipped (net10.0)
+focused DbUserConflictTests: 3/3 passed
+note: a first standalone attempt had one transient failure in RateLimitOperationReadinessTests.Real_dynamodb_local_operations_are_probed_directly_cleaned_and_keep_real_counters_intact; the focused test then passed and the full suite rerun passed 251/251.
+other tests: DbUserConflictTests.TemporaryDatabase_RestoresPreviousPathWhenDisposed passed; no ClearAllPools remains in src/tests; no FLEETSEC_DB mutation remains in tests.
+
+== Python suite (full) ==
+command: python -m unittest discover -s .github/security/tests -p 'test_*.py' -q
+result: Ran 366 tests ... OK
+new helper tests: test_poc_log_events.py 4/4 (Message -> 1; Message+State -> 1; State only -> 0; invalid JSON line with marker -> ValueError)
+static: ruff --select F401,F821,F822,F823 on poc/.github/security/scripts -> All checks passed
+
+== run-evidence.sh (full, final run on tested commit) ==
+command: bash scripts/run-evidence.sh
+exit=0
+steps:
+  poc-matrix exit 0
+  legit-flows exit 0
+  cvss-validation exit 0
+  password-cost exit 0
+  regression-redirects-v13 exit 0
+  regression-ssrf-redirects-v03 exit 0
+  regression-logging-v08 exit 0
+  regression-users-duplicate exit 0
+  secure-hardening-check exit 0
+  secure-startup-jwt-key exit 0
+  regression-rate-limit-v07 exit 0 (42/42)
+  regression-startup-readiness exit 0 (6/6)
+  regression-client-ip exit 0
+  isolation-zones exit 0
+  host-isolation exit 0
+  v10-zones exit 0
+  exposure-check exit 0
+  gitleaks-without-config exit 1 (expected negative)
+  gitleaks-with-config exit 0
+  gitleaks-other-secret exit 1 (expected negative)
+  gitleaks-same-value-other-path exit 1 (expected negative)
+  dotnet-restore-locked exit 0
+  dotnet-test-secure exit 0 (251/251)
+  lab-setup-check exit 0 (26/26)
+  secret-leak-check exit 0
+post-down check: docker volume ls -q before/after -> no new Docker volumes remain (final after inventory diff empty)
+evidence files regenerated with # commit: 3c7cd3b3750be3067dd1ba4725d4feac9b50dd08
+
+== Inventory of scripts that run the Secure image ==
+compose.yaml (service secure) | compose container (not docker run) | --rm n/a | tmpfs applied via service tmpfs for /app/data and /tmp uid=1654,gid=1654,mode=755
+poc/tests/regression_rate_limit.py (Container) | docker run -d --name | no --rm | tmpfs applied: --tmpfs /app/data:uid=1654,gid=1654,mode=755 --tmpfs /tmp:uid=1654,gid=1654,mode=755
+poc/tests/regression_startup_readiness.py | uses Container from regression_rate_limit.py | no --rm | tmpfs inherited from Container
+poc/tests/regression_client_ip.py | uses Container from regression_rate_limit.py | no --rm | tmpfs inherited from Container
+poc/tests/secure_startup.py (invalid-key refusal cases) | docker run --rm | yes | tmpfs not applied: --rm removes associated anonymous volumes
+poc/tests/secure_startup.py (valid startup container) | docker run -d --name | no --rm | tmpfs applied with same two --tmpfs options
+poc/tests/lab_broker_probe.py (probe_from_untrusted_container) | docker run --rm | yes | tmpfs not applied: --rm removes associated anonymous volumes
+poc/tests/regression_isolation.py (plain HTTP probe) | docker run --rm | yes | tmpfs not applied: --rm removes associated anonymous volumes
+poc/tests/ecs_task_ephemeral_storage.py | docker run -d with explicit named volumes /app/data and /tmp; plus docker run --rm delete check | mixed | excluded: uses explicit volumes intentionally and is not modified
+poc/tests/lab_setup_check.py | compose up/down | n/a | observes compose tmpfs via docker inspect
+scripts/run-evidence.sh | compose up/down | n/a | observes compose tmpfs; captures volume inventory before/after
+
+== Official syntax checks ==
+Compose Specification, container spec tmpfs: `<path>:<options>` with options `mode`, `uid`, `gid` (https://docs.docker.com/reference/compose-file/container-spec/#tmpfs); `docker compose config` renders secure tmpfs as the two expected strings.
+xUnit.net v2 (project xunit 2.9.3): selective collection opt-out `[CollectionDefinition("Database", DisableParallelization = true)]` plus `[Collection("Database")]` (https://xunit.net/docs/running-tests-in-parallel); project-wide parallelization not disabled.
