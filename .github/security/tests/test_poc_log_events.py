@@ -42,6 +42,19 @@ class CountLogEventsTests(unittest.TestCase):
             count_log_events("not json auth.rate_limit.degraded", "auth.rate_limit.degraded")
         self.assertIn("auth.rate_limit.degraded", str(raised.exception))
 
+    def test_invalid_json_error_does_not_include_line_content(self) -> None:
+        sensitive_value = "fictitious-sensitive-value-9f2c7a41"
+        with self.assertRaises(ValueError) as raised:
+            count_log_events(
+                f"not json {sensitive_value} auth.rate_limit.degraded",
+                "auth.rate_limit.degraded",
+            )
+        message = str(raised.exception)
+        self.assertNotIn(sensitive_value, message)
+        self.assertIn("auth.rate_limit.degraded", message)
+        self.assertIn("line 1", message)
+        self.assertIn("JSONDecodeError", message)
+
 
 if __name__ == "__main__":
     unittest.main()
