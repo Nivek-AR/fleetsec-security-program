@@ -2,10 +2,11 @@ title: S3 GetObject data event in CloudTrail (base rule for bulk correlation)
 id: 42e9b8d7-acd4-4579-a93f-5cbde16bd335
 status: test
 description: >-
-  Base detection for S3 GetObject data events in CloudTrail. S3 object-level
-  data events are not enabled by default and are not enabled by the Terraform
-  in this repository; this rule and its correlation require a trail with S3
-  data events for the monitored bucket.
+  Base detection for S3 GetObject data events in CloudTrail. CloudTrail
+  advanced event selectors in modules/security-baseline model S3 data GetObject
+  events and exclude the trail's own bucket; this telemetry is modeled and
+  validated in IaC, NOT received in AWS. This rule and its correlation depend
+  on that modeled telemetry being deployed.
 references:
   - https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-data-events-with-cloudtrail.html
   - https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-record-contents.html

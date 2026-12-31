@@ -39,8 +39,6 @@ La ficha es relativa (`T+...`) y no entrega región, fechas absolutas, nombres d
 | `<INCIDENT_START_UTC>` / `<INCIDENT_END_UTC>` | Instantes UTC reales correspondientes a T+00:00 y T+02:00 (o ventana de investigación del incidente). | La ficha no da fecha/hora absoluta; obtenerlos del hallazgo original y de la recepción de la alerta. No inventar fechas. |
 | `<SOURCE_LOG_URI>` | Ubicación real de los logs de origen a copiar. | La ficha no la da. **No asumir que es `fleetpay-prod-drivers`**. Si no es un URI S3, usar el mecanismo de origen que corresponda y documentarlo. Si es S3: `s3://bucket/clave` (sin `/` final) es un objeto; `s3://bucket/prefijo/` (prefijo no vacío terminado en `/`) es un prefijo; `s3://bucket` sin `/` final es URI incompleta y detiene el paso; `s3://bucket/` solo se permite con la autorización de bucket completo. |
 | `ALLOW_FULL_BUCKET_INVENTORY` / `FULL_BUCKET_INVENTORY_AUTHORIZATION_REF` / `FULL_BUCKET_INVENTORY_RESPONSIBLE` | Autorización explícita para inventariar y copiar el bucket completo cuando `SOURCE_LOG_URI` es `s3://bucket/`. | `ALLOW_FULL_BUCKET_INVENTORY` debe ser `yes`, `FULL_BUCKET_INVENTORY_AUTHORIZATION_REF` no debe estar vacío y `FULL_BUCKET_INVENTORY_RESPONSIBLE` debe identificar al responsable que autoriza. Se registran responsable, fecha UTC, alcance y referencia en `evidencia-autorizacion-bucket-completo.jsonl`; sin `ALLOW=yes` y la referencia no vacía (o sin responsable que registrar) se detiene antes de inventariar o copiar. |
-| `<FORENSIC_BUCKET>` | Bucket forense con versionado y S3 Object Lock habilitados. | La ficha no lo da; debe existir o aprobarse antes del Paso 5. |
-| `<RETENTION_PERIOD>` | Duración de la retención por defecto del bucket forense (días o años) que se verifica con `get-object-lock-configuration`. | La ficha no la da; se contrasta contra la configuración observada antes de copiar. |
 | `<LOG_GROUP_NAME>` | Log group de CloudWatch Logs a exportar (uno por elemento de `LOG_GROUP_NAMES`). | La ficha no da log groups. |
 | `<EXPORT_WINDOW_START_UTC>` / `<EXPORT_WINDOW_END_UTC>` | Ventana de exportación en UTC ISO-8601 para `create-export-task`. | La ficha no la da. Se convierte a milisegundos desde epoch para la CLI. |
 | `ACCESS_KEY_ID` | ID de cada access key de las identidades IAM del incidente. | Se obtiene con `aws iam list-access-keys` en el Paso 1; no se escribe a mano. |
@@ -48,6 +46,8 @@ La ficha es relativa (`T+...`) y no entrega región, fechas absolutas, nombres d
 | IDs de ENI, SG, subred, NACL, volumen y snapshot | Recursos derivados de `i-0abc1234def56789`. | Se obtienen con comandos de solo lectura del Paso 4 y Paso 5; no se inventan. |
 | `REVOKE_BEFORE_UTC` | Marca temporal UTC de corte para `aws:TokenIssueTime`. | Se genera con `date -u` en el momento del Paso 3. |
 | `NEW_PASSWORD` | Contraseña nueva de rollback del Paso 2. | Se obtiene de un canal aprobado de secretos; nunca se registra ni se versiona. |
+
+**Variables forenses derivadas de Terraform (no son marcadores de la ficha):** el bucket forense y su retención por defecto están modelados en `modules/security-baseline` y expuestos también en `infra/staging` con los outputs `forensic_bucket_name` y `forensic_bucket_retention_days`. El Paso 5.2 obtiene `FORENSIC_BUCKET` con `terraform -chdir=infra/staging output -raw forensic_bucket_name` y `FORENSIC_BUCKET_RETENTION_DAYS` con `terraform -chdir=infra/staging output -raw forensic_bucket_retention_days` (o toma los valores observados de esos outputs y los registra); si el output falta, está vacío, no es un entero positivo o no coincide exactamente con el versionado, Object Lock y retención `COMPLIANCE` observados en AWS, se detiene sin copiar.
 
 Convenciones: ejecutar en Bash 5 (por ejemplo, AWS CloudShell o Linux con AWS CLI v2), con `jq`, `sha256sum`, `awk`, `sed` y `date` GNU disponibles. Trabajar en un directorio local de evidencia fuera del repositorio Git, por ejemplo `~/ir-evidencia`, con `umask 077`. Los comandos de servicios regionales llevan `--region "$REGION"`; los de IAM son globales. Registrar en el expediente la versión exacta de AWS CLI (`aws --version`) y la hora UTC de inicio.
 
@@ -64,8 +64,7 @@ INCIDENT_START_UTC="<INCIDENT_START_UTC>"
 INCIDENT_END_UTC="<INCIDENT_END_UTC>"
 INITIAL_CONSOLE_IAM_USER="<INITIAL_CONSOLE_IAM_USER>"
 SOURCE_LOG_URI="<SOURCE_LOG_URI>"
-FORENSIC_BUCKET="<FORENSIC_BUCKET>"
-RETENTION_PERIOD="<RETENTION_PERIOD>"
+# FORENSIC_BUCKET y FORENSIC_BUCKET_RETENTION_DAYS se obtienen de los outputs de Terraform en el Paso 5.2.
 LOG_GROUP_NAMES=("<LOG_GROUP_NAME>")
 EXPORT_WINDOW_START_UTC="<EXPORT_WINDOW_START_UTC>"
 EXPORT_WINDOW_END_UTC="<EXPORT_WINDOW_END_UTC>"
@@ -686,7 +685,7 @@ aws ec2 start-instances --instance-ids "$INSTANCE_ID" --region "$REGION"
 
 ## Paso 5 — Preservar la evidencia
 
-Este paso no tiene rollback: los snapshots y objetos son evidencia forense y no deben eliminarse ni modificarse durante la investigación. El bucket forense debe tener S3 Versioning y Object Lock habilitados con retención por defecto; en modo `COMPLIANCE` un objeto no puede sobrescribirse ni eliminarse antes de su fecha de retención (la única forma de eliminarlo antes es eliminar la cuenta de AWS) ([Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html) y [Amazon S3 — Configuring Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), consultados 2026-12-30 UTC).
+La evidencia ya depositada —las versiones de objetos en el bucket forense con retención `COMPLIANCE`, los snapshots EBS y los manifiestos— **nunca se elimina ni se modifica**; no existe rollback destructivo sobre ella. El Paso 5 sí tiene un **rollback compensatorio** de sus operaciones auxiliares (cancelar export tasks iniciadas por el paso, revocar accesos temporales concedidos para la preservación y limpiar temporales locales ya verificados/registrados en el manifiesto) y un procedimiento de recuperación idempotente ante interrupciones, documentados en «Rollback compensatorio y recuperación del Paso 5». El bucket forense obtiene su nombre y retención de los outputs de Terraform `forensic_bucket_name` y `forensic_bucket_retention_days` y se verifica antes de copiar; en modo `COMPLIANCE` un objeto no puede sobrescribirse ni eliminarse antes de su fecha de retención (la única forma de eliminarlo antes es eliminar la cuenta de AWS) ([Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html) y [Amazon S3 — Configuring Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), consultados 2026-12-30 UTC).
 
 ### 5.1 Snapshots EBS de todos los volúmenes de la instancia, con etiquetas
 
@@ -696,46 +695,98 @@ Los EBS snapshots son copias puntuales e incrementales de los volúmenes; no cap
 jq -r '.Reservations[].Instances[].BlockDeviceMappings[]?.Ebs.VolumeId' \
   "evidencia-${INSTANCE_ID}-instancia.json" | sort -u > "volumenes-${INSTANCE_ID}.txt"
 
-: > "snapshots-${INSTANCE_ID}.tsv"
+SNAPSHOTS_TSV="snapshots-${INSTANCE_ID}.tsv"
+# Manifiesto de solo agregar: nunca truncar ni reescribir; un reintento conserva las líneas previas.
+[ -f "$SNAPSHOTS_TSV" ] || : > "$SNAPSHOTS_TSV"
+python3 - "$SNAPSHOTS_TSV" <<'PY' || { echo "GAP: snapshots TSV inválido; detenerse sin crear snapshots" >&2; exit 1; }
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    if not line.strip():
+        continue
+    parts = line.split("\t")
+    if len(parts) != 2 or not parts[0] or not parts[1].startswith("snap-"):
+        raise SystemExit(f"línea {n} inválida en {path}")
+PY
 while read -r VOLUME_ID; do
   [ -n "$VOLUME_ID" ] || continue
+  if awk -F'\t' -v v="$VOLUME_ID" '$1 == v {found=1} END {exit !found}' "$SNAPSHOTS_TSV"; then
+    echo "Volumen $VOLUME_ID ya registrado en $SNAPSHOTS_TSV; no se crea otro snapshot"
+    continue
+  fi
   SNAPSHOT_ID="$(aws ec2 create-snapshot \
     --volume-id "$VOLUME_ID" \
     --description "FleetSec IR evidence ${INSTANCE_ID} volume ${VOLUME_ID} $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --tag-specifications "ResourceType=snapshot,Tags=[{Key=Name,Value=fleetsec-ir-${INSTANCE_ID}-${VOLUME_ID}},{Key=InstanceId,Value=${INSTANCE_ID}},{Key=VolumeId,Value=${VOLUME_ID}},{Key=Evidence,Value=block5-ir}]" \
     --region "$REGION" --query 'SnapshotId' --output text)"
-  printf '%s\t%s\n' "$VOLUME_ID" "$SNAPSHOT_ID" >> "snapshots-${INSTANCE_ID}.tsv"
+  printf '%s\t%s\n' "$VOLUME_ID" "$SNAPSHOT_ID" >> "$SNAPSHOTS_TSV"
 done < "volumenes-${INSTANCE_ID}.txt"
 
 while IFS=$'\t' read -r VOLUME_ID SNAPSHOT_ID; do
+  [ -n "$VOLUME_ID" ] || continue
   aws ec2 wait snapshot-completed --snapshot-ids "$SNAPSHOT_ID" --region "$REGION"
   aws ec2 describe-snapshots --snapshot-ids "$SNAPSHOT_ID" --region "$REGION" --output json \
     > "evidencia-snapshot-${SNAPSHOT_ID}.json"
   jq -e '.Snapshots[0].State == "completed"' "evidencia-snapshot-${SNAPSHOT_ID}.json"
-done < "snapshots-${INSTANCE_ID}.tsv"
+done < "$SNAPSHOTS_TSV"
 ```
+
+Recuperación del 5.1: si una ejecución se interrumpió después de `create-snapshot` y antes de agregar la línea a `$SNAPSHOTS_TSV`, localizar el snapshot existente con las etiquetas de esta ejecución (`describe-snapshots`), verificar que corresponde al volumen y agregar su línea al manifiesto de solo agregar; nunca crear un duplicado ni eliminar snapshots. Los snapshots ya creados no se recrean ni se modifican.
 
 El waiter `snapshot-completed` sondea cada 15 segundos y devuelve código 255 tras 40 comprobaciones fallidas; si expira, seguir consultando `describe-snapshots` hasta verificar `completed`, sin asumir que el snapshot terminó ([AWS CLI v2 — ec2 wait snapshot-completed](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/wait/snapshot-completed.html), consultada 2026-12-30 UTC; [AWS CLI v2 — ec2 describe-snapshots](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-snapshots.html), consultada 2026-12-30 UTC). Guardar en el manifiesto `SnapshotId`, `VolumeId`, estado, tamaño, cifrado, `StartTime`, `KmsKeyId` (si existe) y `Tags`.
 
 ### 5.2 Verificar versionado, Object Lock y retención por defecto del bucket forense antes de copiar
 
-No copiar nada hasta confirmar: versionado `Enabled`, Object Lock `Enabled`, retención por defecto en modo `COMPLIANCE` y duración coherente con `<RETENTION_PERIOD>`. S3 Object Lock solo funciona en buckets con versionado habilitado; la retención por defecto de un bucket protege cada versión de objeto colocada en él ([Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html) y [Amazon S3 — Configuring Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), consultados 2026-12-30 UTC; [AWS CLI v2 — s3api get-bucket-versioning](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-bucket-versioning.html) y [aws s3api get-object-lock-configuration](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-lock-configuration.html), consultados 2026-12-30 UTC).
+No copiar nada hasta confirmar: versionado `Enabled`, Object Lock `Enabled`, retención por defecto en modo `COMPLIANCE` y que `DefaultRetention.Days` sea exactamente el valor del output de Terraform `forensic_bucket_retention_days`. El nombre del bucket y la retención se obtienen de los outputs de Terraform (`FORENSIC_BUCKET` desde `forensic_bucket_name` y `FORENSIC_BUCKET_RETENTION_DAYS` desde `forensic_bucket_retention_days`, ambos expuestos en `modules/security-baseline` e `infra/staging`); si el output falta, está vacío, no es un entero positivo o no coincide con la configuración observada, **detenerse** sin copiar. S3 Object Lock solo funciona en buckets con versionado habilitado; la retención por defecto de un bucket protege cada versión de objeto colocada en él ([Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html) y [Amazon S3 — Configuring Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), consultados 2026-12-30 UTC; [AWS CLI v2 — s3api get-bucket-versioning](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-bucket-versioning.html) y [aws s3api get-object-lock-configuration](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-lock-configuration.html), consultados 2026-12-30 UTC).
 
 ```bash
+# Obtener nombre y retención desde los outputs de Terraform (módulo e infra/staging).
+# No son marcadores manuales; si falta el output o no es válido se detiene sin copiar.
+FORENSIC_BUCKET="$(terraform -chdir=infra/staging output -raw forensic_bucket_name)" || {
+  echo "GAP: falta o falla el output forensic_bucket_name de Terraform; detenerse sin copiar" >&2; exit 1;
+}
+FORENSIC_BUCKET_RETENTION_DAYS="$(terraform -chdir=infra/staging output -raw forensic_bucket_retention_days)" || {
+  echo "GAP: falta o falla el output forensic_bucket_retention_days de Terraform; detenerse sin copiar" >&2; exit 1;
+}
+[ -n "$FORENSIC_BUCKET" ] || { echo "GAP: output forensic_bucket_name vacío; detenerse sin copiar" >&2; exit 1; }
+case "$FORENSIC_BUCKET_RETENTION_DAYS" in
+  ''|*[!0-9]*) echo "GAP: output forensic_bucket_retention_days no es un entero positivo; detenerse sin copiar" >&2; exit 1 ;;
+esac
+[ "$FORENSIC_BUCKET_RETENTION_DAYS" -gt 0 ] || { echo "GAP: output forensic_bucket_retention_days <= 0; detenerse sin copiar" >&2; exit 1; }
+# En una reanudación, los outputs deben coincidir con los de la ejecución en curso; nunca cambiar de bucket/retensión a mitad del Paso 5.
+if [ -f "paso5-run-state.env" ]; then
+  CURRENT_FORENSIC_BUCKET="$FORENSIC_BUCKET"
+  CURRENT_FORENSIC_BUCKET_RETENTION_DAYS="$FORENSIC_BUCKET_RETENTION_DAYS"
+  . ./paso5-run-state.env
+  if [ "${FORENSIC_BUCKET:-}" != "$CURRENT_FORENSIC_BUCKET" ] \
+     || [ "${FORENSIC_BUCKET_RETENTION_DAYS:-}" != "$CURRENT_FORENSIC_BUCKET_RETENTION_DAYS" ]; then
+    echo "GAP: los outputs de Terraform cambiaron respecto a la ejecución en curso (paso5-run-state.env); detenerse sin copiar" >&2; exit 1;
+  fi
+  FORENSIC_BUCKET="$CURRENT_FORENSIC_BUCKET"
+  FORENSIC_BUCKET_RETENTION_DAYS="$CURRENT_FORENSIC_BUCKET_RETENTION_DAYS"
+fi
+printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  "$FORENSIC_BUCKET" "$FORENSIC_BUCKET_RETENTION_DAYS" >> paso5-outputs-terraform.tsv
+
 aws s3api get-bucket-versioning --bucket "$FORENSIC_BUCKET" --region "$REGION" --output json \
   > "evidencia-bucket-versioning.json"
-jq -e '.Status == "Enabled"' "evidencia-bucket-versioning.json"
+jq -e '.Status == "Enabled"' "evidencia-bucket-versioning.json" || {
+  echo "GAP: bucket forense observado sin versionado Enabled (o inexistente); detenerse sin copiar" >&2; exit 1;
+}
 
 aws s3api get-object-lock-configuration --bucket "$FORENSIC_BUCKET" --region "$REGION" --output json \
   > "evidencia-bucket-object-lock.json"
-jq -e '.ObjectLockConfiguration.ObjectLockEnabled == "Enabled"
-       and .ObjectLockConfiguration.Rule.DefaultRetention.Mode == "COMPLIANCE"
-       and ((.ObjectLockConfiguration.Rule.DefaultRetention.Days // 0) > 0
-            or (.ObjectLockConfiguration.Rule.DefaultRetention.Years // 0) > 0)' \
-  "evidencia-bucket-object-lock.json"
+jq -e --argjson retention_days "$FORENSIC_BUCKET_RETENTION_DAYS" '
+  .ObjectLockConfiguration.ObjectLockEnabled == "Enabled"
+  and .ObjectLockConfiguration.Rule.DefaultRetention.Mode == "COMPLIANCE"
+  and (.ObjectLockConfiguration.Rule.DefaultRetention.Days // -1) == $retention_days
+  and ((.ObjectLockConfiguration.Rule.DefaultRetention.Years // 0) == 0)
+' "evidencia-bucket-object-lock.json" || {
+  echo "GAP: configuración observada del bucket forense no coincide con forensic_bucket_retention_days=${FORENSIC_BUCKET_RETENTION_DAYS} (o falta Object Lock/COMPLIANCE); detenerse sin copiar" >&2; exit 1;
+}
 ```
 
-Registrar la duración observada (`Days` o `Years`) y contrastarla manualmente con `<RETENTION_PERIOD>`; si no coincide o falta la retención por defecto `COMPLIANCE`, **detenerse** sin copiar y escalar.
+Registrar en el expediente el nombre y la retención obtenidos de los outputs (`paso5-outputs-terraform.tsv`) y la duración observada (`DefaultRetention.Days`); si no coinciden exactamente o falta la retención por defecto `COMPLIANCE`, **detenerse** sin copiar y escalar.
 
 ### 5.3 Copiar logs desde `SOURCE_LOG_URI` y verificar la retención de lo copiado
 
@@ -747,29 +798,56 @@ Registrar la duración observada (`Days` o `Years`) y contrastarla manualmente c
 
 Antes de copiar se verifican las tres precondiciones; si alguna falla se registra el GAP en el expediente/manifiesto y **no se continúa parcialmente**:
 
-1. El bucket forense cumple la verificación del 5.2 (`Status == "Enabled"` en `evidencia-bucket-versioning.json`; `ObjectLockEnabled == "Enabled"`, retención por defecto `COMPLIANCE` con `Days` o `Years` > 0 en `evidencia-bucket-object-lock.json`).
+1. El bucket forense cumple la verificación del 5.2 (`Status == "Enabled"` en `evidencia-bucket-versioning.json`; `ObjectLockEnabled == "Enabled"`, retención por defecto `COMPLIANCE` con `Days` exactamente igual al output `forensic_bucket_retention_days` y sin `Years` en `evidencia-bucket-object-lock.json`).
 2. Hay espacio temporal suficiente en el directorio temporal restringido fuera del repositorio (`df -Pk`) para **la versión más grande del inventario** (tamaño máximo de una sola versión) **más un margen fijo del 10 %**; la comprobación se ejecuta en 5.3.2, después del inventario y antes de la primera copia. No se usa la suma de todas las versiones: en el orden de 5.3.3 el temporal de origen se elimina antes de descargar el de destino, por lo que como máximo coexiste un temporal a la vez.
 3. La clave de destino única por versión no existe todavía; si existe, **detenerse**: no mezclar versiones de ejecuciones distintas ni sobrescribir. El chequeo se repite para cada versión antes de subir.
 
 ```bash
 umask 077
+: "${FORENSIC_BUCKET:?Falta FORENSIC_BUCKET desde el output forensic_bucket_name (ver Paso 5.2)}"
+: "${FORENSIC_BUCKET_RETENTION_DAYS:?Falta FORENSIC_BUCKET_RETENTION_DAYS desde el output forensic_bucket_retention_days (ver Paso 5.2)}"
 jq -e '.Status == "Enabled"' evidencia-bucket-versioning.json >/dev/null || {
   echo "GAP: bucket forense sin versionado Enabled; no copiar" >&2; exit 1;
 }
-jq -e '.ObjectLockConfiguration.ObjectLockEnabled == "Enabled"
-       and .ObjectLockConfiguration.Rule.DefaultRetention.Mode == "COMPLIANCE"
-       and ((.ObjectLockConfiguration.Rule.DefaultRetention.Days // 0) > 0
-            or (.ObjectLockConfiguration.Rule.DefaultRetention.Years // 0) > 0)' \
-  evidencia-bucket-object-lock.json >/dev/null || {
-  echo "GAP: bucket forense sin Object Lock COMPLIANCE por defecto; no copiar" >&2; exit 1;
+jq -e --argjson retention_days "$FORENSIC_BUCKET_RETENTION_DAYS" '
+  .ObjectLockConfiguration.ObjectLockEnabled == "Enabled"
+  and .ObjectLockConfiguration.Rule.DefaultRetention.Mode == "COMPLIANCE"
+  and (.ObjectLockConfiguration.Rule.DefaultRetention.Days // -1) == $retention_days
+  and ((.ObjectLockConfiguration.Rule.DefaultRetention.Years // 0) == 0)
+' evidencia-bucket-object-lock.json >/dev/null || {
+  echo "GAP: bucket forense sin Object Lock COMPLIANCE por defecto con retención igual a forensic_bucket_retention_days; no copiar" >&2; exit 1;
 }
 
-EVIDENCE_PREFIX="incident-evidence/$(date -u +%Y%m%dT%H%M%SZ)"
-EVIDENCE_WORK_DIR="$(mktemp -d "${TMPDIR:-$HOME}/fleetsec-evidence-XXXXXX")"
+# Estado de ejecución de solo crear (nunca sobrescribir): una reanudación reutiliza el mismo prefijo,
+# el mismo manifiesto y los mismos outputs, sin mezclar ejecuciones ni recopiar versiones PASS.
+RUN_STATE_FILE="paso5-run-state.env"
+if [ -f "$RUN_STATE_FILE" ]; then
+  # shellcheck disable=SC1090
+  . ./$RUN_STATE_FILE
+else
+  EVIDENCE_PREFIX="incident-evidence/$(date -u +%Y%m%dT%H%M%SZ)"
+  EVIDENCE_WORK_DIR="$(mktemp -d "${TMPDIR:-$HOME}/fleetsec-evidence-XXXXXX")"
+  chmod 700 "$EVIDENCE_WORK_DIR"
+  if ! ( set -C; printf 'EVIDENCE_PREFIX=%q\nEVIDENCE_WORK_DIR=%q\nFORENSIC_BUCKET=%q\nFORENSIC_BUCKET_RETENTION_DAYS=%q\n' \
+      "$EVIDENCE_PREFIX" "$EVIDENCE_WORK_DIR" "$FORENSIC_BUCKET" "$FORENSIC_BUCKET_RETENTION_DAYS" \
+      > "$RUN_STATE_FILE" ) 2>/dev/null; then
+    echo "GAP: no se pudo crear $RUN_STATE_FILE en exclusiva (¿ejecución concurrente?); detenerse" >&2; exit 1
+  fi
+fi
+[ -n "${EVIDENCE_PREFIX:-}" ] || { echo "GAP: EVIDENCE_PREFIX vacío en $RUN_STATE_FILE; detenerse" >&2; exit 1; }
+case "${EVIDENCE_WORK_DIR:-}" in
+  */fleetsec-evidence-*) ;;
+  *) echo "GAP: EVIDENCE_WORK_DIR fuera del patrón restringido fleetsec-evidence-*; detenerse" >&2; exit 1 ;;
+esac
+if [ ! -d "$EVIDENCE_WORK_DIR" ]; then
+  mkdir -p "$EVIDENCE_WORK_DIR" && chmod 700 "$EVIDENCE_WORK_DIR" || {
+    echo "GAP: no se pudo recrear EVIDENCE_WORK_DIR restringido; detenerse" >&2; exit 1;
+  }
+fi
 chmod 700 "$EVIDENCE_WORK_DIR"
 MANIFIESTO_VERSIONES="manifiesto-versiones.jsonl"
 # JSONL de solo agregar: crear si no existe, nunca truncar; un reintento conserva las líneas previas.
-: >> "$MANIFIESTO_VERSIONES"
+[ -f "$MANIFIESTO_VERSIONES" ] || : > "$MANIFIESTO_VERSIONES"
 
 append_manifest() {
   python3 -c '
@@ -1447,7 +1525,7 @@ for LOG_GROUP_NAME in "${LOG_GROUP_NAMES[@]}"; do
 done
 ```
 
-`describe-export-tasks` devuelve el estado en `exportTasks[].status.code`; los estados incluyen `RUNNING`, `PENDING`, `COMPLETED`, `FAILED`, `CANCELLED` y `PENDING_CANCEL`. Guardar el registro de cada tarea y, al terminar, listar los objetos exportados y verificar su retención con el mismo procedimiento de 5.3 (`list-object-versions`, `get-object-retention`).
+`describe-export-tasks` devuelve el estado en `exportTasks[].status.code`; los estados incluyen `RUNNING`, `PENDING`, `COMPLETED`, `FAILED`, `CANCELLED` y `PENDING_CANCEL` ([Amazon CloudWatch Logs API — DescribeExportTasks](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_DescribeExportTasks.html), consultada 2026-12-31 UTC). Guardar el registro de cada tarea y, al terminar, listar los objetos exportados y verificar su retención con el mismo procedimiento de 5.3 (`list-object-versions`, `get-object-retention`). En una reanudación, consultar primero `export-tasks-registro.tsv` y `describe-export-tasks`: reutilizar y continuar sondeando la tarea registrada de cada log group si está `PENDING`/`RUNNING`/`PENDING_CANCEL`, omitir el log group si su tarea terminó `COMPLETED`, y crear una tarea nueva solo para un log group sin tarea registrada o con tarea `FAILED`/`CANCELLED` y sin otra tarea activa en la cuenta/región; agregar la nueva línea al registro, nunca borrar tareas, objetos exportados ni el registro. La cancelación de tareas iniciadas por el paso se documenta en 5.R.1.
 
 ### 5.5 Manifiesto forense
 
@@ -1457,6 +1535,7 @@ El manifiesto debe registrar, como mínimo, los campos exigidos. Se construye en
 |---|---|
 | Fecha y hora UTC | `date -u +%Y-%m-%dT%H:%M:%SZ` al generar el manifiesto. |
 | Origen | `SOURCE_LOG_URI` real (marcador; no asumir `fleetpay-prod-drivers`), más los log groups exportados. |
+| Bucket forense (outputs de Terraform) | Nombre desde el output `forensic_bucket_name` (`$FORENSIC_BUCKET`) y retención por defecto desde `forensic_bucket_retention_days` (`$FORENSIC_BUCKET_RETENTION_DAYS`), expuestos en `modules/security-baseline` e `infra/staging`; valores registrados en `paso5-outputs-terraform.tsv` y verificados contra AWS en 5.2. |
 | Destino | `s3://$FORENSIC_BUCKET/$EVIDENCE_PREFIX/...` y snapshots EBS con sus IDs. |
 | Objetos | Cada versión de `manifiesto-versiones.jsonl` (JSONL de solo agregar: una línea JSON escapada por evento, con identidad de versión = bucket de origen + clave de origen + `VersionId` de origen; línea `IN_PROGRESS` al iniciar y `PASS`/`FAIL` al terminar; el estado de cada versión es su última línea; los reintentos agregan líneas sin borrar ni modificar las anteriores), con origen y destino (bucket, clave, `VersionId`, tamaño, SHA-256), los delete markers de `evidencia-versiones-origen-delete-markers.json` en registro aparte (nunca tratados como contenido) y los objetos exportados de CloudWatch Logs; tamaño (`Size`/`ContentLength`). |
 | Versiones de origen (si existen) | `VersionId` de origen obtenidos con el inventario paginado `aws s3api list-object-versions` (`evidencia-versiones-origen.json`) si `SOURCE_LOG_URI` es S3 y el bucket tiene versionado; si no hay versionado, `no disponible/desconocido` y GAP registrado sin afirmar preservación histórica; si no aplica, `no aplica`. |
@@ -1464,17 +1543,244 @@ El manifiesto debe registrar, como mínimo, los campos exigidos. Se construye en
 | SHA-256 de cada archivo | SHA-256 local de la versión exacta de origen (`source_sha256`) y de la versión exacta descargada del destino (`dest_sha256`, `get-object --version-id`) registrados en cada línea final `PASS`/`FAIL` de `manifiesto-versiones.jsonl`, con la clave única por versión; el `ETag` no se usa como hash; para snapshots no hay archivo descargable: registrar `SnapshotId`, `VolumeId`, estado, tamaño, cifrado y etiquetas, y explicar que el hash de archivo no aplica al snapshot EBS. |
 | Snapshots | `VolumeId`, `SnapshotId`, `State`, `StartTime`, `VolumeSize`, `Encrypted`, `KmsKeyId` y `Tags` de `evidencia-snapshot-*.json`. |
 | Autorización de bucket completo | Solo si `SOURCE_LOG_URI` es `s3://bucket/`: `evidencia-autorizacion-bucket-completo.jsonl` con `responsable`, `fecha_utc`, `alcance` y `referencia_autorizacion`; requiere `ALLOW_FULL_BUCKET_INVENTORY=yes`, `FULL_BUCKET_INVENTORY_AUTHORIZATION_REF` no vacío y `FULL_BUCKET_INVENTORY_RESPONSIBLE` no vacío antes de inventariar o copiar. |
-| Resultado de verificaciones | Versionado `Enabled`, Object Lock `Enabled`, retención por defecto `COMPLIANCE` y duración observada vs. `<RETENTION_PERIOD>`, retención `COMPLIANCE` + `RetainUntilDate` de cada versión de destino, comparación de tamaños y SHA-256 origen/destino, limpieza de ambos temporales registrada y verificada, precondiciones de 5.3.1 (incluido espacio para la versión más grande + 10 %), validación de claves no soportadas por el transporte TSV sobre el inventario JSON original (cada clave con tabulación, LF, CR o barra invertida queda como `FAIL` con motivo `clave no soportada por el transporte` y detiene el procedimiento antes de copiar), delete markers separados, limitaciones de eventos/regiones del Paso 3 y estado `completed` de cada snapshot, estados finales de cada export task y resultado `PASS/FAIL`; `PASS` solo tras verificar SHA-256, tamaño, retención `COMPLIANCE` y eliminación de ambos temporales, y `FAIL` con motivo y todos los datos de destino conocidos, incluida una subida ya hecha y no verificada; si alguna versión no termina en `PASS` (`FAIL`, `IN_PROGRESS` o sin línea final) o hay algún GAP, no declarar evidencia completa. |
+| Resultado de verificaciones | Versionado `Enabled`, Object Lock `Enabled`, retención por defecto `COMPLIANCE` y `DefaultRetention.Days` exactamente igual al output `forensic_bucket_retention_days` (`$FORENSIC_BUCKET_RETENTION_DAYS`), retención `COMPLIANCE` + `RetainUntilDate` de cada versión de destino, comparación de tamaños y SHA-256 origen/destino, limpieza de ambos temporales registrada y verificada, precondiciones de 5.3.1 (incluido espacio para la versión más grande + 10 %), validación de claves no soportadas por el transporte TSV sobre el inventario JSON original (cada clave con tabulación, LF, CR o barra invertida queda como `FAIL` con motivo `clave no soportada por el transporte` y detiene el procedimiento antes de copiar), delete markers separados, limitaciones de eventos/regiones del Paso 3 y estado `completed` de cada snapshot, estados finales de cada export task y resultado `PASS/FAIL`; `PASS` solo tras verificar SHA-256, tamaño, retención `COMPLIANCE` y eliminación de ambos temporales, y `FAIL` con motivo y todos los datos de destino conocidos, incluida una subida ya hecha y no verificada; si alguna versión no termina en `PASS` (`FAIL`, `IN_PROGRESS` o sin línea final) o hay algún GAP, no declarar evidencia completa. |
 
-### Por qué el Paso 5 no tiene rollback
+### Rollback compensatorio y recuperación del Paso 5
 
-Los snapshots EBS y los objetos del bucket forense son la evidencia del incidente: eliminarlos, sobrescribirlos o moverlos destruye la cadena de custodia y puede impedir el análisis y las obligaciones legales. Además, en modo `COMPLIANCE` los objetos bloqueados no pueden sobrescribirse ni eliminarse antes de la fecha de retención (la única forma de eliminarlos antes es eliminar la cuenta); el versionado y la retención por defecto se aplican a cada versión nueva ([Amazon S3 — Configuring Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html) y [Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), consultados 2026-12-30 UTC). Por eso no existe un rollback del Paso 5: solo una revisión y liberación posterior de la retención/lifecycle cuando el responsable legal y forense lo aprueben y la retención lo permita.
+**Principio de no destrucción de evidencia.** El rollback del Paso 5 es compensatorio y nunca destructivo: las versiones de objetos ya depositadas en el bucket forense con retención `COMPLIANCE`, los snapshots EBS y los manifiestos (`snapshots-${INSTANCE_ID}.tsv`, `manifiesto-versiones.jsonl`, `export-tasks-registro.tsv`, salidas de verificación) **nunca se eliminan, sobrescriben ni modifican**. Tampoco se eliminan objetos exportados ni se deshabilitan o eliminan claves KMS que protejan evidencia. En modo `COMPLIANCE` un objeto bloqueado no puede sobrescribirse ni eliminarse antes de su fecha de retención (la única forma de eliminarlo antes es eliminar la cuenta de AWS); el versionado y la retención por defecto se aplican a cada versión nueva ([Amazon S3 — Configuring Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html) y [Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), consultados 2026-12-30 UTC). Solo se compensan operaciones auxiliares del Paso 5: export tasks iniciadas por el paso, accesos temporales concedidos explícitamente para la preservación y temporales locales del directorio restringido ya verificados/registrados. El manifiesto JSONL de versiones es de solo agregar: la recuperación agrega líneas nuevas y nunca borra ni edita líneas previas; el rollback compensatorio no toca el manifiesto. Cualquier liberación posterior de retención o lifecycle requiere aprobación legal y forense y que la retención lo permita.
+
+#### 5.R.1 Cancelar las export tasks iniciadas por el Paso 5
+
+Solo se cancelan las tareas registradas en `export-tasks-registro.tsv` (creadas por este Paso 5), nunca tareas ajenas. `CancelExportTask` solo cancela tareas en estado `PENDING` o `RUNNING`; la cancelación es asíncrona y `DescribeExportTasks` reporta los estados `PENDING`, `RUNNING`, `PENDING_CANCEL`, `CANCELLED`, `COMPLETED` y `FAILED` ([Amazon CloudWatch Logs API — CancelExportTask](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CancelExportTask.html), [DescribeExportTasks](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_DescribeExportTasks.html), [AWS CLI v2 — logs cancel-export-task](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/cancel-export-task.html) y [logs describe-export-tasks](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/describe-export-tasks.html), consultados 2026-12-31 UTC). Si una tarea ya está `COMPLETED` o `FAILED`, no se puede cancelar y sus objetos exportados permanecen como evidencia: no se borran. Si se solicita la cancelación y la tarea termina `COMPLETED` por carrera, se registra el estado final sin borrar nada.
+
+```bash
+# Cancelar solo export tasks registradas por este Paso 5 y verificar su estado final.
+if [ -f export-tasks-registro.tsv ]; then
+  while IFS=$'\t' read -r TASK_ID TASK_LOG_GROUP TASK_DEST_PREFIX TASK_CREATED_UTC; do
+    [ -n "$TASK_ID" ] || continue
+    aws logs describe-export-tasks --task-id "$TASK_ID" --region "$REGION" --output json \
+      > "rollback-export-task-${TASK_ID}.json"
+    if ! jq -e --arg LG "$TASK_LOG_GROUP" --arg DP "$TASK_DEST_PREFIX" '
+      (.exportTasks | length) == 1
+      and .exportTasks[0].logGroupName == $LG
+      and .exportTasks[0].destinationPrefix == $DP
+    ' "rollback-export-task-${TASK_ID}.json" >/dev/null; then
+      echo "GAP: la export task ${TASK_ID} no coincide con el registro del Paso 5; no cancelar y detenerse" >&2; exit 1
+    fi
+    CANCEL_REQUESTED="no"
+    while :; do
+      aws logs describe-export-tasks --task-id "$TASK_ID" --region "$REGION" --output json \
+        > "rollback-export-task-${TASK_ID}.json"
+      STATUS="$(jq -r '.exportTasks[0].status.code // "DESCONOCIDO"' "rollback-export-task-${TASK_ID}.json")"
+      printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TASK_ID" "$STATUS" \
+        >> rollback-export-tasks-estado.tsv
+      case "$STATUS" in
+        PENDING|RUNNING)
+          if [ "$CANCEL_REQUESTED" = "no" ]; then
+            aws logs cancel-export-task --task-id "$TASK_ID" --region "$REGION"
+            CANCEL_REQUESTED="yes"
+          fi
+          sleep 15
+          ;;
+        PENDING_CANCEL) sleep 15 ;;
+        CANCELLED|COMPLETED|FAILED) break ;;
+        *) echo "GAP: estado desconocido de export task ${TASK_ID}: ${STATUS}; detenerse" >&2; exit 1 ;;
+      esac
+    done
+  done < export-tasks-registro.tsv
+else
+  echo "Sin export-tasks-registro.tsv: no hay export tasks iniciadas por el Paso 5 que cancelar"
+fi
+```
+
+`rollback-export-tasks-estado.tsv` es un registro append-only. Si la tarea estaba activa y se pidió cancelación, se verifica el paso por `PENDING_CANCEL` hasta `CANCELLED` (o el estado terminal real); los objetos ya escritos antes de la cancelación no se eliminan ni se modifican.
+
+#### 5.R.2 Revocar accesos temporales concedidos para la preservación
+
+Si durante la preservación se creó algún acceso temporal (política inline IAM en usuario o rol, política gestionada adjunta a un rol temporal, rol IAM temporal, access key temporal, regla de ingress de SG para el operador o grant de KMS), se registra **antes de usarlo** en `accesos-temporales-registro.tsv` (TSV append-only) con columnas `tipo`, `objetivo`, `identificador`, `detalle_json`, `fecha_utc`, usando nombres con prefijo `FleetSec-Preservation-` para políticas y roles. Al terminar o cancelar las export tasks se revocan **solo** los accesos registrados; nunca se tocan las políticas o roles de contención de los Pasos 2–3, el bucket forense, su política de bucket u Object Lock, las reglas de cuarentena del Paso 4 ni claves KMS que protejan evidencia. Para KMS, `revoke-grant` elimina los permisos del grant con consistencia eventual; una clave KMS creada para preservación **no se elimina, deshabilita ni programa para borrado**, porque eso haría irrecuperable la evidencia cifrada bajo ella ([AWS KMS — Grants in AWS KMS](https://docs.aws.amazon.com/kms/latest/developerguide/grant-manage.html), [AWS KMS — Delete an AWS KMS key](https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys.html), [AWS CLI v2 — kms revoke-grant](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/kms/revoke-grant.html) y [kms list-grants](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/kms/list-grants.html), consultados 2026-12-31 UTC). Para IAM, `delete-role` exige quitar antes las políticas inline y gestionadas adjuntas ([AWS CLI v2 — iam delete-role](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-role.html), [iam detach-role-policy](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/detach-role-policy.html) y [iam list-attached-role-policies](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-attached-role-policies.html), consultados 2026-12-31 UTC). Para SG, se revoca la regla exacta registrada tras comprobar el SG ([AWS CLI v2 — ec2 revoke-security-group-ingress](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/revoke-security-group-ingress.html), consultado 2026-12-31 UTC).
+
+```bash
+REGISTRO_ACCESOS_TEMPORALES="accesos-temporales-registro.tsv"
+if [ -f "$REGISTRO_ACCESOS_TEMPORALES" ]; then
+  while IFS=$'\t' read -r TIPO OBJETIVO IDENTIFICADOR DETALLE_JSON FECHA_UTC; do
+    [ -n "$TIPO" ] || continue
+    case "$TIPO" in
+      iam_user_policy)
+        case "$IDENTIFICADOR" in FleetSec-Preservation-*) ;; *) echo "GAP: política inline de usuario no identificada como preservación: $IDENTIFICADOR; no borrar" >&2; exit 1 ;; esac
+        if aws iam list-user-policies --user-name "$OBJETIVO" --output json \
+            | jq -e --arg P "$IDENTIFICADOR" '.PolicyNames | index($P) != null' >/dev/null; then
+          aws iam delete-user-policy --user-name "$OBJETIVO" --policy-name "$IDENTIFICADOR"
+        else
+          echo "Política inline ${IDENTIFICADOR} ya ausente en ${OBJETIVO}; no se repite"
+        fi
+        ;;
+      iam_role_policy)
+        case "$IDENTIFICADOR" in FleetSec-Preservation-*) ;; *) echo "GAP: política inline de rol no identificada como preservación: $IDENTIFICADOR; no borrar" >&2; exit 1 ;; esac
+        if aws iam list-role-policies --role-name "$OBJETIVO" --output json \
+            | jq -e --arg P "$IDENTIFICADOR" '.PolicyNames | index($P) != null' >/dev/null; then
+          aws iam delete-role-policy --role-name "$OBJETIVO" --policy-name "$IDENTIFICADOR"
+        else
+          echo "Política inline ${IDENTIFICADOR} ya ausente en rol ${OBJETIVO}; no se repite"
+        fi
+        ;;
+      iam_role_managed_policy)
+        if aws iam list-attached-role-policies --role-name "$OBJETIVO" --output json \
+            | jq -e --arg A "$IDENTIFICADOR" '.AttachedPolicies | any(.PolicyArn == $A)' >/dev/null; then
+          aws iam detach-role-policy --role-name "$OBJETIVO" --policy-arn "$IDENTIFICADOR"
+        else
+          echo "Política gestionada ${IDENTIFICADOR} ya ausente en rol ${OBJETIVO}; no se repite"
+        fi
+        ;;
+      iam_role)
+        case "$OBJETIVO" in FleetSec-Preservation-*) ;; *) echo "GAP: rol no identificado como preservación: $OBJETIVO; no borrar" >&2; exit 1 ;; esac
+        if aws iam get-role --role-name "$OBJETIVO" >/dev/null 2>&1; then
+          aws iam list-role-policies --role-name "$OBJETIVO" --output json > "rollback-role-${OBJETIVO}-inline.json"
+          aws iam list-attached-role-policies --role-name "$OBJETIVO" --output json > "rollback-role-${OBJETIVO}-attached.json"
+          jq -e '.PolicyNames == []' "rollback-role-${OBJETIVO}-inline.json" >/dev/null \
+            && jq -e '.AttachedPolicies == []' "rollback-role-${OBJETIVO}-attached.json" >/dev/null || {
+              echo "GAP: rol temporal ${OBJETIVO} aún tiene políticas; revocar solo las registradas antes de delete-role y detenerse" >&2; exit 1;
+            }
+          aws iam delete-role --role-name "$OBJETIVO"
+        else
+          echo "Rol temporal ${OBJETIVO} ya ausente; no se repite"
+        fi
+        ;;
+      iam_access_key)
+        if aws iam list-access-keys --user-name "$OBJETIVO" --output json \
+            | jq -e --arg K "$IDENTIFICADOR" '.AccessKeyMetadata | any(.AccessKeyId == $K)' >/dev/null; then
+          aws iam update-access-key --user-name "$OBJETIVO" --access-key-id "$IDENTIFICADOR" --status Inactive
+          aws iam list-access-keys --user-name "$OBJETIVO" --output json \
+            | jq -e --arg K "$IDENTIFICADOR" '.AccessKeyMetadata[] | select(.AccessKeyId == $K) | .Status == "Inactive"' >/dev/null
+          aws iam delete-access-key --user-name "$OBJETIVO" --access-key-id "$IDENTIFICADOR"
+        else
+          echo "Access key temporal ${IDENTIFICADOR} ya ausente en ${OBJETIVO}; no se repite"
+        fi
+        ;;
+      ec2_sg_ingress)
+        [ "$OBJETIVO" != "${QUARANTINE_SG_ID:-}" ] || { echo "GAP: no revocar reglas del SG de cuarentena; detenerse" >&2; exit 1; }
+        case "$OBJETIVO" in sg-*) ;; *) echo "GAP: SG ID inválido: $OBJETIVO; detenerse" >&2; exit 1 ;; esac
+        jq -e . <<<"$DETALLE_JSON" >/dev/null || { echo "GAP: detalle_json inválido para regla SG ${OBJETIVO}; detenerse" >&2; exit 1; }
+        aws ec2 revoke-security-group-ingress --group-id "$OBJETIVO" --region "$REGION" --ip-permissions "$DETALLE_JSON"
+        ;;
+      kms_grant)
+        if aws kms list-grants --key-id "$OBJETIVO" --region "$REGION" --output json \
+            | jq -e --arg G "$IDENTIFICADOR" '.Grants | any(.GrantId == $G)' >/dev/null; then
+          aws kms revoke-grant --key-id "$OBJETIVO" --grant-id "$IDENTIFICADOR" --region "$REGION"
+        else
+          echo "Grant ${IDENTIFICADOR} no listado en ${OBJETIVO} (ya revocado o consistencia eventual); no se repite"
+        fi
+        ;;
+      kms_key)
+        echo "KMS key ${OBJETIVO} conservada: no se elimina, deshabilita ni programa para borrado mientras proteja evidencia; solo se revocan grants temporales registrados"
+        ;;
+      *)
+        echo "GAP: tipo de acceso temporal desconocido: $TIPO; detenerse sin cambios" >&2; exit 1
+        ;;
+    esac
+  done < "$REGISTRO_ACCESOS_TEMPORALES"
+else
+  echo "Sin accesos temporales registrados para el Paso 5"
+fi
+```
+
+#### 5.R.3 Limpiar temporales locales ya verificados y registrados en el manifiesto
+
+Solo se eliminan archivos temporales locales dentro de `$EVIDENCE_WORK_DIR` con nombre `source-<sha256>.bin` o `dest-<sha256>.bin` cuya versión ya tenga una línea final `PASS` o `FAIL` registrada en `manifiesto-versiones.jsonl` (identidad por `dest_key` terminada en `/<sha256>`). Nunca se borran ni modifican el manifiesto `manifiesto-versiones.jsonl`, `snapshots-${INSTANCE_ID}.tsv`, `export-tasks-registro.tsv`, `paso5-run-state.env` ni las salidas JSON; nunca se tocan versiones del bucket forense, objetos exportados ni snapshots EBS. Si un temporal no corresponde a una versión ya registrada, se conserva para la recuperación.
+
+```bash
+if [ -n "${EVIDENCE_WORK_DIR:-}" ] && [ -d "$EVIDENCE_WORK_DIR" ] && [ ! -L "$EVIDENCE_WORK_DIR" ] \
+   && [ -n "${MANIFIESTO_VERSIONES:-}" ] && [ -f "$MANIFIESTO_VERSIONES" ]; then
+  case "$EVIDENCE_WORK_DIR" in
+    */fleetsec-evidence-*) ;;
+    *) echo "GAP: EVIDENCE_WORK_DIR fuera del patrón restringido; no limpiar" >&2; exit 1 ;;
+  esac
+  for TEMP_FILE in "$EVIDENCE_WORK_DIR"/source-*.bin "$EVIDENCE_WORK_DIR"/dest-*.bin; do
+    [ -e "$TEMP_FILE" ] || continue
+    [ -f "$TEMP_FILE" ] && [ ! -L "$TEMP_FILE" ] || { echo "GAP: temporal no regular o symlink: $TEMP_FILE; no limpiar" >&2; exit 1; }
+    HASH_TMP="$(basename "$TEMP_FILE" | sed -E 's/^(source|dest)-([0-9a-f]{64})\.bin$/\2/')"
+    case "$HASH_TMP" in
+      ''|*[!0-9a-f]*) echo "GAP: nombre de temporal inesperado: $TEMP_FILE; no limpiar" >&2; exit 1 ;;
+    esac
+    if python3 - "$MANIFIESTO_VERSIONES" "$HASH_TMP" <<'PY'
+import json, sys
+path, h = sys.argv[1], sys.argv[2]
+found = False
+with open(path, encoding="utf-8") as fh:
+    for line in fh:
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        dest_key = obj.get("dest_key") or ""
+        if obj.get("status") in ("PASS", "FAIL") and dest_key.endswith("/" + h):
+            found = True
+            break
+raise SystemExit(0 if found else 1)
+PY
+    then
+      if command -v shred >/dev/null 2>&1 && shred -u "$TEMP_FILE" 2>/dev/null; then
+        METODO_LIMPIEZA="shred -u"
+      elif rm -f "$TEMP_FILE"; then
+        METODO_LIMPIEZA="rm -f"
+      else
+        echo "GAP: no se pudo eliminar el temporal local $TEMP_FILE; detenerse" >&2; exit 1
+      fi
+      [ ! -e "$TEMP_FILE" ] || { echo "GAP: temporal local sigue existiendo: $TEMP_FILE" >&2; exit 1; }
+      printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TEMP_FILE" "$METODO_LIMPIEZA;verified_removed" \
+        >> rollback-limpieza-temporales.tsv
+    else
+      echo "Temporal local $TEMP_FILE no corresponde a una versión PASS/FAIL registrada; se conserva"
+    fi
+  done
+else
+  echo "Sin EVIDENCE_WORK_DIR o manifiesto activo: no hay temporales locales que limpiar"
+fi
+```
+
+#### 5.R.4 Recuperación ante interrupción o fallo a mitad del Paso 5
+
+La recuperación es idempotente y se apoya en el estado local y los manifiestos de solo agregar: nunca se inicia un prefijo nuevo ni se sobrescribe evidencia o manifiesto. Pasos:
+
+1. Si existe `paso5-run-state.env`, reejecutar 5.2 (comprueba que los outputs de Terraform no cambiaron y que la configuración observada del bucket sigue coincidiendo) y luego 5.3.1; el estado reutiliza el mismo `EVIDENCE_PREFIX`, `EVIDENCE_WORK_DIR`, `FORENSIC_BUCKET`, `FORENSIC_BUCKET_RETENTION_DAYS` y `manifiesto-versiones.jsonl`. Si los outputs o la configuración cambiaron, se detiene sin copiar. En 5.1, los volúmenes ya presentes en `snapshots-${INSTANCE_ID}.tsv` no se vuelven a fotografiar; si la interrupción ocurrió entre `create-snapshot` y el registro, localizar el snapshot existente por etiquetas y agregar su línea sin crear duplicados ni borrar snapshots.
+2. En 5.3.3, el estado de cada versión es su última línea en `manifiesto-versiones.jsonl`: las versiones con última línea `PASS` se omiten (no se recopian); las que terminan en `FAIL`, `IN_PROGRESS` o sin línea se reintentan agregando nuevas líneas `IN_PROGRESS` y final `PASS`/`FAIL` al manifiesto, sin editar ni borrar líneas anteriores. Si la clave destino ya existe, `preserve_version` registra `FAIL` con `existing_dest_version_ids` y se detiene sin sobrescribir ni mezclar ejecuciones; la conciliación manual se hace sin borrar ni sobrescribir versiones de destino.
+3. Conciliación de una versión con clave destino ya existente (por ejemplo, interrupción después de subir y antes de registrar `PASS`): obtener `SRC_BUCKET`, `SRC_KEY`, `SRC_VERSION_ID`, `SRC_SIZE` y `DEST_KEY` de la última línea del manifiesto para esa identidad; enumerar todas las versiones existentes con `list-object-versions` sobre `DEST_KEY`; si hay exactamente una versión de datos, descargar esa versión exacta con `get-object --version-id` y la versión exacta de origen a temporales del directorio restringido, comparar tamaño y SHA-256, verificar `get-object-retention --version-id` en modo `COMPLIANCE` con `RetainUntilDate`, eliminar y verificar ambos temporales, y solo entonces agregar con `append_manifest` una nueva línea final `PASS` (append-only, con `existing_dest_version_ids`) o `FAIL` si algo no cuadra; si hay varias versiones o hay ambigüedad, registrar `FAIL` y escalar sin eliminar ni sobrescribir ninguna versión.
+
+```bash
+# Conciliación manual de una versión cuyo destino ya existe (no borrar ni sobrescribir).
+# SRC_BUCKET, SRC_KEY, SRC_VERSION_ID, SRC_SIZE y DEST_KEY se toman de la última línea
+# del manifiesto para la identidad a conciliar; si la última línea es PASS, no se recopia.
+HASH_RECONCILIACION="$(printf '%s' "$SRC_VERSION_ID" | sha256sum | awk '{print $1}')"
+aws s3api list-object-versions --bucket "$FORENSIC_BUCKET" --prefix "$DEST_KEY" --region "$REGION" --output json \
+  > "conciliacion-destino-${HASH_RECONCILIACION}.json"
+jq -e --arg K "$DEST_KEY" '[(.Versions // [])[]? | select(.Key == $K)] | length == 1' \
+  "conciliacion-destino-${HASH_RECONCILIACION}.json"
+EXISTING_VERSION_ID="$(jq -r --arg K "$DEST_KEY" '.Versions[] | select(.Key == $K) | .VersionId' "conciliacion-destino-${HASH_RECONCILIACION}.json")"
+SRC_REC_TMP="$EVIDENCE_WORK_DIR/source-reconcile-${HASH_RECONCILIACION}.bin"
+DST_REC_TMP="$EVIDENCE_WORK_DIR/dest-reconcile-${HASH_RECONCILIACION}.bin"
+aws s3api get-object --bucket "$SRC_BUCKET" --key "$SRC_KEY" --version-id "$SRC_VERSION_ID" \
+  --region "$REGION" "$SRC_REC_TMP" > "conciliacion-src-${HASH_RECONCILIACION}.json"
+aws s3api get-object --bucket "$FORENSIC_BUCKET" --key "$DEST_KEY" --version-id "$EXISTING_VERSION_ID" \
+  --region "$REGION" "$DST_REC_TMP" > "conciliacion-dst-${HASH_RECONCILIACION}.json"
+SRC_REC_SHA="$(sha256sum "$SRC_REC_TMP" | awk '{print $1}')"
+DST_REC_SHA="$(sha256sum "$DST_REC_TMP" | awk '{print $1}')"
+[ "$SRC_REC_SHA" = "$DST_REC_SHA" ] || { echo "GAP: hash de conciliación no coincide; no modificar destino" >&2; exit 1; }
+[ "$(wc -c < "$SRC_REC_TMP" | tr -d ' ')" = "$SRC_SIZE" ] || { echo "GAP: tamaño de origen no coincide con inventario; no modificar destino" >&2; exit 1; }
+aws s3api get-object-retention --bucket "$FORENSIC_BUCKET" --key "$DEST_KEY" \
+  --version-id "$EXISTING_VERSION_ID" --region "$REGION" --output json \
+  > "conciliacion-retention-${HASH_RECONCILIACION}.json"
+jq -e '.Retention.Mode == "COMPLIANCE" and (.Retention.RetainUntilDate // "") != ""' \
+  "conciliacion-retention-${HASH_RECONCILIACION}.json"
+# Solo si todo lo anterior pasa: eliminar y verificar ambos temporales con secure_delete_temp,
+# y agregar una línea final PASS nueva con append_manifest (sin editar ni borrar líneas previas);
+# si algo falla, agregar FAIL y detenerse sin tocar las versiones de destino.
+```
+
+4. En 5.4, si la interrupción ocurrió entre fases de exportación, no reejecutar el bloque desde cero sin revisar `export-tasks-registro.tsv`: reanudar el sondeo de tareas registradas `PENDING`/`RUNNING`/`PENDING_CANCEL`, omitir log groups con tarea `COMPLETED`, y crear tareas nuevas solo para log groups sin tarea o con tarea `FAILED`/`CANCELLED` cuando no haya otra tarea activa; agregar las nuevas tareas al registro append-only. Los objetos ya exportados no se borran ni se sobrescriben.
 
 ---
 
 ## Resumen de comandos AWS CLI v2 y referencias
 
-La validación estática sin credenciales (versión exacta de AWS CLI v2, `--generate-cli-skeleton input`, ayuda de cada comando, modelo de botocore y verificación de `aws s3` contra su referencia) está en `evidence/block5-ir/aws-cli-validation.txt`. Todas las URLs de referencia fueron consultadas el 2026-12-30 UTC.
+La validación estática sin credenciales (versión exacta de AWS CLI v2, `--generate-cli-skeleton input`, ayuda de cada comando, modelo de botocore y verificación de `aws s3` contra su referencia) está en `evidence/block5-ir/aws-cli-validation.txt`. Todas las URLs de referencia fueron consultadas el 2026-12-30 UTC; las añadidas para el rollback compensatorio del Paso 5 y la cancelación de export tasks se consultaron el 2026-12-31 UTC.
 
 | Servicio / comando | Referencia oficial |
 |---|---|
@@ -1492,14 +1798,18 @@ La validación estática sin credenciales (versión exacta de AWS CLI v2, `--gen
 | iam get-user | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-user.html |
 | iam get-role | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-role.html |
 | iam list-role-policies | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-role-policies.html |
+| iam list-attached-role-policies | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-attached-role-policies.html |
 | iam put-role-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-role-policy.html |
 | iam delete-role-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-role-policy.html |
+| iam detach-role-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/detach-role-policy.html |
+| iam delete-role | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-role.html |
 | ec2 describe-regions | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-regions.html |
 | ec2 describe-instances | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-instances.html |
 | ec2 describe-network-interfaces | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-network-interfaces.html |
 | ec2 describe-security-groups | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-security-groups.html |
 | ec2 create-security-group | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/create-security-group.html |
 | ec2 revoke-security-group-egress | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/revoke-security-group-egress.html |
+| ec2 revoke-security-group-ingress | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/revoke-security-group-ingress.html |
 | ec2 modify-network-interface-attribute | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/modify-network-interface-attribute.html |
 | ec2 describe-network-acls | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-network-acls.html |
 | ec2 create-network-acl | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/create-network-acl.html |
@@ -1516,7 +1826,10 @@ La validación estática sin credenciales (versión exacta de AWS CLI v2, `--gen
 | s3api list-object-versions | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/list-object-versions.html |
 | s3api head-object | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/head-object.html |
 | s3api get-object-retention | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-retention.html |
+| kms list-grants | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/kms/list-grants.html |
+| kms revoke-grant | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/kms/revoke-grant.html |
+| logs cancel-export-task | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/cancel-export-task.html |
 | logs create-export-task | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/create-export-task.html |
 | logs describe-export-tasks | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/describe-export-tasks.html |
 
-Fuentes no-CLI consultadas el 2026-12-30 y 2026-12-31 UTC: [IAM CloudTrail integration](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html), [IAM switch role console](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-console.html), [CloudTrail LookupEvents API](https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_LookupEvents.html), [AWS CLI retry mode](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-retries.html), [CloudTrail sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html), [CloudTrail user identity](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html), [IAM role session revocation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), [IAM condition keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html), [IAM policy evaluation](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html), [IAM effect element](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_effect.html), [IAM eventual consistency](https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_general.html), [IAM password management](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_admin-change-user.html), [IAM access key updates](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html), [IAM Identity Center revoke access](https://docs.aws.amazon.com/singlesignon/latest/userguide/revoke-user-permissions.html), [IAM Identity Center disable user](https://docs.aws.amazon.com/singlesignon/latest/userguide/disableuser.html), [IAM Identity Center sessions](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html), [EC2 connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html), [VPC security group rules](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html), [VPC network ACLs](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html), [VPC create NACL](https://docs.aws.amazon.com/vpc/latest/userguide/create-network-acl.html), [VPC NACL associations](https://docs.aws.amazon.com/vpc/latest/userguide/network-acl-associations.html), [EC2 stop/start](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Stop_Start.html), [EBS snapshots](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-snapshots.html), [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), [S3 Object Lock configuration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), [S3 Object Lock management](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), [CloudWatch Logs S3 export](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3Export.html), [CloudWatch Logs quotas](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch_limits_cwl.html), [CloudWatch Logs CreateExportTask](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateExportTask.html).
+Fuentes no-CLI consultadas el 2026-12-30 y 2026-12-31 UTC: [IAM CloudTrail integration](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html), [IAM switch role console](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-console.html), [CloudTrail LookupEvents API](https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_LookupEvents.html), [AWS CLI retry mode](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-retries.html), [CloudTrail sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html), [CloudTrail user identity](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html), [IAM role session revocation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), [IAM condition keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html), [IAM policy evaluation](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html), [IAM effect element](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_effect.html), [IAM eventual consistency](https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_general.html), [IAM password management](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_admin-change-user.html), [IAM access key updates](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html), [IAM Identity Center revoke access](https://docs.aws.amazon.com/singlesignon/latest/userguide/revoke-user-permissions.html), [IAM Identity Center disable user](https://docs.aws.amazon.com/singlesignon/latest/userguide/disableuser.html), [IAM Identity Center sessions](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html), [EC2 connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html), [VPC security group rules](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html), [VPC network ACLs](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html), [VPC create NACL](https://docs.aws.amazon.com/vpc/latest/userguide/create-network-acl.html), [VPC NACL associations](https://docs.aws.amazon.com/vpc/latest/userguide/network-acl-associations.html), [EC2 stop/start](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Stop_Start.html), [EBS snapshots](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-snapshots.html), [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), [S3 Object Lock configuration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), [S3 Object Lock management](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), [CloudWatch Logs S3 export](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3Export.html), [CloudWatch Logs quotas](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch_limits_cwl.html), [CloudWatch Logs CreateExportTask](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateExportTask.html), [CloudWatch Logs CancelExportTask](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CancelExportTask.html), [CloudWatch Logs DescribeExportTasks](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_DescribeExportTasks.html), [KMS Grants](https://docs.aws.amazon.com/kms/latest/developerguide/grant-manage.html), [KMS Delete a key](https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys.html) (consultadas el 2026-12-31 UTC).

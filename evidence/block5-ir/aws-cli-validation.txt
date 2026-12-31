@@ -1,88 +1,86 @@
-Block 5 — PR 5 / PR 49 correction round 2 static AWS CLI v2 validation (no credentials, no AWS API calls)
-date_utc=2026-12-31T03:04:17Z
-aws_version=aws-cli/2.44.10 Python/3.14.11 Windows/11 exe/AMD64
-aws_cli_path=local/ir/awscli/Amazon/AWSCLIV2/aws.exe (temporary local install, outside Git)
-botocore_version=1.35.99
-boto3_version=1.35.49
-python_version=3.13.15
-botocore_note=Service models inspected locally with botocore; no AWS API call and no credentials used.
-validation_method=Only aws --version, aws <service> <command> --generate-cli-skeleton input, aws <service> <command> help, and aws s3 help / aws s3 cp help were executed. Skeleton and help are offline.
+Final review corrections (T2) — static AWS CLI v2 validation of docs/incident-response/playbook.md
+# date_utc: 2026-12-31T14:42:49Z
+# aws_version: aws-cli/2.44.10 Python/3.14.11 Windows/11 exe/AMD64
+# aws_cli_path: local/ir/awscli/Amazon/AWSCLIV2/aws.exe (temporary local install, outside Git)
+# botocore_version: 1.35.99
+# boto3_version: 1.35.49
+# python_version: 3.13.15
+# validation_method: only aws --version, aws <service> <command> --generate-cli-skeleton input, aws <service> <command> help, aws s3 help, and aws s3 cp help were executed. Skeleton, help, and local botocore model inspection are offline; no AWS API call and no credentials were used. Per-command flags are extracted from the shell segment of that aws command only (stops at pipe/&&/||/; so jq options such as --arg are not attributed to aws).
+# environment: AWS_EC2_METADATA_DISABLED=true; AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE point to non-existent local paths under local/ir/playbook; NO_PROXY=*.
 playbook_path=docs/incident-response/playbook.md
-commands_in_playbook_detected=40
-commands_validated=40 (39 service commands + 1 high-level s3 cp)
+commands_in_playbook_detected=47
+commands_validated=46 service commands + 1 high-level s3 cp command = 47
+new_commands_in_final_review=ec2 revoke-security-group-ingress, iam delete-role, iam detach-role-policy, iam list-attached-role-policies, kms list-grants, kms revoke-grant, logs cancel-export-task
+new_commands_official_docs_consulted=2026-12-31 UTC: awscli logs cancel-export-task; AWS CloudWatch Logs API CancelExportTask and DescribeExportTasks; awscli kms revoke-grant and list-grants; AWS KMS grants guide and deleting keys guide; awscli ec2 revoke-security-group-ingress; awscli iam delete-role, detach-role-policy, list-attached-role-policies
 playbook_unlisted_commands=none
 
 ## Table per command
-| # | command | skeleton exit | skeleton output | help exit | help verified (flags) | botocore op found / input members | result |
+| # | command | skeleton exit | skeleton output | help exit | help flags verified | botocore op found / input members | result |
 |---:|---|---:|---|---:|---|---|---|
-| 1 | aws cloudtrail lookup-events | 0 | valid JSON keys=[LookupAttributes,StartTime,EndTime,EventCategory,MaxResults,NextToken] | 0 | yes | cloudtrail:LookupEvents found=True members=LookupAttributes,StartTime,EndTime | PASS |
-| 2 | aws iam list-access-keys | 0 | valid JSON keys=[UserName,Marker,MaxItems] | 0 | yes | iam:ListAccessKeys found=True members=UserName | PASS |
-| 3 | aws iam update-access-key | 0 | valid JSON keys=[UserName,AccessKeyId,Status] | 0 | yes | iam:UpdateAccessKey found=True members=UserName,AccessKeyId,Status | PASS |
-| 4 | aws iam create-access-key | 0 | valid JSON keys=[UserName] | 0 | yes | iam:CreateAccessKey found=True members=UserName | PASS |
-| 5 | aws iam delete-access-key | 0 | valid JSON keys=[UserName,AccessKeyId] | 0 | yes | iam:DeleteAccessKey found=True members=UserName,AccessKeyId | PASS |
-| 6 | aws iam get-login-profile | 0 | valid JSON keys=[UserName] | 0 | yes | iam:GetLoginProfile found=True members=UserName | PASS |
-| 7 | aws iam delete-login-profile | 0 | valid JSON keys=[UserName] | 0 | yes | iam:DeleteLoginProfile found=True members=UserName | PASS |
-| 8 | aws iam create-login-profile | 0 | valid JSON keys=[UserName,Password,PasswordResetRequired,MaxSigninSessionDuration] | 0 | yes | iam:CreateLoginProfile found=True members=UserName,Password,PasswordResetRequired | PASS |
-| 9 | aws iam list-user-policies | 0 | valid JSON keys=[UserName,Marker,MaxItems] | 0 | yes | iam:ListUserPolicies found=True members=UserName | PASS |
-| 10 | aws iam put-user-policy | 0 | valid JSON keys=[UserName,PolicyName,PolicyDocument] | 0 | yes | iam:PutUserPolicy found=True members=UserName,PolicyName,PolicyDocument | PASS |
-| 11 | aws iam delete-user-policy | 0 | valid JSON keys=[UserName,PolicyName] | 0 | yes | iam:DeleteUserPolicy found=True members=UserName,PolicyName | PASS |
-| 12 | aws iam get-user | 0 | valid JSON keys=[UserName] | 0 | yes | iam:GetUser found=True members=UserName | PASS |
-| 13 | aws iam get-role | 0 | valid JSON keys=[RoleName] | 0 | yes | iam:GetRole found=True members=RoleName | PASS |
-| 14 | aws iam list-role-policies | 0 | valid JSON keys=[RoleName,Marker,MaxItems] | 0 | yes | iam:ListRolePolicies found=True members=RoleName | PASS |
-| 15 | aws iam put-role-policy | 0 | valid JSON keys=[RoleName,PolicyName,PolicyDocument] | 0 | yes | iam:PutRolePolicy found=True members=RoleName,PolicyName,PolicyDocument | PASS |
-| 16 | aws iam delete-role-policy | 0 | valid JSON keys=[RoleName,PolicyName] | 0 | yes | iam:DeleteRolePolicy found=True members=RoleName,PolicyName | PASS |
-| 17 | aws ec2 describe-regions | 0 | valid JSON keys=[RegionNames,AllRegions,DryRun,Filters] | 0 | yes | ec2:DescribeRegions found=True members=Filters,AllRegions | PASS |
-| 18 | aws ec2 describe-instances | 0 | valid JSON keys=[InstanceIds,IncludeManagedResources,DryRun,Filters,NextToken,MaxResults] | 0 | yes | ec2:DescribeInstances found=True members=InstanceIds,Filters | PASS |
-| 19 | aws ec2 describe-network-interfaces | 0 | valid JSON keys=[NextToken,MaxResults,IncludeManagedResources,DryRun,NetworkInterfaceIds,Filters] | 0 | yes | ec2:DescribeNetworkInterfaces found=True members=Filters,NetworkInterfaceIds | PASS |
-| 20 | aws ec2 describe-security-groups | 0 | valid JSON keys=[GroupIds,GroupNames,NextToken,MaxResults,DryRun,Filters] | 0 | yes | ec2:DescribeSecurityGroups found=True members=GroupIds | PASS |
-| 21 | aws ec2 create-security-group | 0 | valid JSON keys=[Description,GroupName,VpcId,TagSpecifications,MaxRules,DryRun] | 0 | yes | ec2:CreateSecurityGroup found=True members=GroupName,Description,VpcId | PASS |
-| 22 | aws ec2 revoke-security-group-egress | 0 | valid JSON keys=[SecurityGroupRuleIds,DryRun,GroupId,SourceSecurityGroupName,SourceSecurityGroupOwnerId,IpProtocol,FromPort,ToPort,CidrIp,IpPermissions] | 0 | yes | ec2:RevokeSecurityGroupEgress found=True members=GroupId,IpPermissions | PASS |
-| 23 | aws ec2 modify-network-interface-attribute | 0 | valid JSON keys=[EnaSrdSpecification,EnablePrimaryIpv6,ConnectionTrackingSpecification,AssociatePublicIpAddress,AssociatedSubnetIds,DryRun,NetworkInterfaceId,Description,SourceDestCheck,Groups,Attachment] | 0 | yes | ec2:ModifyNetworkInterfaceAttribute found=True members=NetworkInterfaceId,Groups | PASS |
-| 24 | aws ec2 describe-network-acls | 0 | valid JSON keys=[NextToken,MaxResults,DryRun,NetworkAclIds,Filters] | 0 | yes | ec2:DescribeNetworkAcls found=True members=Filters | PASS |
-| 25 | aws ec2 create-network-acl | 0 | valid JSON keys=[TagSpecifications,ClientToken,DryRun,VpcId] | 0 | yes | ec2:CreateNetworkAcl found=True members=VpcId | PASS |
-| 26 | aws ec2 replace-network-acl-association | 0 | valid JSON keys=[DryRun,AssociationId,NetworkAclId] | 0 | yes | ec2:ReplaceNetworkAclAssociation found=True members=AssociationId,NetworkAclId | PASS |
-| 27 | aws ec2 stop-instances | 0 | valid JSON keys=[InstanceIds,Hibernate,SkipOsShutdown,DryRun,Force] | 0 | yes | ec2:StopInstances found=True members=InstanceIds | PASS |
-| 28 | aws ec2 start-instances | 0 | valid JSON keys=[InstanceIds,AdditionalInfo,DryRun] | 0 | yes | ec2:StartInstances found=True members=InstanceIds | PASS |
-| 29 | aws ec2 create-snapshot | 0 | valid JSON keys=[Description,OutpostArn,VolumeId,TagSpecifications,Location,DryRun] | 0 | yes | ec2:CreateSnapshot found=True members=VolumeId,Description,TagSpecifications | PASS |
-| 30 | aws ec2 describe-snapshots | 0 | valid JSON keys=[MaxResults,NextToken,OwnerIds,RestorableByUserIds,SnapshotIds,DryRun,Filters] | 0 | yes | ec2:DescribeSnapshots found=True members=SnapshotIds | PASS |
-| 31 | aws ec2 wait snapshot-completed | 0 | valid JSON keys=[MaxResults,NextToken,OwnerIds,RestorableByUserIds,SnapshotIds,DryRun,Filters] | 0 | yes | ec2:DescribeSnapshots found=True members=SnapshotIds waiter=None | PASS |
-| 32 | aws s3api get-bucket-versioning | 0 | valid JSON keys=[Bucket,ExpectedBucketOwner] | 0 | yes | s3:GetBucketVersioning found=True members=Bucket | PASS |
-| 33 | aws s3api get-object-lock-configuration | 0 | valid JSON keys=[Bucket,ExpectedBucketOwner] | 0 | yes | s3:GetObjectLockConfiguration found=True members=Bucket | PASS |
-| 34 | aws s3api get-object | n/a | n/a (streaming output command; outfile positional; --generate-cli-skeleton unsupported) | 0 | yes | s3:GetObject found=True members=Bucket,Key,VersionId | PASS |
-| 35 | aws s3api list-object-versions | 0 | valid JSON keys=[Bucket,Delimiter,EncodingType,KeyMarker,MaxKeys,Prefix,VersionIdMarker,ExpectedBucketOwner,RequestPayer,OptionalObjectAttributes] | 0 | yes | s3:ListObjectVersions found=True members=Bucket,Prefix,KeyMarker,VersionIdMarker | PASS |
-| 36 | aws s3api head-object | 0 | valid JSON keys=[Bucket,IfMatch,IfModifiedSince,IfNoneMatch,IfUnmodifiedSince,Key,Range,ResponseCacheControl,ResponseContentDisposition,ResponseContentEncoding,ResponseContentLanguage,ResponseContentType,ResponseExpires,VersionId,SSECustomerAlgorithm,SSECustomerKey,SSECustomerKeyMD5,RequestPayer,PartNumber,ExpectedBucketOwner,ChecksumMode] | 0 | yes | s3:HeadObject found=True members=Bucket,Key,VersionId | PASS |
-| 37 | aws s3api get-object-retention | 0 | valid JSON keys=[Bucket,Key,VersionId,RequestPayer,ExpectedBucketOwner] | 0 | yes | s3:GetObjectRetention found=True members=Bucket,Key,VersionId | PASS |
-| 38 | aws logs create-export-task | 0 | valid JSON keys=[taskName,logGroupName,logStreamNamePrefix,from,to,destination,destinationPrefix] | 0 | yes | logs:CreateExportTask found=True members=taskName,logGroupName,from,to,destination,destinationPrefix | PASS |
-| 39 | aws logs describe-export-tasks | 0 | valid JSON keys=[taskId,statusCode,nextToken,limit] | 0 | yes | logs:DescribeExportTasks found=True members=statusCode,taskId | PASS |
-| 40 | aws s3 cp | n/a | n/a (aws s3 does not support --generate-cli-skeleton) | 0 | yes (--recursive, --region; aws s3 help exit=0) | n/a (high-level s3 command, not a single botocore operation) | PASS |
+| 1 | aws cloudtrail lookup-events | 0 | valid JSON keys=[LookupAttributes,StartTime,EndTime,EventCategory,MaxResults,NextToken] | 0 | yes (--end-time,--lookup-attributes,--start-time) | cloudtrail:LookupEvents found=True members=EndTime,EventCategory,LookupAttributes,MaxResults,NextToken,StartTime | PASS |
+| 2 | aws ec2 create-network-acl | 0 | valid JSON keys=[TagSpecifications,ClientToken,DryRun,VpcId] | 0 | yes (--vpc-id) | ec2:CreateNetworkAcl found=True members=ClientToken,DryRun,TagSpecifications,VpcId | PASS |
+| 3 | aws ec2 create-security-group | 0 | valid JSON keys=[Description,GroupName,VpcId,TagSpecifications,MaxRules,DryRun] | 0 | yes (--description,--group-name,--vpc-id) | ec2:CreateSecurityGroup found=True members=Description,DryRun,GroupName,TagSpecifications,VpcId | PASS |
+| 4 | aws ec2 create-snapshot | 0 | valid JSON keys=[Description,OutpostArn,VolumeId,TagSpecifications,Location,DryRun] | 0 | yes (--description,--volume-id) | ec2:CreateSnapshot found=True members=Description,DryRun,Location,OutpostArn,TagSpecifications,VolumeId | PASS |
+| 5 | aws ec2 describe-instances | 0 | valid JSON keys=[InstanceIds,IncludeManagedResources,DryRun,Filters,NextToken,MaxResults] | 0 | yes (--filters,--instance-ids) | ec2:DescribeInstances found=True members=DryRun,Filters,InstanceIds,MaxResults,NextToken | PASS |
+| 6 | aws ec2 describe-network-acls | 0 | valid JSON keys=[NextToken,MaxResults,DryRun,NetworkAclIds,Filters] | 0 | yes (--filters) | ec2:DescribeNetworkAcls found=True members=DryRun,Filters,MaxResults,NetworkAclIds,NextToken | PASS |
+| 7 | aws ec2 describe-network-interfaces | 0 | valid JSON keys=[NextToken,MaxResults,IncludeManagedResources,DryRun,NetworkInterfaceIds,Filters] | 0 | yes (--filters,--network-interface-ids) | ec2:DescribeNetworkInterfaces found=True members=DryRun,Filters,MaxResults,NetworkInterfaceIds,NextToken | PASS |
+| 8 | aws ec2 describe-regions | 0 | valid JSON keys=[RegionNames,AllRegions,DryRun,Filters] | 0 | yes (--all-regions,--filters) | ec2:DescribeRegions found=True members=AllRegions,DryRun,Filters,RegionNames | PASS |
+| 9 | aws ec2 describe-security-groups | 0 | valid JSON keys=[GroupIds,GroupNames,NextToken,MaxResults,DryRun,Filters] | 0 | yes (--group-ids) | ec2:DescribeSecurityGroups found=True members=DryRun,Filters,GroupIds,GroupNames,MaxResults,NextToken | PASS |
+| 10 | aws ec2 describe-snapshots | 0 | valid JSON keys=[MaxResults,NextToken,OwnerIds,RestorableByUserIds,SnapshotIds,DryRun,Filters] | 0 | yes (--snapshot-ids) | ec2:DescribeSnapshots found=True members=DryRun,Filters,MaxResults,NextToken,OwnerIds,RestorableByUserIds,SnapshotIds | PASS |
+| 11 | aws ec2 modify-network-interface-attribute | 0 | valid JSON keys=[EnaSrdSpecification,EnablePrimaryIpv6,ConnectionTrackingSpecification,AssociatePublicIpAddress,AssociatedSubnetIds,DryRun,NetworkInterfaceId,Description,SourceDestCheck,Groups,Attachment] | 0 | yes (--groups,--network-interface-id) | ec2:ModifyNetworkInterfaceAttribute found=True members=AssociatePublicIpAddress,Attachment,ConnectionTrackingSpecification,Description,DryRun,EnaSrdSpecification,EnablePrimaryIpv6,Groups,NetworkInterfaceId,SourceDestCheck | PASS |
+| 12 | aws ec2 replace-network-acl-association | 0 | valid JSON keys=[DryRun,AssociationId,NetworkAclId] | 0 | yes (--association-id,--network-acl-id) | ec2:ReplaceNetworkAclAssociation found=True members=AssociationId,DryRun,NetworkAclId | PASS |
+| 13 | aws ec2 revoke-security-group-egress | 0 | valid JSON keys=[SecurityGroupRuleIds,DryRun,GroupId,SourceSecurityGroupName,SourceSecurityGroupOwnerId,IpProtocol,FromPort,ToPort,CidrIp,IpPermissions] | 0 | yes (--group-id,--ip-permissions) | ec2:RevokeSecurityGroupEgress found=True members=CidrIp,DryRun,FromPort,GroupId,IpPermissions,IpProtocol,SecurityGroupRuleIds,SourceSecurityGroupName,SourceSecurityGroupOwnerId,ToPort | PASS |
+| 14 | aws ec2 revoke-security-group-ingress | 0 | valid JSON keys=[CidrIp,FromPort,GroupId,GroupName,IpPermissions,IpProtocol,SourceSecurityGroupName,SourceSecurityGroupOwnerId,ToPort,SecurityGroupRuleIds,DryRun] | 0 | yes (--group-id,--ip-permissions,--region) | ec2:RevokeSecurityGroupIngress found=True members=CidrIp,DryRun,FromPort,GroupId,GroupName,IpPermissions,IpProtocol,SecurityGroupRuleIds,SourceSecurityGroupName,SourceSecurityGroupOwnerId,ToPort | PASS |
+| 15 | aws ec2 start-instances | 0 | valid JSON keys=[InstanceIds,AdditionalInfo,DryRun] | 0 | yes (--instance-ids) | ec2:StartInstances found=True members=AdditionalInfo,DryRun,InstanceIds | PASS |
+| 16 | aws ec2 stop-instances | 0 | valid JSON keys=[InstanceIds,Hibernate,SkipOsShutdown,DryRun,Force] | 0 | yes (--instance-ids) | ec2:StopInstances found=True members=DryRun,Force,Hibernate,InstanceIds | PASS |
+| 17 | aws ec2 wait snapshot-completed | 0 | valid JSON keys=[MaxResults,NextToken,OwnerIds,RestorableByUserIds,SnapshotIds,DryRun,Filters] | 0 | yes (--snapshot-ids) | waiter SnapshotCompleted present=True | PASS |
+| 18 | aws iam create-access-key | 0 | valid JSON keys=[UserName] | 0 | yes (--user-name) | iam:CreateAccessKey found=True members=UserName | PASS |
+| 19 | aws iam create-login-profile | 0 | valid JSON keys=[UserName,Password,PasswordResetRequired,MaxSigninSessionDuration] | 0 | yes (--password,--password-reset-required,--user-name) | iam:CreateLoginProfile found=True members=Password,PasswordResetRequired,UserName | PASS |
+| 20 | aws iam delete-access-key | 0 | valid JSON keys=[UserName,AccessKeyId] | 0 | yes (--access-key-id,--user-name) | iam:DeleteAccessKey found=True members=AccessKeyId,UserName | PASS |
+| 21 | aws iam delete-login-profile | 0 | valid JSON keys=[UserName] | 0 | yes (--user-name) | iam:DeleteLoginProfile found=True members=UserName | PASS |
+| 22 | aws iam delete-role | 0 | valid JSON keys=[RoleName] | 0 | yes (--role-name) | iam:DeleteRole found=True members=RoleName | PASS |
+| 23 | aws iam delete-role-policy | 0 | valid JSON keys=[RoleName,PolicyName] | 0 | yes (--policy-name,--role-name) | iam:DeleteRolePolicy found=True members=PolicyName,RoleName | PASS |
+| 24 | aws iam delete-user-policy | 0 | valid JSON keys=[UserName,PolicyName] | 0 | yes (--policy-name,--user-name) | iam:DeleteUserPolicy found=True members=PolicyName,UserName | PASS |
+| 25 | aws iam detach-role-policy | 0 | valid JSON keys=[RoleName,PolicyArn] | 0 | yes (--policy-arn,--role-name) | iam:DetachRolePolicy found=True members=PolicyArn,RoleName | PASS |
+| 26 | aws iam get-login-profile | 0 | valid JSON keys=[UserName] | 0 | yes (--user-name) | iam:GetLoginProfile found=True members=UserName | PASS |
+| 27 | aws iam get-role | 0 | valid JSON keys=[RoleName] | 0 | yes (--role-name) | iam:GetRole found=True members=RoleName | PASS |
+| 28 | aws iam get-user | 0 | valid JSON keys=[UserName] | 0 | yes (--user-name) | iam:GetUser found=True members=UserName | PASS |
+| 29 | aws iam list-access-keys | 0 | valid JSON keys=[UserName,Marker,MaxItems] | 0 | yes (--user-name) | iam:ListAccessKeys found=True members=Marker,MaxItems,UserName | PASS |
+| 30 | aws iam list-attached-role-policies | 0 | valid JSON keys=[RoleName,PathPrefix,Marker,MaxItems] | 0 | yes (--output,--role-name) | iam:ListAttachedRolePolicies found=True members=Marker,MaxItems,PathPrefix,RoleName | PASS |
+| 31 | aws iam list-role-policies | 0 | valid JSON keys=[RoleName,Marker,MaxItems] | 0 | yes (--role-name) | iam:ListRolePolicies found=True members=Marker,MaxItems,RoleName | PASS |
+| 32 | aws iam list-user-policies | 0 | valid JSON keys=[UserName,Marker,MaxItems] | 0 | yes (--user-name) | iam:ListUserPolicies found=True members=Marker,MaxItems,UserName | PASS |
+| 33 | aws iam put-role-policy | 0 | valid JSON keys=[RoleName,PolicyName,PolicyDocument] | 0 | yes (--policy-document,--policy-name,--role-name) | iam:PutRolePolicy found=True members=PolicyDocument,PolicyName,RoleName | PASS |
+| 34 | aws iam put-user-policy | 0 | valid JSON keys=[UserName,PolicyName,PolicyDocument] | 0 | yes (--policy-document,--policy-name,--user-name) | iam:PutUserPolicy found=True members=PolicyDocument,PolicyName,UserName | PASS |
+| 35 | aws iam update-access-key | 0 | valid JSON keys=[UserName,AccessKeyId,Status] | 0 | yes (--access-key-id,--status,--user-name) | iam:UpdateAccessKey found=True members=AccessKeyId,Status,UserName | PASS |
+| 36 | aws kms list-grants | 0 | valid JSON keys=[Limit,Marker,KeyId,GrantId,GranteePrincipal,GranteeServicePrincipal] | 0 | yes (--key-id,--output,--region) | kms:ListGrants found=True members=GrantId,GranteePrincipal,KeyId,Limit,Marker | PASS |
+| 37 | aws kms revoke-grant | 0 | valid JSON keys=[KeyId,GrantId,DryRun] | 0 | yes (--grant-id,--key-id,--region) | kms:RevokeGrant found=True members=DryRun,GrantId,KeyId | PASS |
+| 38 | aws logs cancel-export-task | 0 | valid JSON keys=[taskId] | 0 | yes (--region,--task-id) | logs:CancelExportTask found=True members=taskId | PASS |
+| 39 | aws logs create-export-task | 0 | valid JSON keys=[taskName,logGroupName,logStreamNamePrefix,from,to,destination,destinationPrefix] | 0 | yes (--destination,--destination-prefix,--from,--log-group-name,--task-name,--to) | logs:CreateExportTask found=True members=destination,destinationPrefix,from,logGroupName,logStreamNamePrefix,taskName,to | PASS |
+| 40 | aws logs describe-export-tasks | 0 | valid JSON keys=[taskId,statusCode,nextToken,limit] | 0 | yes (--status-code,--task-id) | logs:DescribeExportTasks found=True members=limit,nextToken,statusCode,taskId | PASS |
+| 41 | aws s3api get-bucket-versioning | 0 | valid JSON keys=[Bucket,ExpectedBucketOwner] | 0 | yes (--bucket) | s3:GetBucketVersioning found=True members=Bucket,ExpectedBucketOwner | PASS |
+| 42 | aws s3api get-object | n/a | n/a (streaming output command; outfile positional; --generate-cli-skeleton unsupported) | 0 | yes (--bucket,--key,--version-id) | s3:GetObject found=True members=Bucket,ChecksumMode,ExpectedBucketOwner,IfMatch,IfModifiedSince,IfNoneMatch,IfUnmodifiedSince,Key,PartNumber,Range,RequestPayer,ResponseCacheControl,ResponseContentDisposition,ResponseContentEncoding,ResponseContentLanguage,ResponseContentType,ResponseExpires,SSECustomerAlgorithm,SSECustomerKey,SSECustomerKeyMD5,VersionId | PASS |
+| 43 | aws s3api get-object-lock-configuration | 0 | valid JSON keys=[Bucket,ExpectedBucketOwner] | 0 | yes (--bucket) | s3:GetObjectLockConfiguration found=True members=Bucket,ExpectedBucketOwner | PASS |
+| 44 | aws s3api get-object-retention | 0 | valid JSON keys=[Bucket,Key,VersionId,RequestPayer,ExpectedBucketOwner] | 0 | yes (--bucket,--key,--version-id) | s3:GetObjectRetention found=True members=Bucket,ExpectedBucketOwner,Key,RequestPayer,VersionId | PASS |
+| 45 | aws s3api head-object | 0 | valid JSON keys=[Bucket,IfMatch,IfModifiedSince,IfNoneMatch,IfUnmodifiedSince,Key,Range,ResponseCacheControl,ResponseContentDisposition,ResponseContentEncoding,ResponseContentLanguage,ResponseContentType,ResponseExpires,VersionId,SSECustomerAlgorithm,SSECustomerKey,SSECustomerKeyMD5,RequestPayer,PartNumber,ExpectedBucketOwner,ChecksumMode] | 0 | yes (--bucket,--key) | s3:HeadObject found=True members=Bucket,ChecksumMode,ExpectedBucketOwner,IfMatch,IfModifiedSince,IfNoneMatch,IfUnmodifiedSince,Key,PartNumber,Range,RequestPayer,ResponseCacheControl,ResponseContentDisposition,ResponseContentEncoding,ResponseContentLanguage,ResponseContentType,ResponseExpires,SSECustomerAlgorithm,SSECustomerKey,SSECustomerKeyMD5,VersionId | PASS |
+| 46 | aws s3api list-object-versions | 0 | valid JSON keys=[Bucket,Delimiter,EncodingType,KeyMarker,MaxKeys,Prefix,VersionIdMarker,ExpectedBucketOwner,RequestPayer,OptionalObjectAttributes] | 0 | yes (--bucket,--prefix) | s3:ListObjectVersions found=True members=Bucket,Delimiter,EncodingType,ExpectedBucketOwner,KeyMarker,MaxKeys,OptionalObjectAttributes,Prefix,RequestPayer,VersionIdMarker | PASS |
+| 47 | aws s3 cp | n/a | n/a (high-level aws s3 command; --generate-cli-skeleton unsupported) | validated separately below | yes (--recursive,--region) | n/a (high-level s3 command, not a single botocore operation) | PASS |
 
-## High-level S3 commands (validated against CLI reference, not skeleton)
-s3_reference_url=https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3/cp.html
-s3_reference_consulted=2026-12-30 UTC
-s3_reference_fetch_status=HTTP 200 (official AWS CLI v2 s3 cp reference downloaded during validation)
-aws_s3_help_exit=0; aws_s3_help_lists_cp=True
-aws_s3_cp_help_exit=0; flags_verified=--recursive,--region; reference_lists_--recursive=True
-s3_cp_reference_has_object_lock_or_retention_option=False (expected False: aws s3 cp does not set Object Lock retention; retention comes from the bucket default and is verified with s3api get-object-retention)
-s3_commands_not_skeleton_validated=aws s3 cp, aws s3 help (by design: high-level aws s3 commands do not support --generate-cli-skeleton)
+## High-level S3 command (validated against CLI help, not skeleton)
+- aws s3 help exit=0; lists cp=True
+- aws s3 cp help exit=0; flags --recursive present=True; --region present=True; result=PASS
+- s3api get-object is a streaming-output operation with a positional outfile; its --generate-cli-skeleton is unsupported by AWS CLI v2, so it was validated with help and the local botocore GetObject model.
+
+## Terraform output-derived forensic settings (not AWS CLI commands)
+- docs/incident-response/playbook.md Step 5.2 uses terraform -chdir=infra/staging output -raw forensic_bucket_name and terraform -chdir=infra/staging output -raw forensic_bucket_retention_days. These are Terraform commands, not AWS CLI commands; they are documented offline templates and were syntax-checked with bash -n but not executed (no Terraform apply/state query in this task).
+- The playbook no longer uses manual angle-bracket placeholders for the forensic bucket name or retention period; it obtains both from Terraform outputs and fails before copying when they are missing/invalid or do not match the observed bucket versioning/Object Lock/COMPLIANCE retention.
 
 ## Limitations: what cannot be validated without an AWS account
-- Actual IAM permissions of the operator/role to execute each command.
-- Existence, ownership, region and state of the incident resources: svc-monitoring, INITIAL_CONSOLE_IAM_USER, access key IDs, assumed roles, instance i-0abc1234def56789, ENIs, SGs, VPC, subnets, NACLs, volumes, snapshots, buckets, log groups.
-- Existence and contents of the original T+00:00 CloudTrail ConsoleLogin event and the sts:AssumeRole events; event history search results and pagination.
-- Actual current access key statuses and whether deactivation/creation succeeds (IAM authorization, limits and propagation).
-- Actual rules currently present in the original security groups and whether the quarantine SG ends with zero ingress/egress rules.
-- Actual network connection tracking state, whether traffic is actually cut after SG/NACL changes, and NACL propagation timing.
-- Whether the forensic bucket exists, is in the same region, has versioning/Object Lock enabled, has COMPLIANCE default retention and the expected duration, and whether the operator can write to it or read object metadata/retention.
-- Actual S3 Object Lock retention applied to copied/exported objects, sha256 of real objects, and CloudWatch Logs export task runtime behavior (one active task limit, COMPLETION/FAILURE states, permissions to write to the destination bucket).
-- Snapshot creation runtime behavior, encryption/KMS permissions, completion time and whether instance store/RAM evidence exists.
-- Actual effect of IAM policies, TokenIssueTime propagation, or cloud-side behavior under real credentials.
-- Values for playbook placeholders: REGION, INITIAL_CONSOLE_IAM_USER, INCIDENT_START_UTC/END_UTC, SOURCE_LOG_URI, FORENSIC_BUCKET, RETENTION_PERIOD, LOG_GROUP_NAMES, EXPORT_WINDOW_START_UTC/END_UTC, and access key IDs/role names derived at runtime.
-
-## Notes
-- aws s3api get-object is a streaming-output operation with a positional outfile parameter; its --generate-cli-skeleton is unsupported by AWS CLI v2, so it was validated with help (flags --bucket, --key, --version-id) and the botocore GetObject model (Bucket, Key, VersionId).
-- aws s3api list-object-versions skeleton input includes KeyMarker and VersionIdMarker (botocore members checked); the AWS CLI v2 help text hides those pagination marker options, while --no-paginate is documented in help. The playbook paginates explicitly with --no-paginate and those markers.
-- Changed playbook invocation (correction round 2): aws s3api list-object-versions in list_all_versions adds --prefix only when the logical prefix is non-empty; authorized full-bucket inventory omits --prefix. Command, --prefix option, pagination markers and botocore model were validated statically; no new AWS CLI commands were added.
-- Neither aws --version nor skeleton/help commands contact AWS APIs; AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE were pointed to non-existent local files under local/ir/playbook and AWS_EC2_METADATA_DISABLED=true was set.
+- Actual IAM permissions of the operator/role to execute each command, existence/region/state of incident resources, real ConsoleLogin/AssumeRole events, access key statuses, SG/NACL rules and connection tracking.
+- Whether the forensic bucket exists, is in the same region, has versioning/Object Lock enabled, has COMPLIANCE default retention equal to forensic_bucket_retention_days, and whether the operator can write to it or read retention metadata.
+- Actual S3 Object Lock retention applied to copied/exported objects, sha256 of real objects, CloudWatch Logs export task runtime behavior (one active task limit, COMPLETION/FAILURE/PENDING_CANCEL/CANCELLED states, permissions to write to the destination bucket), snapshot completion, KMS grant propagation, and actual effect of IAM policies.
+- Playbook placeholders still supplied at runtime: REGION, INITIAL_CONSOLE_IAM_USER, INCIDENT_START_UTC/END_UTC, SOURCE_LOG_URI, LOG_GROUP_NAMES, EXPORT_WINDOW_START_UTC/END_UTC, plus access key IDs/role names derived at runtime. Forensic bucket name and retention are obtained from the Terraform outputs, not from manual placeholders.
 - No command from the playbook was executed against AWS.
-- Failures during validation: none
-- Unlisted commands detected in playbook: none
+
+## Outcome
+- Failures during static validation: none
+- Result: PASS (all playbook AWS CLI commands validated statically; no AWS calls)

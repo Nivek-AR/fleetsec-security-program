@@ -1,0 +1,51 @@
+# Playbook Bash static syntax validation (bash -n)
+# date_utc: 2026-12-31T14:45:12Z
+# command: python extracts every ```bash block from docs/incident-response/playbook.md and runs bash -n on each block
+# bash_version: GNU bash, version 5.3.15(2)-release (x86_64-pc-cygwin)
+playbook_path=docs/incident-response/playbook.md
+playbook_sha256=0bc232408aed1def05376c053cc2621ff34ba42487397e36bc16e64bc002281f
+bash_blocks_total=38
+
+## Per-block result
+block 01 start_line=60 bash_n_exit=0 result=PASS
+block 02 start_line=75 bash_n_exit=0 result=PASS
+block 03 start_line=109 bash_n_exit=0 result=PASS
+block 04 start_line=126 bash_n_exit=0 result=PASS
+block 05 start_line=146 bash_n_exit=0 result=PASS
+block 06 start_line=157 bash_n_exit=0 result=PASS
+block 07 start_line=166 bash_n_exit=0 result=PASS
+block 08 start_line=180 bash_n_exit=0 result=PASS
+block 09 start_line=192 bash_n_exit=0 result=PASS
+block 10 start_line=201 bash_n_exit=0 result=PASS
+block 11 start_line=234 bash_n_exit=0 result=PASS
+block 12 start_line=260 bash_n_exit=0 result=PASS
+block 13 start_line=311 bash_n_exit=0 result=PASS
+block 14 start_line=380 bash_n_exit=0 result=PASS
+block 15 start_line=421 bash_n_exit=0 result=PASS
+block 16 start_line=433 bash_n_exit=0 result=PASS
+block 17 start_line=462 bash_n_exit=0 result=PASS
+block 18 start_line=487 bash_n_exit=0 result=PASS
+block 19 start_line=525 bash_n_exit=0 result=PASS
+block 20 start_line=567 bash_n_exit=0 result=PASS
+block 21 start_line=588 bash_n_exit=0 result=PASS
+block 22 start_line=629 bash_n_exit=0 result=PASS
+block 23 start_line=643 bash_n_exit=0 result=PASS
+block 24 start_line=668 bash_n_exit=0 result=PASS
+block 25 start_line=680 bash_n_exit=0 result=PASS
+block 26 start_line=694 bash_n_exit=0 result=PASS
+block 27 start_line=742 bash_n_exit=0 result=PASS
+block 28 start_line=805 bash_n_exit=0 result=PASS
+block 29 start_line=874 bash_n_exit=0 result=PASS
+block 30 start_line=999 bash_n_exit=0 result=PASS
+block 31 start_line=1019 bash_n_exit=0 result=PASS
+block 32 start_line=1045 bash_n_exit=0 result=PASS
+block 33 start_line=1132 bash_n_exit=0 result=PASS
+block 34 start_line=1478 bash_n_exit=0 result=PASS
+block 35 start_line=1556 bash_n_exit=0 result=PASS
+block 36 start_line=1602 bash_n_exit=0 result=PASS
+block 37 start_line=1690 bash_n_exit=0 result=PASS
+block 38 start_line=1747 bash_n_exit=0 result=PASS
+
+bash_blocks_passed=38
+bash_blocks_failed=0
+result=PASS

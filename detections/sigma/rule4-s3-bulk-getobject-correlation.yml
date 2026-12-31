@@ -4,9 +4,12 @@ status: test
 description: >-
   Correlates the base S3 GetObject rule (event_count > 100 in 5 minutes)
   grouped by the real CloudTrail fields userIdentity.arn (IAM user ARN) and
-  requestParameters.bucketName (bucket). Requires CloudTrail S3 data events,
-  which the Terraform in this repository does not enable: telemetry GAP, not a
-  deployed detection.
+  requestParameters.bucketName (bucket). Requires CloudTrail S3 data events;
+  the Terraform in modules/security-baseline models advanced event selectors
+  that include S3 data GetObject events and exclude the trail's own bucket,
+  but this telemetry is modeled and validated in IaC, NOT received in AWS.
+  This is a modeled detection, not a deployed detection with received
+  telemetry.
 references:
   - https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-data-events-with-cloudtrail.html
   - https://sigmahq.io/sigma-specification/specification/sigma-correlation-rules-specification.html
