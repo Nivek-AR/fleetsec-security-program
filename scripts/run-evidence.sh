@@ -21,8 +21,9 @@ EVIDENCE="evidence"
 mkdir -p "$RESULTS" "$LOGS" "$EVIDENCE"
 rm -f "$EVIDENCE"/*.txt
 
-COMMIT="$(git rev-parse --short HEAD)"
+COMMIT="$(git rev-parse HEAD)"
 STEP_FAILURES=0
+docker volume ls -q | LC_ALL=C sort -u > "$RESULTS/volumes-before.txt"
 
 run_step() {
   local name="$1"
@@ -172,6 +173,17 @@ run_step "secret-leak-check" 0 python poc/tests/secret_leak_check.py --json-outp
 
 echo "== stop the lab"
 docker compose down >/dev/null 2>&1 || true
+
+echo "== verify no new Docker volumes remain"
+docker volume ls -q | LC_ALL=C sort -u > "$RESULTS/volumes-after.txt"
+NEW_VOLUMES="$(LC_ALL=C comm -13 "$RESULTS/volumes-before.txt" "$RESULTS/volumes-after.txt")"
+if [ -n "$NEW_VOLUMES" ]; then
+  echo "ERROR: new Docker volume(s) remain after docker compose down:"
+  printf '%s\n' "$NEW_VOLUMES"
+  STEP_FAILURES=$((STEP_FAILURES + 1))
+else
+  echo "ok: no new Docker volumes remain"
+fi
 
 echo
 FINAL_EXIT=0

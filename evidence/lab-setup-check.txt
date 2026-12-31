@@ -1,6 +1,6 @@
 # command: python poc/tests/lab_setup_check.py --json-output local/results/lab-setup.json
-# date_utc: 2026-12-27T00:13:26Z
-# commit: 62fc34f
+# date_utc: 2026-12-31T11:21:20Z
+# commit: 3c7cd3b3750be3067dd1ba4725d4feac9b50dd08
 # exit_code: 0
 
 Caso                                                                          Resultado Detalle
@@ -10,6 +10,8 @@ compose.yaml needs no exported secret and has no top-level volumes            PA
 compose passes no secret values in environment variables (only non-secret _URL sources)PASS      secret_env=none
 compose mounts no volumes (secrets are not stored on disk)                    PASS      services_with_volumes=none
 compose.yaml contains no synthetic credential literal                         PASS      no fpk_live_ literal
+fleetsec-secure HostConfig.Tmpfs is exactly /app/data and /tmp with uid/gid/modePASS      tmpfs={'/app/data': 'uid=1654,gid=1654,mode=755', '/tmp': 'uid=1654,gid=1654,mode=755'}
+fleetsec-secure Mounts from docker inspect accept only the tmpfs /app/data and /tmpPASS      mounts=none
 fleetsec lab containers are running and the one-shot initializer completed successfullyPASS      containers=9 running=8 init_status=exited init_exit=0
 no running container carries lab secrets in Docker configuration (Config.Env) PASS      env_leaks=none
 no running container mounts a secret file or volume                           PASS      mounts=none
@@ -27,7 +29,7 @@ after shutdown: no fleetsec containers remain                                 PA
 after shutdown: no lab-secrets or fleetsec volumes remain                     PASS      volumes=none
 after shutdown: all fleetsec lab networks are gone                            PASS      networks_present=none
 after shutdown: repository has no .env or secret-named files                  PASS      env_files=none secret_files=none
-a fresh up regenerates new random JWT and account HMAC keys in memory         PASS      first_jwt=2E37170A3F0BE7FC second_jwt=5B7950847EB5B42F first_hmac=18F567084231EB4D second_hmac=B3AC5A40ACEB47CC
+a fresh up regenerates new random JWT and account HMAC keys in memory         PASS      first_jwt=78C48A0C58762CE3 second_jwt=3E103D5639A3396D first_hmac=77658C3BE0BE2C1E second_hmac=D394E9F62241DAF9
 fresh stack is left running for the subsequent secret-in-evidence scan        PASS      stack_running=True
 
-Lab setup check PASS: 24 of 24
+Lab setup check PASS: 26 of 26

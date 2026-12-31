@@ -30,6 +30,22 @@ FORBIDDEN_ENV_PREFIXES = ("JWT_SIGNING_KEY=", "FLEETPAY_API_KEY=", "AUTH_ACCOUNT
 SYNTHETIC = re.compile(r"fpk_live_[0-9a-f]{32}")
 FINGERPRINT = re.compile(r"jwt_fingerprint=([0-9A-F]{16}) hmac_fingerprint=([0-9A-F]{16}) fleetpay_fingerprint=([0-9A-F]{16})")
 SECRET_FILE_PATTERN = re.compile(r"(jwt_signing_key|fleetpay_api_key|account_hmac_key|lab-secrets|dataprotection)", re.IGNORECASE)
+SECURE_CONTAINER = "fleetsec-secure"
+EXPECTED_SECURE_TMPFS = {
+    "/app/data": {"uid": "1654", "gid": "1654", "mode": "755"},
+    "/tmp": {"uid": "1654", "gid": "1654", "mode": "755"},
+}
+
+
+def tmpfs_options(raw: object) -> dict[str, str]:
+    if not isinstance(raw, str):
+        return {}
+    options = {}
+    for item in raw.split(","):
+        key, sep, value = item.partition("=")
+        if sep:
+            options[key.strip()] = value.strip()
+    return options
 
 
 def run(cmd: list[str], env: dict | None = None, timeout: int = 120):
@@ -163,6 +179,43 @@ def main() -> int:
         (c for c in containers if (c.get("Name") or "").lstrip("/") == "fleetsec-dynamodb-init"),
         None,
     )
+    secure_container = next(
+        (c for c in containers if (c.get("Name") or "").lstrip("/") == SECURE_CONTAINER),
+        None,
+    )
+    secure_host_config = (secure_container or {}).get("HostConfig") or {}
+    secure_tmpfs = secure_host_config.get("Tmpfs") or {}
+    secure_tmpfs_ok = (
+        secure_container is not None
+        and set(secure_tmpfs.keys()) == set(EXPECTED_SECURE_TMPFS)
+        and all(
+            tmpfs_options(secure_tmpfs.get(path)) == expected
+            for path, expected in EXPECTED_SECURE_TMPFS.items()
+        )
+    )
+    record(
+        "fleetsec-secure HostConfig.Tmpfs is exactly /app/data and /tmp with uid/gid/mode",
+        secure_tmpfs_ok,
+        f"tmpfs={secure_tmpfs or 'none'}",
+    )
+    secure_mounts = (secure_container or {}).get("Mounts") or []
+    unexpected_secure_mounts = [
+        mount
+        for mount in secure_mounts
+        if str(mount.get("Type") or "").lower() != "tmpfs"
+        or str(mount.get("Destination") or "") not in EXPECTED_SECURE_TMPFS
+    ]
+    secure_mount_destinations = [str(mount.get("Destination") or "") for mount in secure_mounts]
+    secure_mounts_ok = (
+        secure_container is not None
+        and not unexpected_secure_mounts
+        and len(secure_mount_destinations) == len(set(secure_mount_destinations))
+    )
+    record(
+        "fleetsec-secure Mounts from docker inspect accept only the tmpfs /app/data and /tmp",
+        secure_mounts_ok,
+        f"mounts={[(m.get('Type'), m.get('Destination')) for m in secure_mounts] or 'none'}",
+    )
     init_state = (init_container or {}).get("State") or {}
     init_ok = init_state.get("Status") == "exited" and init_state.get("ExitCode") == 0
     record(
@@ -233,8 +286,15 @@ def main() -> int:
         for entry in container.get("Config", {}).get("Env") or []:
             if entry.startswith(FORBIDDEN_ENV_PREFIXES) or SYNTHETIC.search(entry):
                 env_leaks.append(f"{name}:{entry.split('=', 1)[0]}")
-        if container.get("Mounts"):
-            mount_leaks.append(f"{name}:{len(container.get('Mounts'))}")
+        for mount in container.get("Mounts") or []:
+            if name == SECURE_CONTAINER:
+                mount_type = str(mount.get("Type") or "").lower()
+                destination = str(mount.get("Destination") or "")
+                if mount_type == "tmpfs" and destination in EXPECTED_SECURE_TMPFS:
+                    continue
+            mount_leaks.append(
+                f"{name}:{mount.get('Type') or '?'}:{mount.get('Destination') or '?'}"
+            )
         diff = run(["docker", "diff", name])
         for line in diff.stdout.splitlines():
             path = line[1:].strip() if len(line) > 1 else ""
