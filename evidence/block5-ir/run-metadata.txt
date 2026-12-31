@@ -1,37 +1,37 @@
-run_id=52892652312
-url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52892652312
+run_id=52903730748
+url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52903730748
 run_name=Security Scan
 conclusion=success (13 jobs)
-head_sha=163475dce913643ecaa2b645a93a16ede960cfcc
-tested_code_sha=163475dce913643ecaa2b645a93a16ede960cfcc
-tested_code_run_id=52892652312
-tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52892652312
-started_at=2026-12-31T03:17:06Z
-updated_at=2026-12-31T03:23:41Z
-pipeline_duration_seconds=395.0
-pipeline_duration_minutes=6.58
-publisher_run_id=52893487918
-publisher_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52893487918
+head_sha=03c5db24036d847fc87db074e0dad59b696df907
+tested_code_sha=03c5db24036d847fc87db074e0dad59b696df907
+tested_code_run_id=52903730748
+tested_code_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52903730748
+started_at=2026-12-31T04:46:49Z
+updated_at=2026-12-31T04:54:20Z
+pipeline_duration_seconds=451.0
+pipeline_duration_minutes=7.52
+publisher_run_id=52904620457
+publisher_run_url=https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52904620457
 publisher_head_note=workflow_run checks out main (26e21911eb39e74ed4b938daf67fef4a0e2ca75d); publication targets the tested PR head status
-security_policy_status_id=62919668200
+security_policy_status_id=62923293692
 security_policy_state=success
 security_policy_description=security gate passed
-security_policy_updated_at=2026-12-31T03:24:17Z
-evidence_generated_at_utc=2026-12-31T04:01:31Z
+security_policy_updated_at=2026-12-31T04:54:49Z
+evidence_generated_at_utc=2026-12-31T05:05:47Z
 evidence_commit_note=Evidence commit after tested code; final head CI run recorded in PR #49 description
-local_checks=dotnet 244/244; python unittest 362/362; compose fleetsec healthy; sigma-cli 4.2.0 check 0 errors/0 issues with cleaned pySigma cache and ATT&CK 20.2; AWS CLI static validation 40 commands 0 failures
+local_checks=dotnet 248/248; python unittest 362/362; sigma-cli 4.2.0 check 0 errors/0 issues with cleaned pySigma cache and ATT&CK 20.2; S3 transport key validation exit 1 before copy with 4 exact FAIL JSONL lines; playbook 34 bash blocks valid
 enrichment_date_utc=2026-12-30; threat_intel_set_includes=185.220.101.22; threat_intel_set_excludes=10.0.2.45
 jobs:
-  build-and-test	success	2026-12-31T03:17:09Z	2026-12-31T03:18:08Z
-  checkov	success	2026-12-31T03:17:13Z	2026-12-31T03:18:01Z
-  dast-zap	success	2026-12-31T03:17:12Z	2026-12-31T03:18:56Z
-  expected-detection	success	2026-12-31T03:17:21Z	2026-12-31T03:17:49Z
-  gitleaks	success	2026-12-31T03:17:14Z	2026-12-31T03:17:21Z
-  image-pin-check	success	2026-12-31T03:17:21Z	2026-12-31T03:17:35Z
-  policy-evaluator	success	2026-12-31T03:23:32Z	2026-12-31T03:23:41Z
-  python-static	success	2026-12-31T03:17:12Z	2026-12-31T03:17:21Z
-  sbom	success	2026-12-31T03:17:13Z	2026-12-31T03:17:31Z
-  semgrep	success	2026-12-31T03:17:21Z	2026-12-31T03:17:49Z
-  terraform	success	2026-12-31T03:17:13Z	2026-12-31T03:23:24Z
-  trivy-fs	success	2026-12-31T03:17:27Z	2026-12-31T03:17:42Z
-  trivy-image	success	2026-12-31T03:17:12Z	2026-12-31T03:18:07Z
+  build-and-test	success	2026-12-31T04:46:54Z	2026-12-31T04:47:35Z
+  checkov	success	2026-12-31T04:46:56Z	2026-12-31T04:47:51Z
+  dast-zap	success	2026-12-31T04:46:56Z	2026-12-31T04:48:26Z
+  expected-detection	success	2026-12-31T04:46:59Z	2026-12-31T04:47:26Z
+  gitleaks	success	2026-12-31T04:47:10Z	2026-12-31T04:47:25Z
+  image-pin-check	success	2026-12-31T04:46:55Z	2026-12-31T04:47:02Z
+  policy-evaluator	success	2026-12-31T04:53:52Z	2026-12-31T04:54:19Z
+  python-static	success	2026-12-31T04:46:55Z	2026-12-31T04:47:02Z
+  sbom	success	2026-12-31T04:46:54Z	2026-12-31T04:47:12Z
+  semgrep	success	2026-12-31T04:46:56Z	2026-12-31T04:47:17Z
+  terraform	success	2026-12-31T04:46:57Z	2026-12-31T04:53:24Z
+  trivy-fs	success	2026-12-31T04:47:02Z	2026-12-31T04:47:17Z
+  trivy-image	success	2026-12-31T04:46:54Z	2026-12-31T04:47:50Z

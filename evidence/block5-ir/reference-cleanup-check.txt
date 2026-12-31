@@ -1,5 +1,5 @@
 # Internal reference cleanup checks (commands, results and exit codes)
-# date_utc: 2026-12-31T03:17:52Z
+# date_utc: 2026-12-31T04:47:07Z
 # note: search patterns are produced from octal bytes in the command so the committed evidence does not itself contain the searched development-instruction term or the old internal path.
 
 command_1: git grep --untracked -n -i -e "$(printf '\160\162\157\155\160\164')" -- docs/ evidence/ detections/ src/
