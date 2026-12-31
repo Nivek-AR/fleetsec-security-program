@@ -16,11 +16,11 @@
 **Justificación con la línea de tiempo y la alerta previa:**
 
 1. La alerta previa del proveedor de threat intelligence (48 h antes del escenario) indicó credenciales AWS posiblemente comprometidas; es el antecedente más directo y no se ha identificado la credencial concreta.
-2. A `T+00:00`, GuardDuty registra `UnauthorizedAccess:IAMUser/ConsoleLoginSuccess.B` desde `185.220.101.22`. La dirección está listada como nodo de salida Tor por el Tor Project y tiene reputación desfavorable en AbuseIPDB, VirusTotal y OTX (ver `docs/incident-response/iocs.md` §3, consultado 2026-12-30), lo que es consistente con acceso anómalo desde infraestructura de anonimización.
+2. A `T+00:00`, GuardDuty registra `UnauthorizedAccess:IAMUser/ConsoleLoginSuccess.B` desde `185.220.101.22`. La dirección está listada como nodo de salida Tor por el Tor Project (condición de nodo de salida, no evidencia automática de malicia), tiene reputación desfavorable en AbuseIPDB y VirusTotal, y AlienVault OTX aporta contexto adicional de feeds (50 pulses, `reputation: 0`, no es reputación negativa) (ver `docs/incident-response/iocs.md` §3, consultado 2026-12-30), lo que es consistente con acceso anómalo desde infraestructura de anonimización.
 3. La secuencia inmediata (`CreateLoginProfile` a `T+00:15` y `AttachUserPolicy` con `AdministratorAccess` a `T+00:22`) muestra abuso de permisos IAM en minutos, no un exploit de aplicación: la ficha no reporta vulnerabilidad web ni tráfico HTTP hacia la aplicación, sino llamadas de API/consola.
 4. La escalada y el acceso a datos ocurren después del login (`T+00:35` S3, `T+00:58` KMS, `T+01:10` flujo saliente), lo que encaja con uso de credenciales/sesión obtenidas y privilegios elevados, no con una intrusión inicial en la aplicación.
 
-**Hipótesis alternativas no confirmadas (no se descartan, no cuentan como hecho):** una sesión o llave de `svc-monitoring` ya comprometida antes de `T+00:00`; un roles/perfil privilegiado cuya sesión fue robada; o un usuario IAM legítimo actuando desde Tor (descartable solo tras revisar el evento original de CloudTrail). La identificación del `userIdentity` del evento de `ConsoleLogin` en CloudTrail es el primer paso del playbook antes de contener identidades.
+**Hipótesis alternativas no confirmadas (no se descartan, no cuentan como hecho):** una sesión o llave de `svc-monitoring` ya comprometida antes de `T+00:00`; un rol o perfil privilegiado cuya sesión fue robada; o un usuario IAM legítimo actuando desde Tor (descartable solo tras revisar el evento original de CloudTrail). La identificación del `userIdentity` del evento de `ConsoleLogin` en CloudTrail es el primer paso del playbook antes de contener identidades.
 
 ## 3. Attack path completo
 
@@ -65,7 +65,7 @@ La referencia de controles de este repositorio es el módulo `modules/security-b
 
 ## 6. Evidencia y fuentes
 
-- Línea de tiempo de la ficha 04 (`Prueba/PRUEBA TÉCNICA — INGENIERO DE CIBERSEGURIDAD.md`).
+- Línea de tiempo de la sección 04 de la ficha técnica (enunciado no versionado en el repositorio).
 - IOCs y enriquecimiento real: `docs/incident-response/iocs.md` y `evidence/block5-ir/enrichment/`.
 - Mapeo de técnicas: `docs/incident-response/mitre-attack.md` (verificado contra `enterprise-attack-14.1.json`, 2026-12-30).
 - Controles del repo: `modules/security-baseline/{iam,cloudtrail,monitoring,guardduty,s3,kms,flow_logs,ecs,waf}.tf` y `docs/adr/0003-single-account-no-organizations.md` (revisados 2026-12-30).
