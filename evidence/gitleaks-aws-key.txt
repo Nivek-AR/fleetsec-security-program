@@ -1,0 +1,13 @@
+# command: python poc/tests/gitleaks_synthetic_probe.py --kind aws-key --gitleaks local/tools/gitleaks.exe
+# date_utc: 2026-12-31T15:55:19Z
+# commit: 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d
+# exit_code: 1
+
+Finding:     ...g AwsAccessKeyId = "[1;3;mREDACTED[0m";
+Secret:      [1;3;mREDACTED[0m
+RuleID:      aws-access-token
+Entropy:     3.821928
+File:        local/tmp/gitleaks-synthetic/aws-key/Probe.cs
+Line:        1
+Fingerprint: local/tmp/gitleaks-synthetic/aws-key/Probe.cs:aws-access-token:1
+

@@ -1,0 +1,61 @@
+# Final review corrections â€” documentation validation
+# date_utc: 2026-12-31T15:59:12Z
+# command: python local/final-review-research/verify_docs.py; pdftotext page-count checks
+# result: PASS (all checks below)
+
+CEO PDF: page_count=1 formfeeds=1 (expected 1 page)
+VAPT PDF: page_count=13
+
+checks=52 passed=52 failed=0
+PASS: README header marks video pending, not complete
+PASS: README sections 1..12 present
+PASS: README video row is pending
+PASS: README keeps CIS 3.5 FAIL
+PASS: README keeps two accounts same person limitation
+PASS: README mentions CEO PDF evidence
+PASS: README section 10 excludes fixed item 'B3-M01'
+PASS: README section 10 excludes fixed item 'B3-M02'
+PASS: README section 10 excludes fixed item 'B3-M04'
+PASS: README section 10 excludes fixed item 'B3-M05'
+PASS: README section 10 excludes fixed item 'B3-M06'
+PASS: README section 10 excludes fixed item 'B3-M09'
+PASS: README section 10 excludes fixed item 'Timeout en los demás patrones'
+PASS: README section 10 excludes fixed item 'Eventos de datos S3 en CloudTrail'
+PASS: README section 10 excludes fixed item 'Deuda abierta del pipeline'
+PASS: matrix has no internal validation column
+PASS: matrix has no internal development-folder term
+PASS: matrix has no column header Validación Kevin
+PASS: matrix table column counts consistent
+PASS: matrix B5-20 row exists without internal folder mention
+PASS: file exists docs/incident-response/FleetSec-CEO-Summary.pdf
+PASS: file exists docs/vapt/FleetSec-VAPT-Report.pdf
+PASS: 17 ADR files exist
+PASS: CEO md contains 'qué ocurrió'
+PASS: CEO md contains 'confirmado'
+PASS: CEO md contains 'falta determinar'
+PASS: CEO md contains 'artículo 17 literal n)'
+PASS: CEO md contains 'artículo 18 literal k)'
+PASS: CEO md contains '3 acciones inmediatas'
+PASS: playbook contains 'retención'
+PASS: playbook contains 'FORENSIC_BUCKET_RETENTION_DAYS'
+PASS: playbook contains 'forensic_bucket_name'
+PASS: playbook contains 'Rollback compensatorio y recuperación del Paso 5'
+PASS: playbook contains '5.R.1'
+PASS: playbook contains '5.R.2'
+PASS: playbook contains '5.R.3'
+PASS: playbook contains '5.R.4'
+PASS: playbook contains 'nunca se eliminan, sobrescriben ni modifican'
+PASS: playbook no longer says no rollback
+PASS: RCA has attack path Mermaid
+PASS: RCA mentions IaC telemetry modeled not received
+PASS: RCA updated CloudTrail data events wording
+PASS: remediation has P1
+PASS: remediation has P2
+PASS: remediation has P3
+PASS: remediation mentions forensic bucket modeled
+PASS: Pii pattern JsonFieldPattern has timeout
+PASS: Pii pattern EmailPattern has timeout
+PASS: Pii pattern PhonePattern has timeout
+PASS: Pii pattern DocumentPattern has timeout
+PASS: Pii contains '[REDACTION_FAILED]'
+PASS: Pii contains 'SafeFallbackValue'

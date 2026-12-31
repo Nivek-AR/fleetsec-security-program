@@ -531,10 +531,14 @@ Vectores CVSS v3.1 completos (coinciden con `evidence/cvss-validation.txt` y
   `AllowReadAppSecrets` solo permite `secretsmanager:GetSecretValue` sobre esos ARN exactos con
   condiciones de KMS (`ViaService` y `EncryptionContext`) y existe el endpoint de interfaz
   `secretsmanager`; la rotación manual está documentada en `docs/secrets-policy.md` (la rotación
-  automática queda pendiente). La credencial FleetPay debe seguir el mismo patrón de Secrets
-  Manager y entrega por `FLEETPAY_API_KEY`/`_FILE`/`_URL`; el módulo Terraform actual modela los
-  dos secretos de aplicación indicados y **no** incluye aún un recurso `aws_secretsmanager_secret`
-  específico para FleetPay (limitación declarada en la sección 4).
+  automática queda pendiente). La credencial FleetPay sigue el mismo patrón: Terraform crea
+  `aws_secretsmanager_secret.fleetpay_api_key` cifrado con la CMK `secrets`, sin `secret_string`
+  ni versión, la task definition lo referencia como `FLEETPAY_API_KEY` y el task execution role
+  tiene `secretsmanager:GetSecretValue` limitado a ese ARN exacto y `kms:Decrypt` sobre la CMK
+  `secrets` con `kms:ViaService` y `kms:EncryptionContext:SecretARN` exactos. La carga del valor
+  es un paso de aprovisionamiento fuera de Terraform y el laboratorio Secure lo consume por
+  `FLEETPAY_API_KEY`/`_FILE`/`_URL`; no se declara que la tarea ECS en AWS consuma un servicio
+  FleetPay, que no está modelado.
 - **Doble prueba y tests:** (1) payload malicioso → rechazo: `poc/v10_hardcoded_credentials.py`
   vía `python poc/run_pocs.py --only V-10` confirma que Secure no tiene literal recuperable y no
   acepta la clave extraída (`evidence/poc-matrix.txt`); `python poc/tests/regression_v10_zones.py`
@@ -765,8 +769,10 @@ salida en `docs/vapt/FleetSec-VAPT-Report.pdf`.
 
 **Limitaciones.** (1) Los datos son ficticios y el entorno es local; las conclusiones describen la
 build del laboratorio, no un despliegue productivo. (2) No se ejecutó `terraform apply` ni se
-validó una cuenta AWS real; la migración a Secrets Manager de V-10 está modelada para los dos
-secretos de aplicación (JWT y HMAC) y la credencial FleetPay aún no tiene recurso Terraform propio.
+validó una cuenta AWS real; la migración a Secrets Manager de V-10 está modelada en Terraform para
+los tres secretos (JWT, HMAC y FleetPay), sin valores en el código ni en el estado, con la carga
+de los valores como paso de aprovisionamiento fuera de Terraform y sin afirmar que la tarea ECS en
+AWS consuma un servicio FleetPay.
 (3) En el laboratorio V-03 usa la red sintética `203.0.113.0/24` (TEST-NET-3, RFC 5737, reservada
 para documentación, no es internet público) y `metadata-sim` como sustituto local de
 `169.254.169.254`; no representa un host público real. (4) El alcance de V-04 es `S:U` porque el

@@ -1,5 +1,5 @@
 # command: local/tools/gitleaks.exe dir src --config .gitleaks.toml --no-banner --redact --log-level error
-# date_utc: 2026-12-31T13:15:27Z
-# commit: dcaa459ac885e66865636f801ded647afd4c17b9
+# date_utc: 2026-12-31T15:55:12Z
+# commit: 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d
 # exit_code: 0
 

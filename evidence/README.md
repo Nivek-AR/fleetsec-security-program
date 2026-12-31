@@ -10,7 +10,7 @@ ejecutar nada. Cada archivo empieza con:
 # exit_code: código de salida real del comando
 ```
 
-- **Fecha de la corrida:** 2026-12-27 (UTC), `commit 62fc34f` (revisión PR #2: readiness atómico por operación DynamoDB, sondas directas con claves reservadas, backoff configurable y formato de summary corregido; corrida fría final exitosa).
+- **Fecha de la corrida vigente:** 2026-12-31 (UTC), `commit 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d` (corrección final: rollback compensatorio, secretos RDS/FleetPay, bucket forense, GuardDuty opt-in, CloudTrail con datos S3, timeout por patrón en `PiiRedactor`, F841, probes Gitleaks sintéticos separados y allowlist de `.dockerignore`). La corrida completa terminó con exit 0 y sin volúmenes nuevos.
 - **Cómo se regenera:** `bash scripts/run-evidence.sh` (levanta el compose con un comando, corre todo y
   reescribe esta carpeta).
 - **Entorno:** Docker Desktop, contenedores Linux, `.NET 10.0.401`, Python 3.13 (solo stdlib),
@@ -43,13 +43,19 @@ ejecutar nada. Cada archivo empieza con:
 | `gitleaks-with-config.txt` | `gitleaks dir src --config .gitleaks.toml` | 0 | la única excepción (valor exacto) la oculta y no hay más hallazgos |
 | `gitleaks-other-secret.txt` | `gitleaks dir local/tmp/gitleaks-probe --config .gitleaks.toml` | 1 | otro secreto distinto sigue detectándose (la excepción no es global) |
 | `dotnet-restore-locked.txt` | `dotnet restore --locked-mode` en los 7 proyectos | 0 | restore reproducible con `packages.lock.json` (incluye `FleetSec.EdgeProxy` y `FleetSec.DynamoInit`) |
-| `dotnet-test-secure.txt` | `dotnet test tests/FleetSec.Api.Secure.Tests` | 0 | 198 pruebas (JWT, contraseñas, redirecciones, SSRF/rebinding, ForwardedHeaders, HMAC de cuenta, política del broker, clasificador transitorio/permanente con errores envueltos de AWS y `AggregateException`, fail-closed de permisos/configuración sin memoria local, cancelación del token por presupuesto de timeout, recuperación concurrente determinista, inicializador idempotente, expiración lógica con TTL vencido aún presente, operaciones solo de datos, readiness atómico por operación con cliente simulado que deniega GetItem/PutItem/DeleteItem por separado e integración DynamoDB Local, claves reservadas únicas/acotadas con limpieza y condiciones, recuperación selectiva con backoff/intervalo validado, concurrencia/obsolescencia, circuito, fallback acotado, conservación de contadores, global detect-only, DynamoDB Local, logging, hardening) |
+| `dotnet-test-secure.txt` | `dotnet test tests/FleetSec.Api.Secure.Tests` | 0 | 256 pruebas (JWT, contraseñas, redirecciones, SSRF/rebinding, ForwardedHeaders, HMAC de cuenta, política del broker, clasificador transitorio/permanente con errores envueltos de AWS y `AggregateException`, fail-closed de permisos/configuración sin memoria local, cancelación del token por presupuesto de timeout, recuperación concurrente determinista, inicializador idempotente, expiración lógica con TTL vencido aún presente, operaciones solo de datos, readiness atómico por operación con cliente simulado que deniega GetItem/PutItem/DeleteItem por separado e integración DynamoDB Local, claves reservadas únicas/acotadas con limpieza y condiciones, recuperación selectiva con backoff/intervalo validado, concurrencia/obsolescencia, circuito, fallback acotado, conservación de contadores, global detect-only, DynamoDB Local, logging, hardening) |
 | `gitleaks-same-value-other-path.txt` | `gitleaks dir local/tmp/gitleaks-same-value --config .gitleaks.toml` | 1 | el mismo literal sintético copiado a otra ruta se sigue detectando (la única excepción está limitada a valor **y** archivo con `condition="AND"`) |
-| `lab-setup-check.txt` | `python poc/tests/lab_setup_check.py` | 0 | 24/24: compose sin variables exportadas ni `.env` ni volúmenes; 9 contenedores presentes (8 activos + inicializador one-shot ex `0`) sin secretos en entorno, mounts ni archivos (incluye claves DataProtection en memoria); privilegios mínimos verificados en inspect y runtime (sin privileged, sin host network ni Docker socket, CapDrop=ALL sin CapAdd, no-new-privileges, uid no root, CapEff vacío); broker en memoria; tras `docker compose down` sin contenedores, volúmenes, redes ni archivos; nuevo `up` regenera claves |
+| `gitleaks-aws-key.txt` | `python poc/tests/gitleaks_synthetic_probe.py --kind aws-key --gitleaks local/tools/gitleaks.exe` | 1 | valor AWS sintético generado en la corrida; Gitleaks lo detecta (`aws-access-token`), `--redact` y el wrapper verifican que el valor no aparezca en la salida |
+| `gitleaks-jwt.txt` | `python poc/tests/gitleaks_synthetic_probe.py --kind jwt --gitleaks local/tools/gitleaks.exe` | 1 | JWT sintético generado en la corrida; Gitleaks lo detecta (`jwt`), salida redactada sin el valor |
+| `gitleaks-db-password.txt` | `python poc/tests/gitleaks_synthetic_probe.py --kind db-password --gitleaks local/tools/gitleaks.exe` | 1 | contraseña de base de datos sintética generada en la corrida; Gitleaks lo detecta (`generic-api-key`), salida redactada sin el valor |
+| `lab-setup-check.txt` | `python poc/tests/lab_setup_check.py` | 0 | 26/26: compose sin variables exportadas ni `.env` ni volúmenes; 9 contenedores presentes (8 activos + inicializador one-shot ex `0`) sin secretos en entorno, mounts ni archivos (incluye claves DataProtection en memoria); privilegios mínimos verificados en inspect y runtime (sin privileged, sin host network ni Docker socket, CapDrop=ALL sin CapAdd, no-new-privileges, uid no root, CapEff vacío); broker en memoria; tras `docker compose down` sin contenedores, volúmenes, redes ni archivos; nuevo `up` regenera claves |
 | `secret-leak-check.txt` | `python poc/tests/secret_leak_check.py` | 0 | 3/3: ningún valor secreto actual (JWT/HMAC/FleetPay del broker y literal sintético) aparece en `evidence/`, `local/results`, `local/logs` ni en logs vivos de contenedores |
 
-El paso `gitleaks-without-config` y `gitleaks-other-secret` tienen `exit_code: 1` **esperado** (Gitleaks
-devuelve 1 cuando encuentra algo); el script valida explícitamente ese código.
+Los pasos `gitleaks-without-config`, `gitleaks-other-secret`, `gitleaks-same-value-other-path`, `gitleaks-aws-key`, `gitleaks-jwt` y `gitleaks-db-password` tienen `exit_code: 1` **esperado** (Gitleaks devuelve 1 cuando encuentra algo); el script valida explícitamente ese código y los probes sintéticos verifican que el valor generado no aparezca en la salida.
+
+## Evidencia de la corrección final
+
+`evidence/final-review/` contiene la evidencia de la revisión final: `source-verification.txt` (código y documentación oficial consultada antes de cambiar), `terraform-*.txt/json` (fmt/validate/test/plan/gate/Checkov), `checkov-summary.txt` y reportes, `pipeline-duration.json`, `git-history-audit.txt`, `document-validation.txt`, `internal-terms-search.txt`, `local-verification.txt` y `run-metadata.txt`. `evidence/block5-ir/` actualiza `sigma-check.txt`, `aws-cli-validation.txt`, añade `playbook-bash-validation.txt`, `ceo-summary-pdf-build.txt` y `ceo-summary-render-check.txt`; `evidence/closing/vapt-*` queda actualizada con el PDF VAPT regenerado.
 
 ## Corridas frías consecutivas (PR #2)
 
@@ -69,6 +75,7 @@ escenario F y código de salida. La raíz de `evidence/` corresponde a la últim
 
 `summary.txt` de `run-1` a `run-3` conserva su formato original; el formato nuevo (resultado
 estructurado del JSON de V-07: `PASS`/`FAIL` seguido del detalle, sin pegar el nombre del escenario)
-aplica desde `run-4`. La corrida `run-4` es la corrida vigente: se ejecutó desde cero en frío y
+aplica desde `run-4`. Las corridas `run-1` a `run-4` son históricas del PR #2; la corrida vigente es
+la de corrección final indicada arriba (`commit 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d`), que
 terminó con exit 0 a la primera. La evidencia no se modifica después de producida.
 

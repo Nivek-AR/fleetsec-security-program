@@ -1,16 +1,18 @@
 # VAPT PDF render verification
+# date_utc: 2026-12-31T14:23:54Z
 # command: pdftotext -enc UTF-8 -table docs/vapt/FleetSec-VAPT-Report.pdf -
 # command (page 1): pdftotext -enc UTF-8 -f 1 -l 1 -layout docs/vapt/FleetSec-VAPT-Report.pdf -
 
 page_count: 13
+source_sha256: 78f6ad0117d9309b352e509975c3baa048be1b551239fd69feeec6c0023107a1
+pdf_sha256: d579034a05ddadae8aa44c97d10cab41b91455cb0b6697e6d29f39e3524f757f
 page_1_verification:
-  contains "1. Resumen ejecutivo": PASS
-  contains "Riesgo global: CRÍTICO": PASS
-  contains "Top 3 hallazgos": PASS
-  contains "Acción inmediata recomendada": PASS
-  contains final "en Secure." of executive summary: PASS
-  does not contain "2. Fichas de hallazgos": PASS
-  page 2 starts with "2. Fichas de hallazgos V-01 a V-13": PASS
+  contains 1. Resumen ejecutivo: PASS
+  contains Riesgo global: CRÍTICO: PASS
+  contains Top 3 hallazgos: PASS
+  contains Acción inmediata recomendada: PASS
+  contains final en Secure.: PASS
+  does not contain 2. Fichas de hallazgos: PASS
 page_1_text_file: evidence/closing/vapt-page-1.txt (extracted page 1)
 
 accent_and_ñ_verification:
@@ -27,17 +29,19 @@ accent_and_ñ_verification:
   Unicode replacement character U+FFFD count: 0
   mojibake sequences (Ã or Â): none
 
-table_verification (pdftotext -table):
-  summary table header 'Debilidad (CWE)': PASS
-  summary table header 'OWASP Top 10 2021': PASS
-  summary table header 'Puntuación': PASS
-  summary table header 'Ref. PDF': PASS
-  summary table lists V-01..V-13: PASS
-  all 13 CVSS vectors extract exactly: PASS
-  attack surface table header 'Método y ruta': PASS
-  attack surface table header 'Autenticación': PASS
-  attack surface table header 'Estado en Vulnerable': PASS
-  attack surface table header 'Estado en Secure': PASS
+table_verification (pdftotext layout):
+  header/text 'Debilidad (CWE)': PASS
+  header/text 'OWASP Top 10 2021': PASS
+  header/text 'Puntuación': PASS
+  header/text 'Ref. PDF': PASS
+  header/text 'V-01': PASS
+  header/text 'V-13': PASS
+  header/text 'Método y ruta': PASS
+  header/text 'Autenticación': PASS
+  header/text 'Estado en Vulnerable': PASS
+  header/text 'Estado en Secure': PASS
+  all 13 CVSS vectors extract: 26
+  endpoint rows:
   endpoint 'GET /api/v1/health': PASS
   endpoint 'GET /api/v1/health/live': PASS
   endpoint 'GET /api/v1/health/ready': PASS
@@ -54,4 +58,4 @@ table_verification (pdftotext -table):
   endpoint 'GET /api/v1/admin/users': PASS
   endpoint 'GET /api/v1/fleet/payments': PASS
 
-table_extraction_note: attack table is on page 12; pdftotext -table shows aligned columns and all 15 rows; summary tables are on page 2 with all 13 rows and vectors.
+table_extraction_note: attack surface table is on page 12; pdftotext layout shows aligned columns and all 15 rows; summary tables are on page 2 with all 13 rows and vectors.

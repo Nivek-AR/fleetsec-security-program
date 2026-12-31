@@ -1,0 +1,7 @@
+# Final internal terms search (result only; pattern list kept outside the repository)
+# date_utc: 2026-12-31T15:59:00Z
+# scope: all tracked and intended versioned files (git ls-files --cached --others --exclude-standard), binary files included by byte scan
+# method: external pattern list (not stored in this repository) applied with lower-case byte search; includes the internal development-folder term added for this review
+# result: 0 matches across all versioned files
+# exit_code: 1 (expected for grep when there are no matches)
+# note: only the result is recorded in Git; no pattern list is versioned.

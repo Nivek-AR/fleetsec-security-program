@@ -585,19 +585,19 @@ explícitos. Tests en `.github/security/tests/test_measure_duration.py` (8 casos
 fallos por SHA incorrecto, status sin `target_url`, publisher sin ventana, publisher anterior al
 scan, correlación ambigua, status anterior al scan y error CLI).
 
-Corridas reales medidas con el script corregido (inicio `created_at` del Security Scan → `created_at`
-del estado `security-policy` publicado):
+Medición real de la corrección final con el script corregido (inicio `created_at` del Security Scan →
+`created_at` del estado `security-policy` publicado), sobre el commit de implementación
+`7a5648eb2cccdd7c409f1c596a2bf276e863cd0d` (PR #53):
 
-| PR | SHA medido | Scan run | Publisher run (job) | Status id | Inicio UTC | Publicación UTC | Duración |
+| PR | SHA medido (`tested_implementation_sha`) | Scan run | Publisher run (job) | Status id | Inicio UTC | Publicación UTC | Duración |
 |---|---|---|---:|---|---|---|---|---:|
-| #39 | `4448134e2917ba1e4370d73ebbdf15ca90072865` | `52325069551` | `52325454827` (`161831051444`) | `62710801105` | 2026-12-28T15:22:32Z | 2026-12-28T15:25:29Z | 177 s (2.95 min) |
-| #36 | `ae38c505c5ed234b63533d371b8f3317e60496f5` | `52180272637` | `52180506261` (`161356719013`) | `62662378901` | 2026-12-27T22:20:02Z | 2026-12-27T22:22:34Z | 152 s (2.53 min) |
-| #33 | `74e3c406a12c96464da31e6fa2ff88cd5c432a07` | `52149452336` | `52149776971` (`161257745360`) | `62652777399` | 2026-12-27T18:03:59Z | 2026-12-27T18:06:49Z | 170 s (2.83 min) |
-| #40 (este PR) | `7ae98f96f7717dfc2c0fd74ef72eb3240dd2704e` | `52331395064` | `52331729703` (`161852534663`) | `62713259936` | 2026-12-28T15:57:50Z | 2026-12-28T16:00:22Z | 152 s (2.53 min) |
+| #53 (implementación) | `7a5648eb2cccdd7c409f1c596a2bf276e863cd0d` | `52990404763` | `52991302405` (`164074484062`) | `62952711162` | 2026-12-31T15:26:18Z | 2026-12-31T15:32:50Z | 392 s (6.53 min) |
 
-Todas quedan muy por debajo del objetivo de 15 minutos (máximo 2.95 min). La fila de PR #40
-corresponde al commit de código `7ae98f9` de este PR; el commit que agrega esta documentación es
-posterior y su propia corrida queda sujeta a los mismos checks.
+La medición queda registrada en `evidence/final-review/pipeline-duration.json` y
+`evidence/final-review/run-metadata.txt`; el head final (commit solo de documentación/evidencia) tiene
+su propio run de CI registrado en la descripción del PR #53 y distinguido como `final_head_sha` sin
+cambiar código después de medir. El objetivo de 15 minutos se cumple ampliamente; el job `terraform`
+(331 s) fue el más largo en este run.
 
 **Optimizaciones con evidencia:**
 

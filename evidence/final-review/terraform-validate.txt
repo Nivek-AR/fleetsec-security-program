@@ -1,0 +1,17 @@
+# command: terraform fmt -check -recursive -diff modules/security-baseline infra/staging
+# version: Terraform v1.17.3
+# date_utc: 2026-12-31T15:27:02Z
+# commit: 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d
+# exit_code: 0
+
+fmt: PASS
+
+command: terraform -chdir=modules/security-baseline validate -no-color
+Success! The configuration is valid.
+
+exit_code: 0
+
+command: terraform -chdir=infra/staging validate -no-color
+Success! The configuration is valid.
+
+exit_code: 0

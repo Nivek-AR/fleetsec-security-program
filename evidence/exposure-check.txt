@@ -1,6 +1,6 @@
 # command: python poc/tests/exposure_check.py --json-output local/results/exposure.json
-# date_utc: 2026-12-31T13:15:13Z
-# commit: dcaa459ac885e66865636f801ded647afd4c17b9
+# date_utc: 2026-12-31T15:55:00Z
+# commit: 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d
 # exit_code: 0
 
 Caso                                                        Resultado Detalle

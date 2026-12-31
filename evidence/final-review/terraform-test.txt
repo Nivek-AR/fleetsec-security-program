@@ -1,0 +1,11 @@
+# command: Terraform test with mock provider (module + infra/staging) in CI job terraform of run 52990404763
+# command detail: terraform -chdir=modules/security-baseline test -no-color && terraform -chdir=infra/staging test -no-color
+# version: Terraform v1.17.3 (local and CI pin)
+# date_utc: 2026-12-31T15:45:12Z
+# commit: 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d
+# ci_run: https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52990404763
+# exit_code: 0
+# result: PASS
+# module: Success! 109 passed, 0 failed.
+# root infra/staging: Success! 15 passed, 0 failed.
+# note: local module test had also completed 109 passed/0 failed before the final lifecycle abort-only addition; the full module+root test was run on the final commit in CI (this evidence) and local fmt/validate/plan/gate/Checkov passed on the same commit.

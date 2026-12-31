@@ -1,0 +1,14 @@
+# Checkov 3.4.17 summary for Terraform real roots (final review correction)
+# date_utc: 2026-12-31T15:28:37Z
+# commit: 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d
+# checkov_version: 3.4.17
+# command (module): checkov -d modules/security-baseline --framework terraform --output json --quiet --compact
+# command (staging): checkov -d infra/staging --framework terraform --output json --quiet --compact
+
+module security-baseline: passed=319 failed=0 skipped=18 parsing_errors=0 resource_count=157 checkov_version=3.4.17 failed_checks=0
+root infra/staging: passed=320 failed=0 skipped=18 parsing_errors=0 resource_count=157 checkov_version=3.4.17 failed_checks=0
+
+# total failed checks across both roots: 0; no parsing errors; skips are inline justified in resources and listed in docs/terraform-baseline.md
+# Inline skips expected: 14 inherited (logs bucket/CKV_AWS_18, CKV_AWS_144, CKV2_AWS_62; CloudTrail CKV_AWS_252; GuardDuty CKV2_AWS_3; app secret CKV2_AWS_57 x2; ALB CKV_AWS_91; CloudFront x6) + 4 new justified per resource (forensic bucket CKV_AWS_18, CKV_AWS_144, CKV2_AWS_62 and FleetPay secret CKV2_AWS_57) = 18
+# sha256(evidence/final-review/checkov-module.json)=3ddd3c04b6a6d77b00af83c4068b90ebc505d4478115230318b7b77a75fd6f04
+# sha256(evidence/final-review/checkov-root.json)=4ae4361a702af477d41fb85e74fa7ea260bcbafa32457f005632ea43cbce83f4

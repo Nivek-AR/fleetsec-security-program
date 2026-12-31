@@ -1,0 +1,49 @@
+# Final review corrections — local verification and evidence summary
+# date_utc: 2026-12-31T16:02:31Z
+# tested_implementation_sha: 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d
+# exit_code: 0
+# versions: dotnet=10.0.401; python=Python 3.13.15; ruff=ruff 0.17.8; terraform=Terraform v1.17.3; checkov=Checkov 3.4.17; gitleaks=8.30.1; docker=Docker version 29.8.1, build 4a63305
+
+== .NET suite (run-evidence.sh dotnet-test-secure on tested commit) ==
+command: dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --no-restore -v q --nologo
+result: 256 passed, 0 failed, 0 skipped (evidence/dotnet-test-secure.txt, exit 0)
+includes: PiiLoggingTests per-pattern timeout fail-closed (5 new tests), all existing logging/security tests.
+
+== Python suite ==
+command: python -m unittest discover -s .github/security/tests -p 'test_*.py' -q
+result: Ran 381 tests ... OK (exit 0); log local/tmp/final-python-suite.log
+includes: B3-M01 duplicate IDs, B3-M02 worst_peak=799/available=1, B3-M04 cache keys, B3-M05 >2,000 issues medium+critical, B3-M06 F841, B3-M09 untrusted manual Security Scan dispatch, synthetic Gitleaks helper, Terraform gate/controls.
+
+== Ruff static gate (B3-M06) ==
+command: ruff check --select F401,F821,F822,F823,F841 .github/security scripts poc --output-format concise
+result: All checks passed! (exit 0; 0 findings, no new noqa/suppression for F841).
+
+== Terraform (tested commit) ==
+local fmt/validate: evidence/final-review/terraform-validate.txt (fmt -check -recursive -diff and validate module+root, exit 0)
+local offline plan: 235 resources (plan-summary.json)
+local gate: complete=true findings=0 errors=0 resources_checked=235 fixtures=105/105 ok policy_source=base-trusted-with-candidate-additions policy_additions=4 (2 wildcard exceptions + 2 tolerated unknowns) (gate-report.json)
+local Checkov 3.4.17: module passed=319 failed=0 skipped=18 parsing_errors=0 resource_count=157; root passed=320 failed=0 skipped=18 parsing_errors=0 resource_count=157 (checkov-summary.txt, checkov-module.json, checkov-root.json)
+CI full terraform job (run 52990404763, commit 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d): fmt, init lockfile readonly, validate, terraform test module Success! 109 passed, 0 failed; root Success! 15 passed, 0 failed; offline plan in network namespace; Checkov port-variable exit 0; gate clean; all success (log local/tmp/ci-c6-terraform.log)
+note: local module test had also reached 109 passing runs before the final lifecycle abort-only addition; the complete module+root test suite on the final commit is the green CI terraform job above, while local fmt/validate/plan/gate/Checkov were run on the final commit.
+
+== scripts/run-evidence.sh full run ==
+command: bash scripts/run-evidence.sh
+result: exit 0; Evidence run PASS; 28 generated evidence steps passed expected exit codes + no new Docker volumes remain
+negative Gitleaks steps expected exit 1: gitleaks-without-config, gitleaks-other-secret, gitleaks-same-value-other-path, gitleaks-aws-key, gitleaks-jwt, gitleaks-db-password
+new probes: evidence/gitleaks-aws-key.txt, evidence/gitleaks-jwt.txt, evidence/gitleaks-db-password.txt generated synthetic values at runtime; wrapper verified values absent from output; secret-leak-check PASS 3/3 scanned=281 sources
+dotnet-restore-locked exit 0; dotnet-test-secure 256/256; lab-setup-check 26/26 PASS; evidence/ecs-task-ephemeral-storage.txt sha256=25c3bd1c3dfa00f8d2dd13d075dfbb2d51f33e2989dc0711d7e1a682f0c36ee6 (unchanged, not in generated list)
+no new Docker volumes after compose down; no fleetsec containers left running.
+
+== Docker build ==
+command: docker compose build
+result: exit 0; all 8 build images built: secrets-broker, sims-secure, secure, dynamodb-init, secure-edge-proxy, sims-vulnerable, vulnerable, vulnerable-edge-proxy (log local/tmp/final-compose-build.log)
+.dockerignore strict allowlist verified by building all images (no prune/global cleanup; only project fleetsec images).
+
+== Incident response evidence (B6/B7/B8) ==
+sigma check: sigma-cli 4.2.0, pySigma 2.5.0, Python 3.13.15, loaded mitre_attack 20.2; 0 errors/0 condition errors/0 issues; five current YAML SHA-256 match exactly (evidence/block5-ir/sigma-check.txt)
+CEO PDF: pandoc 3.6.4 image pandoc/latex@sha256:505c16cb042a5cb2e7825da6ea7368278e8eb8fc3aff06062e80f790ca00dec8, --network none; page_count=1; reproducible PDF SHA-256 7a1bed43...; source SHA-256 c78fdafe... (evidence/block5-ir/ceo-summary-pdf-build.txt, ceo-summary-render-check.txt)
+Playbook: 38/38 Bash blocks bash -n PASS (evidence/block5-ir/playbook-bash-validation.txt); 47 AWS CLI commands statically validated 0 failures (evidence/block5-ir/aws-cli-validation.txt); no AWS calls.
+VAPT PDF: rebuilt with pinned pandoc image --network none; 13 pages; source sha256 78f6ad01..., PDF sha256 d579034a..., two builds identical (evidence/closing/vapt-*).
+
+== Historical/other verification ==
+git diff --check exit 0; no secret values in evidence/logs (secret-leak-check 3/3); no new Docker volumes; VAPT/CEO PDFs checked with pdftotext; internal terms search 0 matches (evidence/final-review/internal-terms-search.txt).

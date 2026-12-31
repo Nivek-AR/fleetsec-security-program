@@ -1,0 +1,15 @@
+# Terraform offline plan, gate and Checkov evidence (final review correction)
+# date_utc: 2026-12-31T15:45:12Z
+# commit: 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d
+# terraform_version: Terraform v1.17.3
+# checkov_version: 3.4.17
+# plan command: terraform -chdir=infra/staging plan -refresh=false -input=false -lock=false -no-color -var hosted_zone_id=Z0123456789ABCDEFGHIJ -var viewer_domain_name=app.fleetsec.example.test -var origin_domain_name=origin.fleetsec.example.test -var cloudfront_prefix_list_id=pl-0a1b2c3d4e5f67890
+# plan result: success offline, resources_checked=235 (counts in plan-summary.json)
+# plan command fixture: terraform plan -var ssh_port=22 (port-variable fixture)
+# gate command: python .github/security/terraform_gate.py --plan <plan.json> --security-dir <merged base+candidate policy> --commit 7a5648eb2cccdd7c409f1c596a2bf276e863cd0d --policy-source base-trusted-with-candidate-additions --gate-policy-source base --plan-fixtures
+# gate result: complete=true findings=0 errors=0 resources_checked=235 fixtures=105/105 ok policy_source=base-trusted-with-candidate-additions policy_additions=4 (2 wildcard exceptions, 2 tolerated unknowns) wildcard_exceptions_used exact
+# checkov result: module security-baseline passed=319 failed=0 skipped=18 parsing_errors=0 resource_count=157; root infra/staging passed=320 failed=0 skipped=18 parsing_errors=0 resource_count=157 (reports checkov-module.json / checkov-root.json; summary checkov-summary.txt)
+# sha256 plan-summary.json: 03ae42b4aaee9153e79ed78fc140c207100853bcb75c4c48d44f6b98da3b17df
+# sha256 gate-report.json: 2c8d6c1c30063cab76c7c8c80c040ed4a41ab3872a921a8c0a903acf13e730aa
+# sha256 checkov-module.json: 3ddd3c04b6a6d77b00af83c4068b90ebc505d4478115230318b7b77a75fd6f04
+# sha256 checkov-root.json: 4ae4361a702af477d41fb85e74fa7ea260bcbafa32457f005632ea43cbce83f4
