@@ -77,6 +77,23 @@ def relative_to_repo(value: str, repo: Path) -> str:
     return normalize_path(value)
 
 
+def finding_for_item(item: dict, repo: Path) -> dict:
+    rule_id = str(item.get("RuleID") or "unknown-rule")
+    file_path = relative_to_repo(str(item.get("File") or "unknown"), repo)
+    start_line = item.get("StartLine")
+    line = int(start_line or 0) or None
+    discriminator = str(start_line) if start_line not in (None, "") else ""
+    return make_finding(
+        scanner="gitleaks",
+        rule=rule_id,
+        severity="HIGH",
+        path=file_path,
+        line=line,
+        message=f"secret detected by {rule_id}",
+        discriminator=discriminator,
+    )
+
+
 def make_no_exception_config(source_config: Path, dest: Path) -> None:
     text = source_config.read_text(encoding="utf-8")
     stripped = re.sub(r"(?ms)^\s*\[\[allowlists\]\].*\Z", "", text).rstrip() + "\n"
@@ -158,16 +175,7 @@ def main() -> int:
                 for item in results:
                     if not isinstance(item, dict):
                         continue
-                    rule_id = str(item.get("RuleID") or "unknown-rule")
-                    file_path = relative_to_repo(str(item.get("File") or "unknown"), repo)
-                    finding = make_finding(
-                        scanner="gitleaks",
-                        rule=rule_id,
-                        severity="HIGH",
-                        path=file_path,
-                        line=int(item.get("StartLine") or 0) or None,
-                        message=f"secret detected by {rule_id}",
-                    )
+                    finding = finding_for_item(item, repo)
                     findings.append(finding)
                     blocking.append(finding["id"])
     except Exception as exc:  # noqa: BLE001

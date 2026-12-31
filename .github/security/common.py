@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.utils
+import hashlib
 import json
 import os
 import re
@@ -24,6 +25,7 @@ DEFAULT_REQUEST_RETRIES = 3  # total attempts inside _request_raw (initial + 2 r
 ARTIFACT_DOWNLOAD_HTTP_REQUESTS = 2  # API request + redirected storage download
 
 SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._:/@\[\]{}+\-]")
+MAX_FINDING_ID_LEN = 240
 JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 BEARER_RE = re.compile(r"(?i)bearer\s+\S+")
 AWS_KEY_RE = re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")
@@ -106,8 +108,27 @@ def sanitize_markdown(value: Any, max_len: int = 3000) -> str:
     return text
 
 
-def finding_id(scanner: str, rule: str, path: str) -> str:
-    return sanitize_id(f"{scanner}:{rule}:{normalize_path(path)}")
+def finding_id(scanner: str, rule: str, path: str, discriminator: str = "") -> str:
+    parts = [scanner, rule, normalize_path(path)]
+    if discriminator:
+        parts.append(discriminator)
+    cleaned = SAFE_ID_RE.sub("-", ":".join(parts))
+    if len(cleaned) > MAX_FINDING_ID_LEN:
+        digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
+        return cleaned[: MAX_FINDING_ID_LEN - 17] + "-" + digest
+    return cleaned
+
+
+def trivy_package_discriminator(vuln: dict) -> str:
+    if not isinstance(vuln, dict):
+        vuln = {}
+    pkg_name = str(vuln.get("PkgName") or "")
+    installed = str(vuln.get("InstalledVersion") or "")
+    pkg_path = vuln.get("PkgPath")
+    discriminator = f"{pkg_name}:{installed}"
+    if isinstance(pkg_path, str) and pkg_path.strip():
+        discriminator += f":{normalize_path(pkg_path)}"
+    return discriminator
 
 
 def make_finding(
@@ -119,9 +140,10 @@ def make_finding(
     message: str,
     line: int | None = None,
     metadata: dict[str, Any] | None = None,
+    discriminator: str = "",
 ) -> dict[str, Any]:
     item: dict[str, Any] = {
-        "id": finding_id(scanner, rule, path),
+        "id": finding_id(scanner, rule, path, discriminator),
         "scanner": scanner,
         "rule": sanitize_text(rule, 200),
         "severity": str(severity).upper(),
