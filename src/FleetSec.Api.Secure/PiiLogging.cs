@@ -10,7 +10,7 @@ namespace FleetSec.Api.Secure;
 /// <summary>Redacts fictitious PII shapes from log text while keeping log markers readable.</summary>
 public static class PiiRedactor
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+    internal static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
 
     private const string SensitiveFieldPattern =
         "f[_-]*u[_-]*l[_-]*l[_-]*n[_-]*a[_-]*m[_-]*e"
@@ -19,22 +19,30 @@ public static class PiiRedactor
         + "|p[_-]*h[_-]*o[_-]*n[_-]*e"
         + "|p[_-]*l[_-]*a[_-]*t[_-]*e";
 
-    private static readonly Regex JsonFieldPattern = new(
+    internal static readonly Regex JsonFieldPattern = CreateJsonFieldPattern(RegexTimeout);
+    internal static readonly Regex EmailPattern = CreateEmailPattern(RegexTimeout);
+    internal static readonly Regex PhonePattern = CreatePhonePattern(RegexTimeout);
+    internal static readonly Regex DocumentPattern = CreateDocumentPattern(RegexTimeout);
+
+    internal static Regex CreateJsonFieldPattern(TimeSpan timeout) => new(
         @"(?<![A-Za-z0-9_-])(?<field>""?(?:" + SensitiveFieldPattern + @")""?\s*[:=]\s*)(?:""[^""]*""|\[REDACTED\]|\[REDACTION_FAILED\]|[^\r\n,;}\]]*?)(?=$|[\r\n,;}\]]|\s+[A-Za-z_][A-Za-z0-9_-]*\s*[:=])",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        RegexTimeout);
+        timeout);
 
-    private static readonly Regex EmailPattern = new(
+    internal static Regex CreateEmailPattern(TimeSpan timeout) => new(
         @"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        timeout);
 
-    private static readonly Regex PhonePattern = new(
+    internal static Regex CreatePhonePattern(TimeSpan timeout) => new(
         @"\+57\d{10}",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        timeout);
 
-    private static readonly Regex DocumentPattern = new(
+    internal static Regex CreateDocumentPattern(TimeSpan timeout) => new(
         @"(?<!\d)1\d{9}(?!\d)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        timeout);
 
     public static string Redact(string input)
     {
@@ -43,12 +51,27 @@ public static class PiiRedactor
             return input;
         }
 
+        return Redact(input, JsonFieldPattern, EmailPattern, PhonePattern, DocumentPattern);
+    }
+
+    internal static string Redact(
+        string input,
+        Regex jsonFieldPattern,
+        Regex emailPattern,
+        Regex phonePattern,
+        Regex documentPattern)
+    {
+        if (string.IsNullOrEmpty(input))
+        {
+            return input;
+        }
+
         try
         {
-            var result = JsonFieldPattern.Replace(input, "${field}\"[REDACTED]\"");
-            result = EmailPattern.Replace(result, "[REDACTED]");
-            result = PhonePattern.Replace(result, "[REDACTED]");
-            result = DocumentPattern.Replace(result, "[REDACTED]");
+            var result = jsonFieldPattern.Replace(input, "${field}\"[REDACTED]\"");
+            result = emailPattern.Replace(result, "[REDACTED]");
+            result = phonePattern.Replace(result, "[REDACTED]");
+            result = documentPattern.Replace(result, "[REDACTED]");
             return result;
         }
         catch (RegexMatchTimeoutException)

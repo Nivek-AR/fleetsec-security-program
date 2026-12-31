@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using FleetSec.Api.Secure;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -282,5 +283,96 @@ public class PiiLoggingTests
     {
         Assert.Equal(string.Empty, PiiRedactor.Redact(string.Empty));
         Assert.Equal("plain text", PiiRedactor.Redact("plain text"));
+    }
+
+    private const string TimeoutFallbackMarker = "[REDACTION_FAILED]";
+    private static readonly TimeSpan DeterministicTimeout = TimeSpan.FromTicks(1);
+
+    private static string TimeoutInput(string trigger) =>
+        $"full_name={PiiName} email={PiiEmail} phone={PiiPhone} document={PiiDocument}\n{trigger}";
+
+    private static void AssertFailClosedWithoutOriginalContent(string input, string redacted)
+    {
+        Assert.Equal(TimeoutFallbackMarker, redacted);
+        Assert.NotEqual(input, redacted);
+        foreach (var value in PiiValues)
+        {
+            Assert.DoesNotContain(value, redacted, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("Ana", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Torres", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("ficticio", redacted, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void All_redactor_patterns_have_finite_250ms_timeout()
+    {
+        var expected = TimeSpan.FromMilliseconds(250);
+        Assert.Equal(expected, PiiRedactor.RegexTimeout);
+        Assert.Equal(expected, PiiRedactor.JsonFieldPattern.MatchTimeout);
+        Assert.Equal(expected, PiiRedactor.EmailPattern.MatchTimeout);
+        Assert.Equal(expected, PiiRedactor.PhonePattern.MatchTimeout);
+        Assert.Equal(expected, PiiRedactor.DocumentPattern.MatchTimeout);
+    }
+
+    [Fact]
+    public void JsonField_pattern_timeout_fails_closed_without_returning_original_content()
+    {
+        var input = TimeoutInput("full_name=" + new string('a', 100_000));
+
+        var redacted = PiiRedactor.Redact(
+            input,
+            PiiRedactor.CreateJsonFieldPattern(DeterministicTimeout),
+            PiiRedactor.EmailPattern,
+            PiiRedactor.PhonePattern,
+            PiiRedactor.DocumentPattern);
+
+        AssertFailClosedWithoutOriginalContent(input, redacted);
+    }
+
+    [Fact]
+    public void Email_pattern_timeout_fails_closed_without_returning_original_content()
+    {
+        var input = TimeoutInput(new string('a', 50_000) + "@" + new string('b', 50_000));
+
+        var redacted = PiiRedactor.Redact(
+            input,
+            PiiRedactor.JsonFieldPattern,
+            PiiRedactor.CreateEmailPattern(DeterministicTimeout),
+            PiiRedactor.PhonePattern,
+            PiiRedactor.DocumentPattern);
+
+        AssertFailClosedWithoutOriginalContent(input, redacted);
+    }
+
+    [Fact]
+    public void Phone_pattern_timeout_fails_closed_without_returning_original_content()
+    {
+        var input = TimeoutInput(string.Concat(Enumerable.Repeat("+57x", 50_000)));
+
+        var redacted = PiiRedactor.Redact(
+            input,
+            PiiRedactor.JsonFieldPattern,
+            PiiRedactor.EmailPattern,
+            PiiRedactor.CreatePhonePattern(DeterministicTimeout),
+            PiiRedactor.DocumentPattern);
+
+        AssertFailClosedWithoutOriginalContent(input, redacted);
+    }
+
+    [Fact]
+    public void Document_pattern_timeout_fails_closed_without_returning_original_content()
+    {
+        var input = TimeoutInput(string.Concat(Enumerable.Repeat("a1", 50_000)));
+
+        var redacted = PiiRedactor.Redact(
+            input,
+            PiiRedactor.JsonFieldPattern,
+            PiiRedactor.EmailPattern,
+            PiiRedactor.PhonePattern,
+            PiiRedactor.CreateDocumentPattern(DeterministicTimeout));
+
+        AssertFailClosedWithoutOriginalContent(input, redacted);
     }
 }
