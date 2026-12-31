@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
@@ -207,6 +208,7 @@ def evaluate(repo: Path, security_dir: Path, commit: str) -> dict:
             path=f"{file_rel}:{line}",
             line=line,
             message=message,
+            discriminator=hashlib.sha256(message.encode("utf-8")).hexdigest()[:16],
         )
         findings.append(finding)
         blocking.append(finding["id"])

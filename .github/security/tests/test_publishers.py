@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import subprocess
 import sys
@@ -11,16 +12,19 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 SECURITY_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SECURITY_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import common  # noqa: E402
 import publish_critical_issues  # noqa: E402
 import publish_medium_issues  # noqa: E402
 import publish_policy  # noqa: E402
+from publisher_main_support import FakeGitHubAPI  # noqa: E402
 
 REPO = "Nivek-AR/fleetsec-security-program"
 HEAD_SHA = "a" * 40
@@ -421,6 +425,45 @@ class TrustedWorkflowEventTests(unittest.TestCase):
                 processor(proc_client, self.policy, 42, SECURITY_DIR)
             self.assertEqual(proc_client.calls, [("GET", f"/repos/{REPO}/actions/runs/42")])
         self.assertNotIn("workflow_dispatch", self.policy["trusted_workflow"]["allowed_events"])
+
+
+class PublisherFailureDescriptionTests(unittest.TestCase):
+    def setUp(self):
+        self.policy = common.load_policy(SECURITY_DIR)
+        self.client = FakeGitHubAPI(self.policy)
+
+    def test_duplicate_finding_id_blocks_with_sanitized_cause(self):
+        sha = HEAD_SHA
+        run_id = 1001
+        self.client.add_pr(42, sha)
+        self.client.register_scan_run(run_id, sha)
+        artifact_id = next(
+            artifact["id"]
+            for artifact in self.client.artifacts[run_id]
+            if artifact["name"] == "trivy-image-report"
+        )
+        report = common.extract_report_from_zip(self.client.artifact_zips[artifact_id], "report.json")
+        finding = common.make_finding(
+            scanner="trivy-image",
+            rule="CVE-2026-0001",
+            severity="HIGH",
+            path="image",
+            message="duplicate finding",
+        )
+        report["findings"] = [finding, dict(finding)]
+        report["blocking"] = []
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("report.json", json.dumps(report))
+        self.client.artifact_zips[artifact_id] = buffer.getvalue()
+
+        state, description, _url = publish_policy.evaluate_commit_decision(
+            self.client, self.policy, run_id, sha, security_dir=SECURITY_DIR
+        )
+        self.assertEqual(state, "failure")
+        self.assertIn("blocked:", description)
+        self.assertIn("duplicate finding id", description)
+        self.assertIn(finding["id"], description)
 
 
 if __name__ == "__main__":

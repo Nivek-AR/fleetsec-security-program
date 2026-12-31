@@ -25,7 +25,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import PipelineError, atomic_write_json, load_json, load_policy, make_finding, make_report  # noqa: E402
+from common import PipelineError, atomic_write_json, bound_id, load_json, load_policy, make_finding, make_report  # noqa: E402
 
 
 def docker(*args: str, timeout: int = 300, input_text: str | None = None) -> subprocess.CompletedProcess:
@@ -868,7 +868,7 @@ def parse_zap_report(raw: dict, policy: dict, commit: str, coverage: dict) -> tu
                 path = parsed.path or "/"
                 if len(path) > 1 and path.endswith("/"):
                     path = path[:-1]
-                finding_id = f"zap:{plugin}:{method}:{path}"
+                finding_id = bound_id(f"zap:{plugin}:{method}:{path}")
                 if finding_id in seen:
                     continue
                 seen.add(finding_id)

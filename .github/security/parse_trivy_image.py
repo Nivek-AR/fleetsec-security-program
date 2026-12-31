@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import PipelineError, atomic_write_json, load_json, load_policy, make_finding, make_report, normalize_path  # noqa: E402
+from common import PipelineError, atomic_write_json, load_json, load_policy, make_finding, make_report, normalize_path, trivy_package_discriminator  # noqa: E402
 
 
 def evaluate(raw: dict, policy: dict, commit: str, tool_exit_code: int = 0) -> dict:
@@ -38,6 +38,7 @@ def evaluate(raw: dict, policy: dict, commit: str, tool_exit_code: int = 0) -> d
                 severity=severity,
                 path=target,
                 message=f"{vuln_id} in {pkg_name} {installed}",
+                discriminator=trivy_package_discriminator(vuln),
                 metadata={
                     "vulnerability_id": vuln_id,
                     "package": pkg_name,

@@ -83,9 +83,10 @@ def _ruff_findings(ruff_bin: str, repo: Path, targets: list[Path]) -> tuple[list
             rel = normalize_path(filename)
         location = item.get("location") if isinstance(item.get("location"), dict) else {}
         row = location.get("row") if isinstance(location.get("row"), int) else 1
+        column = location.get("column") if isinstance(location.get("column"), int) else 0
         code = str(item.get("code") or "ruff")
         message = str(item.get("message") or "ruff finding")
-        results.append({"path": rel, "line": row, "code": code, "message": message})
+        results.append({"path": rel, "line": row, "column": column, "code": code, "message": message})
     return results, []
 
 
@@ -166,7 +167,7 @@ def evaluate(repo: Path, security_dir: Path, ruff_bin: str | None = None) -> dic
         ruff_findings, ruff_errors = _ruff_findings(resolved_ruff, repo, files)
         errors.extend(ruff_errors)
         for item in ruff_findings:
-            add_problem(item["path"], int(item["line"]), f"{item['code']}:{item['line']}", item["message"])
+            add_problem(item["path"], int(item["line"]), f"{item['code']}:{item['line']}:{item['column']}", item["message"])
     except Exception as exc:  # noqa: BLE001
         errors.append(f"ruff execution failed: {type(exc).__name__}")
     import_problems = _import_security_modules(repo, security_dir)

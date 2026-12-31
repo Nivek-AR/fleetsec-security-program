@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.utils
+import hashlib
 import json
 import os
 import re
@@ -24,6 +25,7 @@ DEFAULT_REQUEST_RETRIES = 3  # total attempts inside _request_raw (initial + 2 r
 ARTIFACT_DOWNLOAD_HTTP_REQUESTS = 2  # API request + redirected storage download
 
 SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._:/@\[\]{}+\-]")
+MAX_FINDING_ID_LEN = 240
 JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 BEARER_RE = re.compile(r"(?i)bearer\s+\S+")
 AWS_KEY_RE = re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")
@@ -106,8 +108,35 @@ def sanitize_markdown(value: Any, max_len: int = 3000) -> str:
     return text
 
 
-def finding_id(scanner: str, rule: str, path: str) -> str:
-    return sanitize_id(f"{scanner}:{rule}:{normalize_path(path)}")
+def bound_id(raw: str) -> str:
+    raw = str(raw)
+    cleaned = SAFE_ID_RE.sub("-", raw)
+    if cleaned == raw and len(cleaned) <= MAX_FINDING_ID_LEN:
+        return cleaned
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    suffix = "-" + digest
+    return cleaned[: MAX_FINDING_ID_LEN - len(suffix)] + suffix
+
+
+def finding_id(scanner: str, rule: str, path: str, discriminator: str = "") -> str:
+    parts = [scanner, rule, normalize_path(path)]
+    if discriminator:
+        parts.append(discriminator)
+    return bound_id(":".join(parts))
+
+
+def trivy_package_discriminator(vuln: dict) -> str:
+    if not isinstance(vuln, dict):
+        vuln = {}
+    pkg_name = str(vuln.get("PkgName") or "")
+    installed = str(vuln.get("InstalledVersion") or "")
+    raw_pkg_path = vuln.get("PkgPath")
+    pkg_path = raw_pkg_path if isinstance(raw_pkg_path, str) else ""
+    discriminator = f"{pkg_name}:{installed}"
+    if pkg_path.strip():
+        discriminator += f":{normalize_path(pkg_path)}"
+    digest = hashlib.sha256("\x1f".join([pkg_name, installed, pkg_path]).encode("utf-8")).hexdigest()[:8]
+    return f"{discriminator}:{digest}"
 
 
 def make_finding(
@@ -119,9 +148,10 @@ def make_finding(
     message: str,
     line: int | None = None,
     metadata: dict[str, Any] | None = None,
+    discriminator: str = "",
 ) -> dict[str, Any]:
     item: dict[str, Any] = {
-        "id": finding_id(scanner, rule, path),
+        "id": finding_id(scanner, rule, path, discriminator),
         "scanner": scanner,
         "rule": sanitize_text(rule, 200),
         "severity": str(severity).upper(),
