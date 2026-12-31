@@ -3,13 +3,20 @@
 Programa de seguridad para **FleetSec S.A.S.** (prueba técnica de Ingeniería de Ciberseguridad).
 Todos los datos, usuarios y credenciales del repositorio son **ficticios**.
 
-Estado de avance: **bloques 1 y 2 ejecutados en local** (base documental + aplicación con V-01..V-13,
-PoC, remediación y rondas de revisión, incluido el cierre de revisión del PR #1: aislamiento del
-anfitrión, cadena del certificado cliente contra la CA del broker, privilegios mínimos de
-contenedores y corrección de V-07 para degradación controlada ante fallas de DynamoDB) y **bloque 3
-(Pipeline DevSecOps) implementado y verificado en `main`** (ruleset aplicado, fase B, BG-5 y Node 24;
-el cierre documental está en revisión; ver §10 y `docs/security-pipeline.md`). Bloques 4 a 9
-pendientes (ver "Próximos pasos").
+Estado: **entrega final completa para la ficha** (entregables 01–04, informe VAPT en PDF, pipeline
+DevSecOps, módulo Terraform `modules/security-baseline`, detección Sigma, respuesta a incidentes,
+documentación, bonus y Forma de entrega). Todos los controles y pruebas se ejecutaron en local y en
+CI; el detalle de verificación y trazabilidad está en `docs/traceability-matrix.md` y en la
+[matriz de cumplimiento de la ficha (§1.1)](#11-matriz-de-cumplimiento-de-la-ficha).
+
+Son **N/A operativos** (no medibles ni ejecutables sin cuenta AWS real y no exigidos por la ficha;
+decisión vigente ADR-0003: no se despliega): `apply`/plan con cuenta real, preflight de AWS,
+emisión real de certificados ACM y registros DNS, creación real de ALB/CloudFront/WAF/ECS/RDS/S3/
+KMS/Config/GuardDuty/Security Hub/SNS, confirmación de la suscripción email, evaluación real de
+reglas y alertas, ejecución del playbook contra AWS, carga real del Threat Intel Set y la medición
+del puntaje de Security Hub ≥ 80 % (no medible sin cuenta AWS; método documentado en
+`docs/terraform-baseline.md`). El video de sustentación queda con su lugar reservado en la
+[sección 12](#12-video-de-sustentación) y el enlace se publica después del merge.
 
 ## 1. Qué hay en este repositorio
 
@@ -19,11 +26,18 @@ pendientes (ver "Próximos pasos").
 | `src/FleetSec.Api.Secure/` | La misma API con las 13 remediaciones y el flujo legítimo intacto |
 | `docs/openapi/fleetsec-openapi-v1.yaml` | Contrato OpenAPI v1 versionado (lo sirven ambas APIs en `GET /api/v1/openapi.yaml`) |
 | `docs/threat-model.md` | Modelo de amenazas (activos, STRIDE, controles) |
-| `docs/adr/` | ADRs de la arquitectura congelada: 0001 .NET 10, 0002 OIDC, 0003 cuenta única sin Organizations, 0004 endpoints sin NAT, 0005 buckets separados, 0006 break-glass, 0007 entrega de imagen al laboratorio, 0008 rate limiting y IP del cliente, 0009 aislamiento del laboratorio/proxies/CA del broker, 0010-0015 pipeline DevSecOps (alcance y Vulnerable, DAST efímero, política/publicadores/break-glass, Trivy/CVSS, tiempos/cachés, forks/bootstrap) |
+| `docs/adr/` | ADRs 0001–0017: stack .NET 10, OIDC, cuenta única sin Organizations, endpoints privados sin NAT, buckets separados, break-glass, entrega de imagen, rate limiting/IP, aislamiento del lab/broker, pipeline DevSecOps (0010–0015) y baseline/gate Terraform (0016–0017); lista con decisión en §8 |
 | `.github/workflows/`, `.github/security/` | Pipeline DevSecOps del bloque 3: escaneos SAST/SCA/SBOM/IaC/secretos/imagen/DAST, publicadores confiables, CODEOWNERS, reglas y supresiones; ver `docs/security-pipeline.md` |
 | `docs/secrets-policy.md` | Política de secretos y la única excepción de Gitleaks |
 | `docs/findings.md` | Fichas V-01..V-13: CVSS v3.1 **independiente**, PoC, remediación y doble prueba |
-| `docs/traceability-matrix.md` | Matriz de trazabilidad por requisito |
+| `docs/traceability-matrix.md` | Matriz de trazabilidad por requisito y registro de PRs/evidencia |
+| `modules/security-baseline/` | Módulo Terraform de seguridad (KMS, IAM, S3, VPC, NACL, Flow Logs, CloudTrail, RDS, Secrets Manager, ECR, DynamoDB, endpoints privados, ECS, ALB, CloudFront, WAF, Config, GuardDuty, Security Hub, SNS) y pruebas `terraform test` |
+| `infra/staging/` | Raíz Terraform de staging que invoca el módulo (plan offline sin cuenta AWS); pruebas de regiones GuardDuty |
+| `detections/sigma/` | Reglas Sigma 1–3 y base/correlación de la regla 4 bonus |
+| `docs/incident-response/` | IOCs enriquecidos, Threat Intel Set, mapeo MITRE ATT&CK v14, RCA, playbook de contención y preservación, resumen ejecutivo CEO, plan de remediación P1/P2/P3 y script de reconstrucción de cadena de roles |
+| `docs/vapt/` | Informe VAPT fuente `vapt-report.md`, PDF versionado `FleetSec-VAPT-Report.pdf` y generación reproducible con `scripts/build-vapt-pdf.sh`; evidencia en `evidence/closing/` |
+| `docs/terraform-baseline.md` | Controles Terraform por bloque, matriz CMK, gate del plan, Checkov, N/A operativo y mejoras fuera de la ficha |
+| `docs/security-pipeline.md` | Pipeline DevSecOps, mediciones reales, riesgos aceptados y backlog B3/B4 |
 | `poc/` | Suite PoC en Python (stdlib), calculadora CVSS v3.1, pruebas de flujo legítimo y pruebas de regresión |
 | `tests/FleetSec.Api.Secure.Tests/` | Pruebas unitarias/integración (xunit) de JWT, contraseñas, redirecciones, rate limit, logging y hardening |
 | `lab/FleetSec.Sims/` | Servicios internos simulados (`diag-sim`, `fleetpay-sim`, `metadata-sim`); una instancia por zona con credenciales independientes |
@@ -32,15 +46,58 @@ pendientes (ver "Próximos pasos").
 | `lab/FleetSec.EdgeProxy/` | Proxy de borde de mapa fijo que publica solo los puertos mínimos en `127.0.0.1` hacia las redes internas |
 | `compose.yaml`, `docker/` | Entorno local completo (imágenes base pinneadas por digest) |
 | `scripts/run-evidence.sh` | Corrida de evidencia completa: escribe salidas limpias en `evidence/` |
-| `evidence/` | Evidencia revisable por el evaluador: fecha, commit, comando y código de salida de cada prueba |
+| `evidence/` | Evidencia revisable por el evaluador: fecha, commit, comando y código de salida de cada prueba; subcarpetas `block4a-pr/`, `block4b1-pr/`, `block4b2a-pr/`, `block4b2b-pr/`, `block4c-pr/`, `block5-ir/`, `pr6-b4-22/`, `pr7-evidence-regressions/` y `runs/` |
 
-No se versiona: `.atl/` (carpeta de la herramienta), `local/` (plan de trabajo, logs y resultados) y
-`Prueba/` (enunciado de la prueba). Ver `.gitignore`.
+No se versiona: `local/` (plan de trabajo, logs y resultados) y `Prueba/` (enunciado de la prueba).
+Ver `.gitignore`.
+
+### 1.1 Matriz de cumplimiento de la ficha
+
+Cada requisito de los entregables 01 a 04, Reporte de IA, criterio 05, bonus y Forma de entrega se
+mapea a su ubicación en el repositorio, su evidencia y su estado. Los estados son **PASS** o
+**N/A operativo** con la razón (por ejemplo, el puntaje de Security Hub ≥ 80 % no es medible sin
+cuenta AWS).
+
+| Requisito de la ficha | Dónde está en el repo | Evidencia | Estado |
+|---|---|---|---|
+| 01.A — SAST + SCA + SBOM (Semgrep 0 HIGH/CRITICAL con ≥ 2 reglas propias, Trivy filesystem con umbrales directa ≥ 8.0 / indirecta ≥ 9.0, SBOM CycloneDX JSON) | `.github/workflows/security-scan.yml`, `.github/security/` (reglas Semgrep, `parse_trivy_fs.py`, `validate_sbom.py`), `docs/security-pipeline.md` | `docs/security-pipeline.md` (runs reales), [run-metadata.txt](evidence/block4c-pr/run-metadata.txt) (Security Scan 13/13 jobs) | PASS |
+| 01.B — DAST autenticado (ZAP Automation Framework con Bearer JWT, cobertura ≥ 80 % del OpenAPI, HIGH/CRITICAL bloquea, MEDIUM crea Issue `security/medium`) | `.github/security/dast_stage.py`, `.github/ci/zap-plan.yaml`, `.github/workflows/security-scan.yml`, `.github/workflows/security-medium-issues.yml` | `docs/security-pipeline.md` (cobertura 9/9, Issues MEDIUM reales), [run-metadata.txt](evidence/block4c-pr/run-metadata.txt) | PASS |
+| 01.C — Contenedor, IaC y secretos (Trivy image bloquea CRITICAL, tag/digest fijado, Checkov bloquea SG abiertos 22/3389 y cubre Terraform real, Gitleaks pre-commit + pipeline) | `.github/security/`, `.gitleaks.toml`, `.pre-commit-config.yaml`, `docker/` | `docs/security-pipeline.md`, `docs/terraform-baseline.md`, [checkov-summary.txt](evidence/block4c-pr/checkov-summary.txt), `evidence/gitleaks-*.txt` | PASS |
+| 01.D — Break-glass (2 aprobaciones CODEOWNERS + Issue CRITICAL + registro auditado) y pipeline ≤ 15 min con optimizaciones | `.github/workflows/security-policy.yml`, `break-glass-watchdog.yml`, `break-glass-watchdog-supervisor.yml`, `.github/security/`, ADR-0006/0012 | `docs/security-pipeline.md` (BG-1..BG-6, watchdog), [pipeline-duration.json](evidence/block4c-pr/pipeline-duration.json) (358 s / 5,97 min) | PASS (limitación del supervisor de watchdog documentada en §10) |
+| 02 — Vulnerabilidades V-01..V-10 obligatorias y bonus V-11..V-13, PoC reales y CVSS v3.1 independiente | `src/FleetSec.Api.Vulnerable/`, `src/FleetSec.Api.Secure/`, `poc/`, `docs/findings.md` | `evidence/poc-matrix.txt` (13/13), `evidence/legit-flows.txt` (23/23), `evidence/cvss-validation.txt` (13/13) | PASS |
+| 02 — Remediación ≥ 8/10 con doble prueba (payload malicioso rechazado y flujo legítimo OK), V-10 por gestor/entorno y V-08 con sanitizador probado | `src/FleetSec.Api.Secure/`, `tests/FleetSec.Api.Secure.Tests/`, `poc/tests/`, `docs/findings.md` | `evidence/poc-matrix.txt`, `evidence/legit-flows.txt`, `evidence/regression-logging-v08.txt`, `evidence/secret-leak-check.txt` | PASS |
+| 02 — Informe VAPT en PDF con estructura obligatoria (resumen ejecutivo ≤ 1 pág., ficha por hallazgo, mapa de superficie de ataque, remediación detallada) y generación reproducible | `docs/vapt/vapt-report.md`, `docs/vapt/FleetSec-VAPT-Report.pdf`, `scripts/build-vapt-pdf.sh` | `evidence/closing/` (digest de pandoc, versión, SHA-256 de fuente y PDF, páginas y verificación de página 1) | PASS |
+| 03.A — Controles de infraestructura (IAM, S3, VPC, RDS, KMS, Secrets Manager) | `modules/security-baseline/`, `infra/staging/`, `docs/terraform-baseline.md` | [terraform-validate.txt](evidence/block4c-pr/terraform-validate.txt), [terraform-test.txt](evidence/block4c-pr/terraform-test.txt), [plan-summary.json](evidence/block4c-pr/plan-summary.json), [checkov-summary.txt](evidence/block4c-pr/checkov-summary.txt), [gate-report.json](evidence/block4c-pr/gate-report.json) | PASS en IaC y verificación sin cuenta AWS; N/A operativo: `apply`, cuenta real y recursos reales |
+| 03.B — Monitoreo y cumplimiento (CloudTrail, AWS Config, GuardDuty, Security Hub, filtros/alarmas; tabla CIS AWS v1.4 / ISO/IEC 27001:2022 / Ley 1581) | `modules/security-baseline/{cloudtrail,config,guardduty,securityhub,monitoring}.tf`, [tabla de cumplimiento §11](#11-cumplimiento-técnico--bloque-4c) | [terraform-validate.txt](evidence/block4c-pr/terraform-validate.txt), [plan-summary.json](evidence/block4c-pr/plan-summary.json), [checkov-summary.txt](evidence/block4c-pr/checkov-summary.txt), [tabla §11](#11-cumplimiento-técnico--bloque-4c) | PASS en IaC; N/A operativo: confirmación SNS, evaluación real y puntaje Security Hub ≥ 80 % no medible sin cuenta AWS. En §11 la fila Config queda FAIL frente a CIS 3.5 hasta Config multirregión (§10) |
+| 03.C — WAF v2 en CloudFront + ALB (SQLi/KnownBadInputs en BLOCK, Common Rule Set justificado, rate limit 1.000 req/5 min por IP en login, geo CO/PE/US e impacto VPN/excepciones) | `modules/security-baseline/{cloudfront,waf,alb}.tf`, `docs/terraform-baseline.md` | [terraform-validate.txt](evidence/block4c-pr/terraform-validate.txt), [terraform-test.txt](evidence/block4c-pr/terraform-test.txt), [plan-summary.json](evidence/block4c-pr/plan-summary.json), [checkov-summary.txt](evidence/block4c-pr/checkov-summary.txt); tabla §11 (CIS/ISO/Ley 1581) | PASS en IaC; N/A operativo: evaluación real de WAF, geo, rate limit y logs en AWS |
+| 04.A — IOCs y patrones de comportamiento; enriquecimiento real; Threat Intel Set de GuardDuty documentado con proceso AWS CLI/Terraform | `docs/incident-response/iocs.md`, `docs/incident-response/threat-intel/`, `evidence/block5-ir/enrichment/`, `evidence/block5-ir/threat-intel-cli-validation.txt` | `evidence/block5-ir/enrichment/*.json` (10 fuentes, Shodan 403 documentado), `evidence/block5-ir/threat-intel-cli-validation.txt` | PASS documentado y enriquecido; N/A operativo: carga/activación real del Threat Intel Set sin cuenta AWS |
+| 04.B — Reglas Sigma 1–3 y bonus 4 con title/status/logsource/detection/falsepositives/level | `detections/sigma/`, `.github/security/tests/test_sigma_rules.py` | `evidence/block5-ir/sigma-check.txt` (sigma-cli 4.2.0, 0 errores/0 issues) | PASS (regla 4 válida; sin telemetría de datos S3 habilitada, GAP documentado en §10) |
+| 04.C.4 — Playbook de contención con CLI AWS exacto, rollback y preservación de evidencia; reconstrucción de cadenas de roles | `docs/incident-response/playbook.md`, `docs/incident-response/reconstruct_role_chain.py` | `evidence/block5-ir/aws-cli-validation.txt` (40 comandos), `evidence/block5-ir/s3-key-transport-validation.txt` | PASS documentado y validado estáticamente; N/A operativo: ejecución contra AWS requiere cuenta real |
+| 04.C.5 — Mapeo MITRE ATT&CK v14 (≥ 6 técnicas con ID, nombre, manifestación y mitigación) | `docs/incident-response/mitre-attack.md` | `evidence/block5-ir/mitre-attack-verification.txt` (7 IDs, 6 técnicas padre; STIX v14.1 y ATT&CK 20.2) | PASS |
+| 04.C.6 — RCA con vector inicial, attack path y por qué fallaron los controles | `docs/incident-response/rca.md` | Documento y diagrama Mermaid del attack path | PASS |
+| 04.C.7 — Resumen ejecutivo para CEO ≤ 1 página, sin tecnicismos, impacto Ley 1581 y 3 acciones | `docs/incident-response/ceo-summary.md` | Resumen con citas oficiales de Ley 1581 y Circular Única SIC (plazo 15 días hábiles) | PASS |
+| 04.C.8 — Plan de remediación post-incidente P1/P2/P3 con esfuerzo y área responsable | `docs/incident-response/remediation-plan.md` | Documento con acciones P1/P2/P3 y GAP por control | PASS |
+| Reporte de IA — 9 (herramientas y tareas específicas donde se aplicaron) | `README.md` §7.1 | Forma de trabajo exacta y tareas concretas de los bloques 01–04 y documentación | PASS |
+| Reporte de IA — 10 (error real de IA detectado y corregido) | `README.md` §7.2 | Errores reales de bloques 1–5 con detección, corrección, PR y commit verificables en el historial | PASS |
+| Reporte de IA — 11 (tareas de ciberseguridad no delegadas sin supervisión; máx. 150 palabras) | `README.md` §7.3 | Respuesta con tareas no delegadas y justificación, ≤ 150 palabras | PASS |
+| Criterio 05 — Documentación: README completo, Conventional Commits, ADRs de decisiones y diagrama de arquitectura de seguridad | `README.md` (§1–§12), `docs/adr/`, historial Git | §8 con diagramas estado actual vs. objetivo y arquitectura de seguridad + tabla de 17 ADRs; `docs/traceability-matrix.md`; `git log --oneline` con commits atómicos Conventional Commits | PASS |
+| Bonus — docker-compose funcional (un comando levanta el escenario) | `compose.yaml`, `scripts/run-evidence.sh` | `evidence/lab-setup-check.txt` (26/26), `evidence/isolation-zones.txt` (30/30), `evidence/exposure-check.txt` | PASS |
+| Bonus — Hallazgos adicionales con evidencia reproducible (V-11 CORS, V-12 cabeceras, V-13 open redirect) | `src/FleetSec.Api.Vulnerable/`, `src/FleetSec.Api.Secure/`, `poc/v11..v13`, `docs/findings.md` | `evidence/poc-matrix.txt`, `evidence/legit-flows.txt`, `evidence/cvss-validation.txt`, `evidence/regression-redirects-v13.txt` | PASS |
+| Forma de entrega — Repositorio Git público con pipeline, Terraform, reglas Sigma, playbook, informe VAPT PDF y commits atómicos Conventional Commits | `.github/`, `modules/security-baseline/`, `detections/sigma/`, `docs/incident-response/`, `docs/vapt/FleetSec-VAPT-Report.pdf`; historial Git | `docs/traceability-matrix.md`, `git log --oneline` (commits atómicos Conventional Commits) | PASS |
+| Forma de entrega — Video YouTube no listado ≤ 10 min con cámara activa (arquitectura, demo del pipeline, 2 vulnerabilidades, respuesta al breach) | `README.md` [sección 12 Video de sustentación](#12-video-de-sustentación) | Lugar del enlace marcado como pendiente de publicación; el enlace se agrega después del merge | PASS con enlace pendiente de publicación tras el merge |
+| Forma de entrega — README con setup, diagrama estado actual vs. objetivo, ADRs, video, Reporte de IA y Desafíos y Próximos Pasos | `README.md` (§1–§12) | Documento completo: setup en §2, diagramas y ADRs en §8, Reporte de IA en §7, mejoras consolidadas en §10 y video en §12 | PASS |
 
 ## 2. Setup local — un comando
 
-Requisito: **solo Docker** (Docker Desktop en Windows/macOS o Docker Engine con el plugin `compose`
-en Linux) y Python 3.11+ solo para ejecutar los PoC.
+Requisitos:
+
+- **Docker Desktop** (Windows/macOS) o **Docker Engine con el plugin `compose`** (Linux): único
+  requisito para levantar el laboratorio.
+- **Python 3.11+** (solo biblioteca estándar) para los PoC y `scripts/run-evidence.sh`.
+- **.NET SDK 10.0.401** (fijado en `global.json`) para `dotnet restore --locked-mode` y `dotnet test`
+  de la corrida de evidencia.
+- **Gitleaks 8.30.1** en `local/tools/gitleaks.exe` (herramienta local fuera de Git) para los pasos
+  `gitleaks-*` de la evidencia; ver `evidence/README.md`.
 
 ```bash
 docker compose up --build
@@ -131,8 +188,8 @@ flowchart LR
 - **Mínimo privilegio y arranque ordenado de DynamoDB (revisión PR #2):** Secure no crea ni modifica
   tablas ni TTL; solo ejecuta `GetItem`, `PutItem` y `DeleteItem` sobre la tabla configurada (en AWS
   `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:DeleteItem` sobre su ARN, sin `dynamodb:*` ni
-  administración; el módulo Terraform base y el gate de planes entran en el bloque 4a, y la tabla/IAM
-  de la aplicación y el ALB quedan en 4b y 5). El
+  administración; el módulo `modules/security-baseline` modela la tabla DynamoDB, el rol IAM de mínimo
+  privilegio y el ALB en IaC, validado sin cuenta AWS). El
   inicializador one-shot idempotente `lab/FleetSec.DynamoInit` crea la tabla (`pk` string) y el TTL
   `ttl` dentro del laboratorio; la expiración lógica decide por ventana/bloqueo/strikes y no depende
   del borrado asíncrono del TTL. `dynamodb-local` tiene healthcheck por API real (`ListTables`),
@@ -179,6 +236,34 @@ Usuarios semilla ficticios (contraseña `FleetSec!Demo2026`):
 | `admin.demo` | `admin` | listado de usuarios (driver 3) |
 | `probe.lockout` | `driver` | solo para el PoC de V-07 (evita bloquear a los demás) |
 
+### Cómo levantar, verificar, correr la evidencia y apagar
+
+```bash
+# 1) Levantar el laboratorio con un solo comando (sin exportar variables)
+docker compose up --build
+
+# 2) Verificar servicios y salud (en otra terminal)
+docker compose ps
+curl -fsS http://127.0.0.1:18001/api/v1/health
+curl -fsS http://127.0.0.1:18002/api/v1/health/ready
+
+# 3) Ejecutar la evidencia completa
+bash scripts/run-evidence.sh
+
+# 4) Apagar y limpiar contenedores y redes
+docker compose down
+```
+
+- **Verificación:** `docker compose ps` muestra 8 servicios activos y `dynamodb-init` terminado con
+  `ExitCode=0`; `/api/v1/health` responde 200 y `/api/v1/health/ready` responde 200 (`ready` o
+  `degraded`, nunca revela infraestructura). `python poc/run_pocs.py` ejecuta la matriz ofensiva
+  contra el lab levantado.
+- **Evidencia:** `bash scripts/run-evidence.sh` levanta el compose en limpio, ejecuta todos los pasos
+  y termina con `Evidence run PASS...` (código de salida 0); actualiza `evidence/` y ejecuta
+  `docker compose down` al final. Detalle de pasos en §3 y `evidence/README.md`.
+- **Apagado:** `docker compose down` elimina contenedores, redes y secretos en memoria sin dejar
+  volúmenes, archivos ni contenedores. Para volver a levantar: `docker compose up --build`.
+
 ## 3. Reproducir la evidencia
 
 ```bash
@@ -214,7 +299,7 @@ salida queda en `evidence/<paso>.txt` con `# command`, `# date_utc`, `# commit` 
 | `dotnet-test-secure` | Pruebas xunit (198: JWT, contraseñas, redirecciones, SSRF/rebinding, `ForwardedHeaders`, HMAC de cuenta, política del broker, degradación controlada/clasificador con errores envueltos y fail-closed/circuito/memoria acotada, cancelación del token por timeout, recuperación concurrente determinista, inicializador idempotente, expiración lógica sin TTL, solo operaciones de datos, readiness atómico por operación con cliente simulado e integración DynamoDB Local, claves reservadas y backoff configurable, global detect-only, logging, hardening) |
 | `lab-setup-check` | 24/24: compose sin variables exportadas, sin `.env`, sin secretos en entorno/mounts/archivos, broker en memoria; 8 contenedores activos más el inicializador one-shot completado; privilegios mínimos (sin privileged, sin host network ni Docker socket, `CapDrop=ALL`, sin `CapAdd`, `no-new-privileges`, usuario no root, y en runtime `uid != 0`, `CapEff` vacío, `NoNewPrivs=1`); tras `docker compose down` sin contenedores, volúmenes, redes ni archivos con secretos; nuevo `up` regenera claves y deja el stack para el escaneo de secretos |
 
-Para bajar el entorno: `docker compose down`.
+El script ejecuta `docker compose down` al terminar; para levantarlo y apagarlo manualmente: `docker compose up --build` y `docker compose down` (ver §2).
 
 ## 4. Superficie de la API
 
@@ -327,11 +412,15 @@ verificó si GitHub inspeccionó o no el valor sintético.
 
 ### 7.1 Herramientas y tareas concretas donde se usaron
 
-| Herramienta | Tarea | Resultado |
-|---|---|---|
-| Pi (orquestador) | Estructura del repo, contrato OpenAPI, `FleetSec.Api.Vulnerable`, suite PoC, compose, documentación, correcciones de la revisión | Código y evidencia de los bloques 1-2 |
-| Subagente `gentle-ai-worker` | `FleetSec.Api.Secure` inicial con las 13 remediaciones a partir de la API vulnerable | Base que luego fue corregida en la revisión |
-| Pi | Validación de vectores CVSS v3.1 con calculadora propia | 13/13 coinciden con la puntuación declarada |
+Forma de trabajo: Pi, harnesses, orquestadores, subagentes, skills propias, loop y otras herramientas de trabajo con IA.
+
+| Bloque / tarea concreta | Resultado verificable |
+|---|---|
+| Bloque 01 — Pipeline DevSecOps | `.github/workflows/`, `.github/security/`, pruebas del pipeline y `docs/security-pipeline.md`: SAST, SCA, SBOM, secretos, imagen, IaC, DAST, publicadores, break-glass y medición ≤ 15 min |
+| Bloque 02 — Aplicación, PoC, VAPT y remediación | `src/`, `poc/`, `tests/`, `docs/findings.md` y `docs/vapt/`: 13/13 PoC, 13/13 remediaciones, 23/23 flujos legítimos, CVSS v3.1 13/13 y PDF |
+| Bloque 03 — Terraform e IaC | `modules/security-baseline/`, `infra/staging/`, `docs/terraform-baseline.md`: controles 4a–4c, `terraform test`, gate del plan, Checkov y validación sin cuenta AWS |
+| Bloque 04 — Detección y respuesta a incidentes | `detections/sigma/`, `docs/incident-response/`, `evidence/block5-ir/`: IOCs enriquecidos, Threat Intel Set, reglas Sigma, MITRE ATT&CK, RCA, playbook, resumen CEO y plan P1/P2/P3 |
+| Documentación y cierre | `README.md`, `docs/adr/`, `docs/traceability-matrix.md`, `docs/security-pipeline.md`, `docs/terraform-baseline.md` y evidencia versionada |
 
 ### 7.2 Errores reales de la IA y cómo se detectaron y corrigieron
 
@@ -532,8 +621,9 @@ verificó si GitHub inspeccionó o no el valor sintético.
     ni orden de arranque en compose. Se separaron `/api/v1/health/live` y `/api/v1/health/ready`
     (503 solo por error permanente), se agregó `RateLimitReadinessMonitor` con sonda de lectura en
     segundo plano y presupuesto acotado, y healthchecks oficiales de Compose (API real de DynamoDB
-    Local y estado ready de Secure). Queda documentado en ADR-0008 y anotado como pendiente de los
-    bloques 4b y 5 (DynamoDB/IAM de la aplicación y ALB) en el plan local.
+    Local y estado ready de Secure). Queda documentado en ADR-0008 y se anotó entonces como
+    pendiente de los bloques 4b y 5 (DynamoDB/IAM de la aplicación y ALB), ya modelados en IaC y
+    validados sin cuenta AWS.
 
 43. **Ventana demasiado corta frente al costo real de PBKDF2 en la regresión V-07.** El escenario E
     de `regression_rate_limit.py` usaba ventana de 2 s con logins de ~1 s (600.000 iteraciones); en
@@ -553,6 +643,54 @@ verificó si GitHub inspeccionó o no el valor sintético.
     operación con clave reservada única/acotada y condiciones de propietario, recuperación selectiva
     con backoff/jitter y evento de transición por operación sin PII ni infraestructura.
 
+**Rondas de bloques 3 a 5 (errores verificables en el historial del repositorio):**
+
+45. **Prueba de watchdog atada al reloj real (PR #47).** `RealWatchdogRunFixtureTests` usaba la
+    ventana de inventario de 53,5 h con un fixture de `created_at` `2026-12-27T18:21:37Z`; al pasar
+    esa fecha (2026-12-29) 46 aserciones fallaron en CI y en local porque la prueba llamaba al reloj
+    real. Detectado por el fallo de la prueba en el PR #47 (y en el PR #46) y corregido fijando
+    todas las lecturas de reloj de esa clase a `fixed_now = 2026-12-27T19:00:00Z` con patchers
+    restaurados, sin tocar producción, la ventana ni el fixture (`d03e68c`).
+46. **Permiso de eventos sin condición sobre la CMK de logs (PR #48).** La primera versión de 4c
+    añadió `AllowEventBridgeSnsPublish` para `events.amazonaws.com` (`kms:GenerateDataKey*` y
+    `kms:Decrypt`, sin condición) a `aws_kms_key.logs`, la CMK que cifra CloudTrail, Flow Logs y WAF.
+    Detectado en la revisión del PR #48 al revisar la matriz CMK/condiciones y el alcance de las
+    declaraciones de servicio; corregido creando una CMK dedicada `alerts` con exactamente tres
+    declaraciones (administración, CloudWatch alarms con condiciones y EventBridge sin condiciones
+    de origen), cifrando el topic SNS con ella y actualizando excepción del gate y pruebas
+    (`c5d4cf7`).
+47. **Mensaje de log renderizado desde el estado original (PR #49).** `PiiRedactingLogger` construía
+    `message = PiiRedactor.Redact(formatter(state, exception))`: el mensaje se formateaba con el
+    estado original antes de sanear y un estado estructurado con campos sensibles podía filtrarse
+    fuera de los patrones de texto. Detectado en la revisión del PR #49 al probar el logger con
+    `ILoggerFactory` y formatter JSON real; corregido renderizando solo valores saneados con
+    semántica posicional de plantilla, `IEnumerable` saneado, scopes externos sanitizados y
+    excepción reenviada sin `InnerException` (`5e8a7e7`), con pruebas nuevas.
+48. **T1041 asignado sin evidencia de C2 (PR #49).** El mapeo ATT&CK inicial asignaba
+    `T1041 Exfiltration Over C2 Channel` al flujo `10.0.2.45 → 185.220.101.22:443` aunque la ficha
+    no demuestra un canal C2. Detectado en la revisión del PR #49; corregido retirando T1041 del
+    conteo (hipótesis de exfiltración con canal/protocolo no determinado), agregando `T1090.003` y
+    manteniendo `T1048.003` atribuida al hallazgo GuardDuty sin afirmar tráfico DNS forense
+    (`06046b2`), con verificación en STIX v14.1 y ATT&CK 20.2.
+49. **Copia S3 de la versión actual en lugar de la versión registrada (PR #49).** El playbook
+    inicial usaba `aws s3 cp --recursive` y hasheaba la versión actual del destino, sin garantizar
+    qué versión se preservó. Detectado en la revisión del PR #49; corregido con inventario paginado
+    de versiones, `get-object --version-id`, clave única por versión, SHA-256 origen/destino,
+    verificación de retención `COMPLIANCE`, manifiesto append-only JSONL y rechazo de claves no
+    soportadas por el transporte TSV (`846a1f0`, `bc49ddb`, `816b966`).
+50. **Alta de usuario duplicado devolvía 500 (PR #50).** `POST /api/v1/users` con username duplicado
+    dejaba escapar la violación `UNIQUE` de SQLite como 500. Detectado en la revisión del backlog
+    B4-22 y corregido mapeando solo los códigos SQLite 19/2067 a `409 {"error":"username_taken"}` con
+    log fijo, `409` en OpenAPI y pruebas de conflicto y creación concurrente (`0de746e`, `29892d2`,
+    `c8d2bac`).
+51. **Evidencia de log y aislamiento de pruebas (PR #51).** `count_log_events` contaba líneas
+    físicas en vez de eventos JSON por línea y podía contar `State`/`OriginalFormat`; además Secure
+    dejaba volúmenes anónimos por `VOLUME` y las pruebas de base temporal compartían estado.
+    Detectado al ejecutar `scripts/run-evidence.sh` y la suite .NET del PR #51; corregido con
+    conteo por `Message` de una línea JSON, `tmpfs` con uid/gid/mode sin volúmenes anónimos,
+    colección xUnit no paralela con `ClearPool` y restauración de ruta, y SHA completo en la
+    evidencia (`ae3defe`, `5f6d5ff`, `51fe21f`, `dae7eff`).
+
 ### 7.3 Tareas de ciberseguridad que no delegaría a IA sin supervisión
 
 La respuesta a incidentes en producción (aislamiento, erradicación, comunicación a la SIC y a los
@@ -562,12 +700,142 @@ destructiva o irreversible, el juicio sobre evidencia y la responsabilidad legal
 firme la decisión. Tampoco delegaría la validación de que una remediación realmente bloquea el ataque:
 eso se prueba ejecutando, no leyendo la salida del modelo.
 
-## 8. Decisiones de arquitectura
+## 8. Arquitectura de seguridad y ADRs
 
-Ver `docs/adr/`. La arquitectura está congelada; cualquier cambio requiere evidencia de que algo no
-funciona o no está permitido y queda registrado en el archivo local del plan.
+### 8.1 Diagrama estado actual vs. objetivo de seguridad
 
-## 10. Pipeline DevSecOps (bloque 3)
+Estado **actual**: escenario FleetSec de la ficha 04 y controles que fallaron según
+`docs/incident-response/rca.md`. Estado **objetivo**: pipeline DevSecOps, módulo
+`modules/security-baseline`, detección y respuesta a incidentes.
+
+```mermaid
+flowchart TB
+  subgraph ACTUAL["Estado actual — escenario FleetSec de la ficha (breach T+00:00 a T+02:00)"]
+    A0["Credenciales AWS comprometidas<br/>identidad inicial desconocida"]
+    A1["T+00:00 GuardDuty<br/>ConsoleLoginSuccess.B<br/>185.220.101.22 (Tor)"]
+    A2["T+00:15 y T+00:22 CloudTrail<br/>CreateLoginProfile + AttachUserPolicy<br/>AdministratorAccess sobre svc-monitoring"]
+    A3["T+00:35 S3 GetObject x387 en 8 min<br/>fleetpay-prod-drivers · 45,7 GB"]
+    A4["T+00:58 KMS Decrypt x12<br/>prod-data-key"]
+    A5["T+01:10 VPC Flow Logs<br/>10.0.2.45:39201 a 185.220.101.22:443<br/>38 min · ~49 GB salientes"]
+    A6["T+01:40 CloudTrail<br/>RegisterTaskDefinition<br/>docker.io/attacker/exfil:latest"]
+    A7["T+01:45 CloudTrail<br/>DeleteTrail bloqueado por SCP<br/>intento anti-forense"]
+    A8["T+01:50 GuardDuty<br/>Trojan:EC2/DNSDataExfiltration<br/>i-0abc1234def56789"]
+    F1["Falló: política de contraseñas sin MFA obligatorio<br/>para usuarios IAM ni rotación preventiva"]
+    F2["Falló: alerta GuardDuty atendida a T+02:00<br/>sin playbook ni contención automatizada"]
+    F3["Falló: filtro IAM sin CreateLoginProfile<br/>sin SCP ni permissions boundary"]
+    F4["Falló: S3 Protection y BPA no restringen<br/>GetObject; sin data events en CloudTrail"]
+    F5["Falló: prod-data-key no modelada<br/>sin restricción de kms:Decrypt ni alarma"]
+    F6["Falló: Flow Logs sin alarma de egreso<br/>instancia EC2 no modelada"]
+    F7["Falló: registro ECS no impedido<br/>sin admisión de imágenes firmadas"]
+    F8["Falló: SCP fuera del módulo<br/>sin filtro ni alarma DeleteTrail"]
+    F9["Falló: DNS no filtrado por SG/NACL<br/>detección al final de la ventana"]
+    A0 -- "inicio" --> A1
+    A1 --> A2 --> A3 --> A4 --> A5 --> A6 --> A7 --> A8
+    A0 -.-> F1
+    A1 -.-> F2
+    A2 -.-> F3
+    A3 -.-> F4
+    A4 -.-> F5
+    A5 -.-> F6
+    A6 -.-> F7
+    A7 -.-> F8
+    A8 -.-> F9
+  end
+
+  subgraph OBJETIVO["Estado objetivo — pipeline, modules/security-baseline, detección y respuesta"]
+    T1["Pipeline DevSecOps GitHub Actions<br/>SAST · SCA · SBOM · IaC y gate Terraform · secretos · imagen · DAST"]
+    T2["modules/security-baseline + infra/staging<br/>VPC de 3 capas sin NAT · ALB/CloudFront/WAF · ECS/RDS/DynamoDB/S3/KMS/Secrets"]
+    T3["Detección<br/>CloudTrail · Config · GuardDuty · Flow Logs · Security Hub · SNS/EventBridge"]
+    T4["Respuesta<br/>Sigma · telemetría SQLi · playbook CLI · cadenas de roles · RCA/MITRE/CEO/P1-P3"]
+    T5["Evidencia y cumplimiento<br/>Object Lock COMPLIANCE · tabla CIS v1.4 / ISO 27001:2022 / Ley 1581"]
+    T6["Aplicación Secure V-01 a V-13<br/>payload malicioso rechazado · flujo legítimo OK"]
+    T1 --> T2 --> T3 --> T4 --> T5
+    T1 --> T6
+  end
+  ACTUAL -- "controles objetivo para cerrar la brecha" --> OBJETIVO
+```
+
+### 8.2 Diagrama arquitectura de seguridad
+
+```mermaid
+flowchart TB
+  subgraph BORDE["Borde público"]
+    USER["Usuario / cliente"] --> CF["CloudFront<br/>TLS 1.2+ · alias A"]
+    CF --> WAFCF["WAF v2 CloudFront<br/>geo CO/PE/US · rate limit login<br/>SQLi · KnownBadInputs · Common<br/>data protection en logs y muestras"]
+  end
+
+  subgraph AWS["AWS objetivo — modules/security-baseline e infra/staging (us-east-1, sin NAT)"]
+    WAFCF --> ALB["ALB interno HTTPS 443<br/>WAF regional · entrada solo de CloudFront"]
+    ALB --> ECS["ECS Fargate — FleetSec.Api.Secure<br/>readonlyRootFilesystem · sin acceso público<br/>TRUSTED_PROXY_NETWORKS y ForwardedHeaders"]
+    subgraph DATA["Subredes data en 2 AZ"]
+      RDS["RDS PostgreSQL Multi-AZ<br/>CMK · backups 7 días · sin endpoint público"]
+      DDB["DynamoDB rate limits<br/>CMK · PITR · TTL"]
+    end
+    subgraph PRIV["Endpoints privados sin NAT"]
+      EP["ECR API/DKR · CloudWatch Logs · Secrets Manager<br/>gateway S3 · gateway DynamoDB"]
+    end
+    KMS["KMS CMKs por servicio<br/>rotación anual · key policies con condiciones"]
+    SM["Secrets Manager<br/>JWT/HMAC/RDS · rotación administrada 30 días"]
+    ECS --> EP
+    ECS --> RDS
+    ECS --> DDB
+    ECS --> SM
+    SM --> KMS
+    RDS --> KMS
+    DDB --> KMS
+  end
+
+  subgraph PIPE["Pipeline DevSecOps — GitHub Actions"]
+    PR["Pull request / push a main"] --> SCAN["Security Scan<br/>build-and-test · Semgrep · Trivy FS/imagen · SBOM<br/>Checkov · Terraform gate · Gitleaks · ZAP · python-static"]
+    SCAN --> POLICY["security-policy<br/>evaluador confiable y 2 checks obligatorios"]
+    POLICY --> BG["Break-glass<br/>2 aprobaciones · Issue CRITICAL · watchdog 24 h"]
+    POLICY -.-> OIDC["OIDC GitHub Actions a AWS<br/>N/A operativo sin cuenta AWS"]
+  end
+
+  subgraph OBS["Monitoreo, detección y respuesta"]
+    CT["CloudTrail multi-región + validación de integridad"] --> S3LOG["S3 logs con Object Lock COMPLIANCE<br/>y CloudWatch Logs cifrado"]
+    FL["VPC Flow Logs"] --> S3LOG
+    CFG["AWS Config + 7 reglas administradas"]
+    GD["GuardDuty 17 regiones<br/>S3 Protection y Malware Protection EC2"]
+    SH["Security Hub<br/>FSBP v1.0.0 y CIS v1.4.0"]
+    SNS["SNS alertas cifrado CMK alerts<br/>EventBridge HIGH+"]
+    SIGMA["Reglas Sigma 1 a 3 + bonus 4<br/>y telemetría SQLi de la app"]
+    IR["Playbook IR y evidencia forense<br/>RCA · MITRE ATT&CK · CEO · plan P1/P2/P3"]
+    SIEM["SIEM / SOC<br/>mejora fuera de la ficha en §10"]
+    CT --> SH
+    CFG --> SH
+    GD --> SNS
+    FL --> SNS
+    SH --> SIEM
+    SIGMA --> SIEM
+    SNS --> IR
+  end
+  AWS -- "telemetría y logs" --> OBS
+```
+
+### 8.3 ADRs de decisiones clave
+
+| ADR | Decisión en una línea |
+|---|---|
+| [ADR-0001 — Stack .NET 10 LTS, dos proyectos y PoC Python](docs/adr/0001-dotnet-10-lts.md) | .NET 10 LTS con `FleetSec.Api.Vulnerable` y `FleetSec.Api.Secure` independientes, OpenAPI versionado, PoC Python, imágenes por digest y lockfiles. |
+| [ADR-0002 — Acceso de GitHub Actions a AWS por OIDC](docs/adr/0002-github-oidc-aws.md) | OIDC con credenciales temporales y sin access keys de larga duración; N/A operativo y Próximos Pasos porque no se conecta cuenta AWS. |
+| [ADR-0003 — Cuenta AWS única, sin Organizations](docs/adr/0003-single-account-no-organizations.md) | Una sola cuenta en `us-east-1` sin Organizations/SCP; decisión vigente: no se despliega porque la ficha no exige cuenta AWS. |
+| [ADR-0004 — Endpoints privados sin NAT](docs/adr/0004-private-endpoints-no-nat.md) | VPC de 3 capas sin NAT con endpoints privados de ECR, S3, DynamoDB, Logs y Secrets Manager, y CloudFront VPC Origins hacia el ALB interno. |
+| [ADR-0005 — Tres buckets separados](docs/adr/0005-separate-buckets.md) | Buckets separados para state de Terraform, evidencia WORM con Object Lock COMPLIANCE y artefactos del laboratorio, con CMK y policies propias. |
+| [ADR-0006 — Break-glass por PR con 2 aprobaciones](docs/adr/0006-break-glass-approvals.md) | Break-glass con 2 aprobaciones CODEOWNERS, Issue CRITICAL y registro auditado; las dos cuentas son de la misma persona (se declara). |
+| [ADR-0007 — Entrega de imagen Vulnerable por S3 y SHA-256](docs/adr/0007-lab-image-delivery.md) | Imagen empaquetada en S3 privado con versión fijada, SHA-256 verificado antes de `docker load` e IMDSv2 obligatorio. |
+| [ADR-0008 — Rate limiting por capas e IP del cliente](docs/adr/0008-rate-limiting-and-client-ip.md) | Límites por IP, IP+cuenta y cuenta HMAC, global solo detección, `UseForwardedHeaders` con proxies explícitos, degradación controlada y WAF del borde. |
+| [ADR-0009 — Aislamiento del lab y CA del broker en memoria](docs/adr/0009-lab-network-isolation-and-broker-ca.md) | Redes internas aisladas, proxies de borde de mapa fijo y broker mTLS con CA efímera en memoria y enrolamiento por CSR. |
+| [ADR-0010 — Alcance del gate SAST/SCA y Vulnerable](docs/adr/0010-security-gate-scope-and-vulnerable.md) | Vulnerable se escanea con supresiones exactas en código y ruta; `expected-detection` exige las 4 detecciones en Vulnerable y 0 en Secure. |
+| [ADR-0011 — Staging efímero del DAST y ZAP autenticado](docs/adr/0011-dast-ephemeral-staging-and-active-scan.md) | Staging efímero por corrida con credenciales en memoria, Bearer verificado, cobertura ≥ 80 %, escaneo activo y reportes saneados. |
+| [ADR-0012 — Política, publicadores confiables y break-glass](docs/adr/0012-security-policy-publishers-and-break-glass.md) | `security-policy` y publicadores privilegiados separados; break-glass exacto de 24 h con 2 aprobaciones, Issue CRITICAL y watchdog/finalize/supervisor. |
+| [ADR-0013 — Umbrales Trivy y selección de CVSS](docs/adr/0013-trivy-thresholds-and-cvss-selection.md) | Trivy filesystem bloquea directa ≥ 8.0 e indirecta ≥ 9.0 con relación NuGet real y mayor CVSS v3; Trivy image bloquea CRITICAL. |
+| [ADR-0014 — Tiempo del pipeline, paralelismo y cachés](docs/adr/0014-pipeline-timing-and-caches.md) | Jobs paralelos, cachés por lockfile/versión y Semgrep diferencial con medición extremo a extremo ≤ 15 min. |
+| [ADR-0015 — Forks, permisos mínimos y bootstrap](docs/adr/0015-forks-permissions-and-bootstrap.md) | Permisos mínimos por job, acciones fijadas por SHA con Node 24, imágenes por digest, forks sin escritura/secretos y bootstrap de workflows privilegiados. |
+| [ADR-0016 — Base Terraform del módulo de seguridad](docs/adr/0016-terraform-security-baseline-4a.md) | Terraform 1.17.3 y provider AWS 6.75.0 fijados, plan sin cuenta ni red, región y AZ validadas, CMK con condiciones y N/A operativo sin AWS. |
+| [ADR-0017 — Gate de Terraform en CI y zona de confianza](docs/adr/0017-terraform-plan-gate-and-trust-zone.md) | Gate propio sobre `plan.json` con fixtures y checkov bloqueante sobre Terraform real; autoridad en la rama base e invariante de SG inline siempre activa. |
+
+## 9. Pipeline DevSecOps (bloque 3)
 
 Implementado en `.github/workflows/` y documentado en `docs/security-pipeline.md` y ADR-0010 a
 ADR-0015. En `main` ya están aplicados el ruleset `30632274` y los workflows privilegiados; el
@@ -701,7 +969,7 @@ detalle de verificaciones post-merge y evidencia real está en `docs/security-pi
   exclusiones explícitas para login/health/docs/redirect; operación nueva sin clasificar falla;
   reportes saneados sin usuarios, JWT ni cabeceras. Mapeo ZAP: riskcode 3 High -> HIGH bloquea; 2
   Medium -> MEDIUM crea/actualiza/reabre Issue `security/medium`; 1 -> LOW; 0 -> INFORMATIONAL. El
-  staging no prueba ALB, WAF, TLS público ni perímetro AWS (bloque 5).
+  staging no prueba ALB, WAF, TLS público ni perímetro AWS (N/A operativo sin cuenta AWS; ver §10).
 - **Política y break-glass:** el ruleset vigente de `main` (id `30632274`) exige **dos checks
   obligatorios**: `security-policy`, publicado solo desde `main`, y `build-and-test`; el publicador
   consulta jobs y reportes reales, recalcula blocking con la política de `main` y bloquea ante
@@ -771,24 +1039,24 @@ paralelización y Semgrep diferencial en `docs/security-pipeline.md`.
 
 ### Limitaciones conocidas, riesgos aceptados y deuda técnica
 
-El detalle con evidencia, impacto, prioridad y condición de cierre está en
-`docs/security-pipeline.md#limitaciones-conocidas-riesgos-aceptados-y-deuda-técnica`:
-riesgos R-01 latencia de cola, R-02 transición de estado entre consultas, R-03 disponibilidad de
-GitHub, R-04 cuentas de una misma persona, R-05 ruleset (cerrado por exportación/sincronización),
-R-06 doble falla vigilante+finalize sin supervisor para corridas del pipeline y R-07 procedencia del
-código de los scanners en todo el pipeline; deuda B3-M01 IDs
-únicos en el lector, B3-M02 `available_for_other_workflows`, B3-M04 caché pip de `build-and-test`,
-B3-M05 límite propio de Issues (2.000, distinto del límite 1.000 de la API de búsqueda), B3-M06
-variables sin uso (`F841` ausente), B3-M08 supervisor para corridas del pipeline, B3-M09
-`workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador y B4-01..B4-05 del
-bloque 4a (retiro de la compatibilidad transitoria de `run_checkov.py` en 4b, rechazo del reporte
-`terraform` con `policy_source=head-candidate` cuando la base ya tiene `terraform_gate`, retiro de
-los skips de 4c (`CKV2_AWS_10` retirado; `CKV_AWS_252` aceptado con notificación por archivo en
- Próximos Pasos; `CKV2_AWS_3` autorizado como no aplicable en cuenta única sin Organizations,
- ADR-0003), contratos recurso a recurso en el gate y procedencia técnica del código de scanners).
+El listado consolidado de mejoras no exigidas por la ficha, con su razón, está en la sección
+[Desafíos y Próximos Pasos](#10-desafíos-y-próximos-pasos); el detalle con evidencia, impacto,
+prioridad y condición de cierre está en
+`docs/security-pipeline.md#limitaciones-conocidas-riesgos-aceptados-y-deuda-técnica`.
+Riesgos abiertos: R-01 latencia de cola, R-02 transición de estado entre consultas, R-03
+disponibilidad de GitHub, R-04 cuentas de una misma persona, R-06 doble falla vigilante+finalize
+sin supervisor para corridas del pipeline y R-07 procedencia del código de los scanners en todo el
+pipeline (R-05 cerrado por exportación/sincronización). Deuda abierta: B3-M01 IDs únicos en el
+lector, B3-M02 `available_for_other_workflows`, B3-M04 caché pip de `build-and-test`, B3-M05
+límite propio de Issues (2.000), B3-M06 variables sin uso (`F841`), B3-M08 supervisor para corridas
+del pipeline, B3-M09 `workflow_dispatch`, B4-04 contratos recurso a recurso en el gate, B4-05
+procedencia técnica del código, B4-09 pgAudit, B4-10 rotación automática de secretos y PostgreSQL,
+B4-13 access logs ALB/CloudFront, B4-14 prueba de dos usuarios en CloudFront, B4-18 matriz OpenAPI
+vs CloudFront y B4-21 próximos pasos fuera de la ficha. Los cerrados (B4-01, B4-02, B4-03, B4-08,
+B4-11, B4-12, B4-15, B4-16, B4-17, B4-19, B4-20 y B4-22) no están pendientes.
 
 
-## 9. Desafíos y próximos pasos
+## 10. Desafíos y Próximos Pasos
 
 Desafíos encontrados en la revisión: las capas de rate limit necesitan estado compartido y expirar
 siempre (se resolvió con expiración lógica por marcas de tiempo, TTL solo como limpieza asíncrona y
@@ -810,19 +1078,38 @@ laboratorio local no puede usar `169.254.169.254`, por lo que el recurso interno
 `metadata-sim`, y la red del lab usa `203.0.113.0/24` (TEST-NET-3 de documentación, red sintética, no
 internet público).
 
-Próximos pasos (bloques 4-9):
+### Mejoras no exigidas por la ficha
 
-1. Bloque 4a (PR 4a): base de `modules/security-baseline` (KMS s3/logs, contraseñas IAM, bucket de
-   logs con Object Lock, VPC de 3 capas, NACL de data, Flow Logs, CloudTrail) y gate de Terraform en
-   CI con Checkov bloqueante sobre el Terraform real. Bloque 4b: RDS, Secrets Manager, ECS,
-   endpoints, ALB, CloudFront, WAF y DynamoDB. Bloque 4c: metric filters/alarmas, Config, GuardDuty,
-   Security Hub y tabla de cumplimiento. Sigue pendiente el preflight de AWS (conectar la cuenta) y
-   la deuda/riesgos abiertos del bloque 3 (B3-M08 supervisor, B3-M09 `workflow_dispatch`, B3-M04
-   caché pip, B3-M01/M02/M05/M06).
-2. Bloque 5: despliegue por fases y staging AWS para el mismo plan ZAP; el bloque 3 no prueba ALB,
-   WAF, TLS público ni perímetro AWS.
-3. Bloques 6-9: VAPT en PDF con pandoc, reglas Sigma, playbook IR, MITRE ATT&CK, resumen CEO, video de
-   sustentación.
+Esta es la lista consolidada de mejoras que la ficha no pide, con su razón; el detalle técnico,
+la evidencia y la condición de cierre están en `docs/terraform-baseline.md`,
+`docs/security-pipeline.md` (backlog B3/B4) y `docs/incident-response/`.
+
+| Mejora | Razón / estado |
+|---|---|
+| **Despliegue real en AWS** (cuenta, preflight, `apply`, emisión ACM/CNAME, creación real de ALB/CloudFront/WAF/ECS/RDS/DynamoDB/S3/KMS/Secrets/Config/GuardDuty/Security Hub/SNS, digest definitivo de la imagen, confirmación de suscripción SNS y entrega real de logs/eventos) | La ficha no exige cuenta AWS ni despliegue real; ADR-0003 fija la decisión vigente de no desplegar y validar todo en local con `terraform validate`, `terraform test`, plan offline y Checkov. Es **N/A operativo**. |
+| **Access logs de ALB y CloudFront** (`B4-13`, `B4-21`) | La ficha no los exige; los URI pueden contener datos personales (Ley 1581) y los skips `CKV_AWS_91`/`CKV_AWS_86` se aceptaron como riesgo residual. El logging de WAF es telemetría de seguridad y no reemplaza los access logs; pendiente resolverlos con filtrado/redacción de datos personales y prueba. |
+| **Matriz OpenAPI contra CloudFront, paridad OpenAPI-código, prueba con dos usuarios/tokens en CloudFront real y subredes dedicadas para el ALB** (`B4-14`, `B4-18`, `B4-21`) | Controles extra no pedidos por la ficha para detectar desalineación de rutas/métodos/autenticación/query strings y reutilización de respuestas autenticadas; pendientes fuera del alcance de la entrega. |
+| **Filtro y alarma CIS 4.7** (`DisableKey`/`ScheduleKeyDeletion`) | La ficha solo pide `DisableKeyRotation`; el patrón completo del control CloudWatch.7 de Security Hub incluye `ScheduleKeyDeletion` y términos adicionales fuera de la ficha. |
+| **Notificación SNS de entrega de CloudTrail** (`CKV_AWS_252`) | La ficha no pide notificaciones SNS de entrega de CloudTrail; las alarmas de CloudWatch dan la señal de seguridad. Skip aceptado y notificación por archivo pendiente. |
+| **AWS Config multirregión** | La ficha no exige AWS Config en todas las regiones; el módulo lo habilita solo en `us-east-1` por decisión de alcance y costo. Por eso CIS 3.5 queda **FAIL** en la tabla §11; Config multirregión agrega configuration items y costo. |
+| **Malware Protection for S3** | La ficha pide S3 Protection y Malware Protection for EC2 (`EBS_MALWARE_PROTECTION`); Malware Protection for S3 es una feature distinta con costo y activación propios. |
+| **Route 53 Resolver DNS Firewall** | La ficha no lo exige; la exfiltración por DNS del escenario 04 se detecta con GuardDuty `Trojan:EC2/DNSDataExfiltration`. Mejora registrada en ADR-0004 y en el playbook; no desplegada. |
+| **Procedimiento para regiones opt-in de GuardDuty** | El módulo cubre exactamente las 17 regiones comerciales `opt-in-not-required` y excluye las regiones opt-in; falta documentar y probar la habilitación, el procedimiento y los costos si se usan regiones opt-in. |
+| **Medición del puntaje de Security Hub ≥ 80 %** | Los estándares FSBP v1.0.0 y CIS v1.4.0 están suscritos en IaC, pero el puntaje real y su medición requieren cuenta AWS y `apply`. Es **N/A operativo** sin cuenta AWS; el método de medición está documentado en `docs/terraform-baseline.md`. |
+| **sigma-cli en CI** | La validación local ejecutó `sigma-cli 4.2.0` con 0 errores/0 issues y CI valida las reglas con la prueba Python `test_sigma_rules.py` sin dependencias nuevas; la ficha pide reglas Sigma, no instalar `sigma-cli` en el pipeline. Pendiente fijarlo en CI si se autoriza una dependencia nueva. |
+| **Timeout en los demás patrones de `PiiRedactor`** | Solo `JsonFieldPattern` tiene timeout de 250 ms con fallback `[REDACTION_FAILED]`; `EmailPattern`, `PhonePattern` y `DocumentPattern` no tienen timeout. La ficha pide sanitizador y prueba, no robustez adicional ante ReDoS; pendiente aplicar el mismo timeout y fallo cerrado a todos los patrones. |
+| **Procedencia técnica del código del pipeline** (`R-07`, `B4-05`) | El publicador re-evalúa los reportes con código y política de `main`, pero los scanners, el workflow, la selección de configuración y el gate se ejecutan desde el PR; CODEOWNERS y la aprobación posterior al último push son mitigación humana, no garantía técnica. Abierto con alcance de todo el pipeline. |
+| **Ventana de vencimiento del break-glass** (watchdog/finalize/supervisor, vida máxima 24 h) | La ficha pide 2 aprobaciones, Issue CRITICAL y registro auditado, no vencimiento automático. Se añadió vida máxima de 24 h, vigilante encadenado y supervisor; queda pendiente el supervisor para corridas lanzadas por `GITHUB_TOKEN` (`B3-M08`/`R-06`) y los riesgos de plataforma `R-01`/`R-02`/`R-03` de la ventana. |
+| **Auditoría PostgreSQL con pgAudit** (`B4-09`) | La ficha no la pide; RDS usa `log_statement=ddl` como registro mínimo y las sentencias DDL pueden contener datos sensibles. Pendiente habilitar `pgAudit` y evaluar la redacción y retención de logs. |
+| **Rotación automática de secretos de la app y migración de la app a PostgreSQL** (`B4-10`) | La ficha pide credencial RDS con rotación 30 días (implementada con `manage_master_user_password`), no la rotación automática de `JWT_SIGNING_KEY`/`AUTH_ACCOUNT_HMAC_KEY` ni migrar la app de SQLite a RDS. Los secretos de la app no tienen versión y su rotación es manual; la app sigue en SQLite efímero en una tarea. Pendiente soporte de versiones de clave y migración; retirar `CKV2_AWS_57`. |
+| **Deuda abierta del pipeline** (`B3`/`B4`) | `B3-M01` IDs duplicados en el lector; `B3-M02` `available_for_other_workflows` sobreestima el margen; `B3-M04` claves de caché pip dispares en `build-and-test`; `B3-M05` límite propio de 2.000 Issues sin paginar hasta página corta; `B3-M06` Ruff sin `F841`; `B3-M09` `workflow_dispatch` permitido en `policy.json` pero rechazado por el publicador; `B4-04` contratos recurso a recurso en el gate. Cada una con evidencia y condición de cierre en `docs/security-pipeline.md`; no son requisitos de la ficha. |
+| **Eventos de datos S3 en CloudTrail y telemetría para la regla Sigma 4** (`P1-06`) | La ficha no pide eventos de datos S3; la regla 4 bonus existe pero el trail no declara `event_selector`/`data_resource`, por lo que no hay detección desplegada de descargas masivas. GAP documentado en `docs/incident-response/remediation-plan.md` y `rca.md`. |
+| **Filtros y alarmas adicionales y alarma de egreso** (`P2-03`, `P2-05`) | La ficha pide filtros/alarmas de login root, cambios IAM, cambios SG y `DisableKeyRotation`; no exige `CreateLoginProfile`, `AttachUserPolicy` con `AdministratorAccess`, `DeleteTrail`, `kms:Decrypt` anómalo, volumen de egreso en Flow Logs ni restricción de egress de cargas EC2/ECS. |
+| **Bucket forense dedicado, exportación de CloudWatch Logs, revisión de `prod-data-key` y clasificación de datos de `fleetpay-prod-drivers`** (`P2-06`, `P2-07`, `P1-07`) | La ficha no exige un bucket forense separado ni clasificación de datos; el playbook verifica versionado/Object Lock del bucket forense como marcador y `prod-data-key`/el contenido descargado no están modelados en el repo. GAP documentado en `remediation-plan.md`. |
+| **MFA obligatorio para usuarios IAM, permissions boundaries, credenciales temporales sin access keys y Organizaciones/SCP** (`P2-01`, `P2-02`, `P3-01`) | La ficha pide política de contraseñas y reglas Config de root; no exige MFA para usuarios IAM, boundaries, eliminar access keys de servicio ni Organizations/SCP. ADR-0003 mantiene cuenta única sin Organizations; bloqueo de `DeleteTrail`/`AttachUserPolicy`/`CreateLoginProfile` por SCP queda como GAP estructural. |
+| **Mínimo privilegio de buckets sensibles y Access Analyzer** (`P3-03`) | La ficha pide Block Public Access, cifrado y lifecycle; no exige políticas de mínimo privilegio por bucket de negocio ni Access Analyzer. `fleetpay-prod-drivers` y otros buckets de negocio no están modelados. |
+| **Integración SIEM, tabletop de IR, MTTD/MTTR y ejercicios periódicos** (`P2-04`, `P2-08`, `P3-04`, `P3-05`) | La ficha pide reglas Sigma y playbook documentado, no un SIEM desplegado ni un programa de ejercicios; las reglas y la telemetría SQLi existen sin backend SIEM. |
+| **Automatizar la carga y actualización del Threat Intel Set por región desde IaC** (`P1-05`, `P3-06`) | La ficha pide crear el Threat Intel Set y documentar el proceso CLI/Terraform; el proceso CLI está documentado y validado estáticamente, pero la carga real y su automatización en Terraform quedan pendientes. |
 
 ## 11. Cumplimiento técnico — bloque 4c
 
@@ -853,7 +1140,7 @@ Benchmark v1.4, contados por separado: una fila puede agrupar más de un identif
 | Metric filter y alarma de login root | `modules/security-baseline/monitoring.tf` | CloudWatch.1 — CIS 4.3 | A.8.16 Monitoring activities | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) (detección de acceso no autorizado como medida de seguridad) | PASS |
 | Metric filter y alarma de cambios IAM (patrón AWS, documentado como distinto de la guía CIS) | `modules/security-baseline/monitoring.tf` | CloudWatch.4 — CIS 4.4 | A.8.16 Monitoring activities | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
 | Metric filter y alarma de cambios de security groups | `modules/security-baseline/monitoring.tf` | CloudWatch.10 — CIS 4.10 | A.8.16 Monitoring activities; A.8.22 Segregation of networks | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | PASS |
-| AWS Config habilitado con service-linked role, todos los tipos soportados incluidos globales y delivery channel cifrado (solo us-east-1) | `modules/security-baseline/config.tf` | Config.1 — CIS 3.5 | A.8.9 Configuration management; A.8.15 Logging | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | FAIL: CIS 3.5 exige AWS Config en todas las regiones y el módulo lo habilita solo en us-east-1 por decisión de alcance (Config en todas las regiones está en Próximos Pasos). Config.1 de Security Hub exige AWS Config en las regiones donde se usa Security Hub CSPM; en este módulo Security Hub CSPM se usa solo en us-east-1, donde Config sí está (`https://docs.aws.amazon.com/securityhub/latest/userguide/config-controls.html`) |
+| AWS Config habilitado con service-linked role, todos los tipos soportados incluidos globales y delivery channel cifrado (solo us-east-1) | `modules/security-baseline/config.tf` | Config.1 — CIS 3.5 | A.8.9 Configuration management; A.8.15 Logging | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b) | FAIL: CIS 3.5 exige AWS Config en todas las regiones y el módulo lo habilita solo en us-east-1 por decisión de alcance (Config en todas las regiones está en §10 Desafíos y Próximos Pasos). Config.1 de Security Hub exige AWS Config en las regiones donde se usa Security Hub CSPM; en este módulo Security Hub CSPM se usa solo en us-east-1, donde Config sí está (`https://docs.aws.amazon.com/securityhub/latest/userguide/config-controls.html`) |
 | Política de contraseñas IAM de 14 caracteres y reutilización 24 (más rotación 90 días y requisitos de caracteres) | `modules/security-baseline/iam.tf`, `config.tf` | IAM.15 — CIS 1.8; IAM.16 — CIS 1.9 | A.5.17 Authentication information; A.8.5 Secure authentication | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b); art. 18 lit. j) (acceso solo a personas autorizadas) | PASS |
 | Ausencia de claves de acceso de root activas verificada por la regla Config `IAM_ROOT_ACCESS_KEY_CHECK` | `modules/security-baseline/config.tf` | IAM.4 — CIS 1.4 | A.8.2 Privileged access rights | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b); art. 18 lit. j) | N/A operativo: requiere cuenta AWS real; la regla IaC está implementada y verificada por `terraform test` |
 | MFA del usuario root verificada por la regla Config `ROOT_ACCOUNT_MFA_ENABLED` | `modules/security-baseline/config.tf` | IAM.9 — CIS 1.5 | A.8.5 Secure authentication; A.8.2 Privileged access rights | Art. 4 lit. g) y h); art. 17 lit. d) y art. 18 lit. b); art. 18 lit. j) | N/A operativo: requiere cuenta AWS real; la regla IaC está implementada y verificada por `terraform test` |
@@ -879,3 +1166,12 @@ las regiones donde se usa Security Hub CSPM, aquí solo us-east-1); patrones exa
 (`https://docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html`);
 ISO/IEC 27001:2022, Anexo A (`https://www.iso.org/standard/27001`); Ley 1581 de 2012, texto
 oficial (`https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php?i=49981`).
+
+## 12. Video de sustentación
+
+**Enlace al video:** pendiente de publicación; se agrega en esta sección después del merge.
+
+El video será de YouTube no listado, de máximo 10 minutos y con cámara activa durante toda la
+grabación. Contenido previsto: arquitectura de seguridad (sección 8), demo del pipeline en
+ejecución, walkthrough de dos vulnerabilidades explotadas y parcheadas (V-01 a V-13) y respuesta al
+breach de la línea de tiempo (entregable 04).
