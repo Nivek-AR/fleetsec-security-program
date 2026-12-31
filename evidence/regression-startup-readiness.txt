@@ -1,13 +1,13 @@
 # command: python poc/tests/regression_startup_readiness.py --json-output local/results/regression-startup-readiness.json
-# date_utc: 2026-12-31T11:18:16Z
-# commit: 3c7cd3b3750be3067dd1ba4725d4feac9b50dd08
+# date_utc: 2026-12-31T13:12:43Z
+# commit: dcaa459ac885e66865636f801ded647afd4c17b9
 # exit_code: 0
 
 Caso                                                                                        Resultado Detalle
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 compose orders DynamoDB healthy -> initializer success -> Secure and uses real API/ready healthchecksPASS      dependencies and healthchecks match the ordered startup contract
-cold stack started DynamoDB Local healthy, initializer succeeded before Secure and Secure is readyPASS      init_exit=0 local=healthy secure=healthy init_finished=2026-12-31T11:11:58.712091793Z secure_started=2026-12-31T11:11:59.314212483Z init_logged_created=True
-table initializer creates table and TTL once and is idempotent                              PASS      first=['dynamodb.init table=fleetsec-startup-init-0531f20c result=created ttl=enabled'] second=['dynamodb.init table=fleetsec-startup-init-0531f20c result=existing ttl=already_enabled']
+cold stack started DynamoDB Local healthy, initializer succeeded before Secure and Secure is readyPASS      init_exit=0 local=healthy secure=healthy init_finished=2026-12-31T13:01:35.238842616Z secure_started=2026-12-31T13:01:35.872432741Z init_logged_created=True
+table initializer creates table and TTL once and is idempotent                              PASS      first=['dynamodb.init table=fleetsec-startup-init-5218ae32 result=created ttl=enabled'] second=['dynamodb.init table=fleetsec-startup-init-5218ae32 result=existing ttl=already_enabled']
 Secure source performs no DynamoDB table administration operations                          PASS      admin_operation_hits=none
 app starts with DynamoDB down, is live and ready in degraded mode, and serves login         PASS      live=200 ready=200:degraded login=200 degraded_events=1
 missing table is live but not ready, and recovery to ready happens without restart          PASS      live=200 not_ready=503:not_ready infra_hidden=True readiness_logged=True recovered=200:ready same_container=True login=200
