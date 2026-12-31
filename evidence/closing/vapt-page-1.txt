@@ -1,0 +1,39 @@
+# command: pdftotext -enc UTF-8 -f 1 -l 1 -layout docs/vapt/FleetSec-VAPT-Report.pdf -
+# note: extracted page 1 of the versioned PDF (executive summary must be contained on page 1)
+
+                           Informe VAPT — FleetSec
+
+    Evaluación de vulnerabilidades y pruebas de penetración de la API FleetSec (V-01 a V-13)
+
+                                               31 de diciembre de 2026
+
+1. Resumen ejecutivo
+
+Riesgo global: CRÍTICO. La API FleetSec evaluada en el laboratorio presenta una combinación de debilidades
+que permite a un atacante acceder a información y capacidades administrativas que no le corresponden. El riesgo es
+crítico porque una sola falla de autenticación permite fabricar una sesión de administrador sin conocer ninguna
+contraseña, y esa sesión abre el resto de la superficie autenticada de la aplicación. En la corrida de evidencia, las 13
+debilidades fueron explotadas contra la build Vulnerable y las 13 fueron bloqueadas por la build Secure; además, los
+23 flujos legítimos siguieron funcionando en Secure.
+Top 3 hallazgos:
+
+   1. V-02 — Autenticación rota / JWT alg:none (9.1, Crítico). Un atacante puede crear un token que
+       dice ser administrador sin firma válida y entrar como si hubiera iniciado sesión. Es la debilidad de mayor
+       puntuación y la que encadena la exposición de los demás endpoints autenticados.
+
+   2. V-01 — Inyección SQL (8.8, Alto). A través del buscador de vehículos, un usuario autenticado puede
+       forzar consultas que devuelven datos de la tabla de usuarios (incluidos usuarios y roles).
+
+   3. V-03 — SSRF (8.8, Alto). El servidor puede ser obligado a consultar direcciones internas y devolver
+       contenido de un servicio de metadatos simulado con credenciales ficticias. En AWS equivaldría a consultar el
+       servicio de metadatos de instancia.
+
+Acción inmediata recomendada: retirar FleetSec.Api.Vulnerable de cualquier entorno y usar únicamente
+FleetSec.Api.Secure con su configuración segura (clave de firma JWT externa y robusta, validación HS256,
+consultas parametrizadas, allowlist de red y URL, rate limiting, redacción de logs y credenciales fuera del código).
+En paralelo, rotar toda credencial que haya estado expuesta y revisar los accesos administrativos. El detalle técnico y
+la evidencia reproducible están en las secciones 2 y 3; la remediación de cada hallazgo está implementada y validada
+en Secure.
+
+                                                                           1
+
