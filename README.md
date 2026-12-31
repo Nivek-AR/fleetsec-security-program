@@ -3,10 +3,10 @@
 Programa de seguridad para **FleetSec S.A.S.** (prueba técnica de Ingeniería de Ciberseguridad).
 Todos los datos, usuarios y credenciales del repositorio son **ficticios**.
 
-Estado: **entrega final con el video de sustentación pendiente de enlace** (entregables 01–04,
+Estado: **entrega final completa** (entregables 01–04,
 informe VAPT en PDF, pipeline DevSecOps, módulo Terraform `modules/security-baseline`, detección
-Sigma, respuesta a incidentes, documentación y bonus completados; el enlace del video se publica
-después del merge). Todos los controles y pruebas se ejecutaron en local y en CI; el detalle de
+Sigma, respuesta a incidentes, documentación, bonus y video de sustentación entregados con su
+enlace). Todos los controles y pruebas se ejecutaron en local y en CI; el detalle de
 verificación y trazabilidad está en `docs/traceability-matrix.md` y en la
 [matriz de cumplimiento de la ficha (§1.1)](#11-matriz-de-cumplimiento-de-la-ficha).
 
@@ -16,8 +16,8 @@ emisión real de certificados ACM y registros DNS, creación real de ALB/CloudFr
 KMS/Config/GuardDuty/Security Hub/SNS, confirmación de la suscripción email, evaluación real de
 reglas y alertas, ejecución del playbook contra AWS, carga real del Threat Intel Set y la medición
 del puntaje de Security Hub ≥ 80 % (no medible sin cuenta AWS; método documentado en
-`docs/terraform-baseline.md`). El video de sustentación queda con su lugar reservado en la
-[sección 12](#12-video-de-sustentación) y el enlace se publica después del merge.
+`docs/terraform-baseline.md`). El video de sustentación está entregado en la
+[sección 12](#12-video-de-sustentación): https://youtu.be/83whPUGDRJs.
 
 ## 1. Qué hay en este repositorio
 
@@ -85,8 +85,8 @@ cuenta AWS).
 | Bonus — docker-compose funcional (un comando levanta el escenario) | `compose.yaml`, `scripts/run-evidence.sh` | `evidence/lab-setup-check.txt` (26/26), `evidence/isolation-zones.txt` (30/30), `evidence/exposure-check.txt` | PASS |
 | Bonus — Hallazgos adicionales con evidencia reproducible (V-11 CORS, V-12 cabeceras, V-13 open redirect) | `src/FleetSec.Api.Vulnerable/`, `src/FleetSec.Api.Secure/`, `poc/v11..v13`, `docs/findings.md` | `evidence/poc-matrix.txt`, `evidence/legit-flows.txt`, `evidence/cvss-validation.txt`, `evidence/regression-redirects-v13.txt` | PASS |
 | Forma de entrega — Repositorio Git público con pipeline, Terraform, reglas Sigma, playbook, informe VAPT PDF y commits atómicos Conventional Commits | `.github/`, `modules/security-baseline/`, `detections/sigma/`, `docs/incident-response/`, `docs/vapt/FleetSec-VAPT-Report.pdf`; historial Git | `docs/traceability-matrix.md`; auditoría de historial en `evidence/final-review/git-history-audit.txt` (247 convencionales de trabajo + 18 merges automáticos de GitHub + 1 excepción preservada = 266) | PASS |
-| Forma de entrega — Video YouTube no listado ≤ 10 min con cámara activa (arquitectura, demo del pipeline, 2 vulnerabilidades, respuesta al breach) | `README.md` [sección 12 Video de sustentación](#12-video-de-sustentación) | Lugar del enlace marcado como pendiente de publicación; el enlace se agrega después del merge | Pendiente (falta el enlace del video; no se declara completo) |
-| Forma de entrega — README con setup, diagrama estado actual vs. objetivo, ADRs, video, Reporte de IA y Desafíos y Próximos Pasos | `README.md` (§1–§12) | Documento completo: setup en §2, diagramas y ADRs en §8, Reporte de IA en §7, mejoras consolidadas en §10 y sección de video en §12 con enlace pendiente | Parcial (README completo; video pendiente de enlace) |
+| Forma de entrega — Video YouTube no listado ≤ 10 min con cámara activa (arquitectura, demo del pipeline, 2 vulnerabilidades, respuesta al breach) | `README.md` [sección 12 Video de sustentación](#12-video-de-sustentación) | Enlace del video publicado en la sección 12: https://youtu.be/83whPUGDRJs (YouTube no listado) | PASS (video entregado) |
+| Forma de entrega — README con setup, diagrama estado actual vs. objetivo, ADRs, video, Reporte de IA y Desafíos y Próximos Pasos | `README.md` (§1–§12) | Documento completo: setup en §2, diagramas y ADRs en §8, Reporte de IA en §7, mejoras consolidadas en §10 y sección de video en §12 con enlace entregado | PASS (README completo; video entregado con enlace) |
 
 ## 2. Setup local — un comando
 
@@ -1173,7 +1173,7 @@ oficial (`https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php?i=4998
 
 ## 12. Video de sustentación
 
-**Enlace al video:** pendiente de publicación; se agrega en esta sección después del merge.
+**Enlace al video:** https://youtu.be/83whPUGDRJs (YouTube no listado).
 
 El video será de YouTube no listado, de máximo 10 minutos y con cámara activa durante toda la
 grabación. Contenido previsto: arquitectura de seguridad (sección 8), demo del pipeline en
