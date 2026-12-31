@@ -727,57 +727,297 @@ Registrar la duración observada (`Days` o `Years`) y contrastarla manualmente c
 
 ### 5.3 Copiar logs desde `SOURCE_LOG_URI` y verificar la retención de lo copiado
 
-`SOURCE_LOG_URI` es un marcador: la ficha no da la ubicación real de los logs de origen y **no se debe asumir `fleetpay-prod-drivers`**. Si el origen real es un URI S3 (`s3://...`), usar `aws s3 cp`; si no lo es, usar el mecanismo de copia del origen real y dejar constancia de que `s3 cp` no aplica. `aws s3 cp` no tiene opciones de Object Lock/retención por objeto: no fija la retención; los objetos nuevos en un bucket con Object Lock y retención por defecto reciben la retención del bucket, pero hay que verificarla objeto por objeto después de copiar ([AWS CLI v2 — s3 cp](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3/cp.html), consultado 2026-12-30 UTC; [Amazon S3 — Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), consultado 2026-12-30 UTC).
+`SOURCE_LOG_URI` es un marcador: la ficha no da la ubicación real de los logs de origen y **no se debe asumir `fleetpay-prod-drivers`**. Si el origen real es un URI S3 (`s3://...`), se usan los procedimientos S3 de esta sección; si no lo es, se registra la limitación y se usa el mecanismo de copia del origen real, dejando constancia de que este procedimiento S3 no aplica y sin afirmar cadena de custodia de versiones S3.
+
+**Por qué no se usa `aws s3 cp` recursivo ni `CopyObject` como método:** `aws s3 cp` no tiene opción para copiar una versión específica de un objeto (copia la versión actual), `--recursive` mezcla versiones y el hash calculado sobre la versión actual del destino no prueba qué versión se copió; no hay cadena de custodia por versión. `CopyObject` se limita a 5 GB por operación y no devuelve el SHA-256. Por eso el método único para cualquier tamaño descarga cada versión exacta con `get-object --version-id` a un directorio temporal restringido fuera del repositorio, calcula SHA-256 local, sube ese archivo local con `aws s3 cp` a una clave única por versión y verifica descargando la versión exacta del destino ([AWS CLI v2 — s3api get-object](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object.html), [AWS CLI v2 — s3 cp](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3/cp.html), [AWS CLI v2 — s3api list-object-versions](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/list-object-versions.html), [AWS CLI v2 — s3api head-object](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/head-object.html), [AWS CLI v2 — s3api get-object-retention](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-retention.html), consultadas 2026-12-31 UTC; `aws s3 cp` no admite `--generate-cli-skeleton` y se valida contra su referencia y ayuda propias). `aws s3 cp` no fija Object Lock/retención por objeto; los objetos nuevos en un bucket con Object Lock y retención por defecto reciben la retención del bucket y se verifican versión por versión después de copiar.
+
+#### 5.3.1 Precondiciones que detienen el paso si fallan
+
+Antes de copiar se verifican las tres precondiciones; si alguna falla se registra el GAP en el manifiesto y **no se continúa parcialmente**:
+
+1. El bucket forense cumple la verificación del 5.2 (`Status == "Enabled"` en `evidencia-bucket-versioning.json`; `ObjectLockEnabled == "Enabled"`, retención por defecto `COMPLIANCE` con `Days` o `Years` > 0 en `evidencia-bucket-object-lock.json`).
+2. Hay espacio temporal suficiente para el objeto completo en el directorio temporal restringido fuera del repositorio (`df -Pk`).
+3. La clave de destino única por versión no existe todavía; si existe, **detenerse**: no mezclar versiones de ejecuciones distintas ni sobrescribir. El chequeo se repite para cada versión antes de subir.
 
 ```bash
+umask 077
+jq -e '.Status == "Enabled"' evidencia-bucket-versioning.json >/dev/null || {
+  echo "GAP: bucket forense sin versionado Enabled; no copiar" >&2; exit 1;
+}
+jq -e '.ObjectLockConfiguration.ObjectLockEnabled == "Enabled"
+       and .ObjectLockConfiguration.Rule.DefaultRetention.Mode == "COMPLIANCE"
+       and ((.ObjectLockConfiguration.Rule.DefaultRetention.Days // 0) > 0
+            or (.ObjectLockConfiguration.Rule.DefaultRetention.Years // 0) > 0)' \
+  evidencia-bucket-object-lock.json >/dev/null || {
+  echo "GAP: bucket forense sin Object Lock COMPLIANCE por defecto; no copiar" >&2; exit 1;
+}
+
 EVIDENCE_PREFIX="incident-evidence/$(date -u +%Y%m%dT%H%M%SZ)"
-
-# Registrar versiones del origen si SOURCE_LOG_URI es S3 (si no, dejar constancia "no aplica/desconocido").
-# SOURCE_BUCKET="${SOURCE_LOG_URI#s3://}"; SOURCE_BUCKET="${SOURCE_BUCKET%%/*}"
-# SOURCE_PREFIX="${SOURCE_LOG_URI#s3://${SOURCE_BUCKET}/}"; [ "$SOURCE_PREFIX" = "$SOURCE_LOG_URI" ] && SOURCE_PREFIX=""
-# aws s3api list-object-versions --bucket "$SOURCE_BUCKET" --prefix "$SOURCE_PREFIX" \
-#   --region "$REGION" --output json > evidencia-versiones-origen.json
-
-# Si SOURCE_LOG_URI es un único objeto S3, omitir --recursive; si es un prefijo, mantener --recursive.
-aws s3 cp "$SOURCE_LOG_URI" \
-  "s3://${FORENSIC_BUCKET}/${EVIDENCE_PREFIX}/source-logs/" \
-  --recursive --region "$REGION"
-
-aws s3api list-object-versions \
-  --bucket "$FORENSIC_BUCKET" \
-  --prefix "${EVIDENCE_PREFIX}/source-logs/" \
-  --region "$REGION" --output json > evidencia-objetos-copiados.json
-
-jq -r '.Versions[]? | [.Key, .VersionId, (.Size | tostring)] | @tsv' \
-  evidencia-objetos-copiados.json > objetos-copiados.tsv
+EVIDENCE_WORK_DIR="$(mktemp -d "${TMPDIR:-$HOME}/fleetsec-evidence-XXXXXX")"
+chmod 700 "$EVIDENCE_WORK_DIR"
+MANIFIESTO_VERSIONES="manifiesto-versiones.tsv"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  source_bucket source_key source_version_id source_size_bytes source_sha256 \
+  dest_bucket dest_key dest_version_id dest_size_bytes dest_sha256 \
+  dest_retention_mode dest_retain_until temp_cleanup > "$MANIFIESTO_VERSIONES"
 ```
 
-Verificar retención y hash SHA-256 de cada objeto copiado (usar `head-object` para metadatos/versión y `get-object-retention` para modo y fecha de retención):
+Si `SOURCE_LOG_URI` no empieza por `s3://`, registrar en el manifiesto `source_uri_no_s3=limitation` y usar el mecanismo del origen real; los bloques siguientes solo aplican a S3.
+
+#### 5.3.2 Inventario de origen ejecutable antes de copiar (versiones y delete markers)
+
+Se ejecuta antes de cualquier copia: estado de versionado del bucket de origen y **todas** las versiones con `list-object-versions` y paginación completa (clave, `VersionId`, tamaño, fecha). Los **delete markers** se guardan en un registro aparte y **nunca se tratan como contenido**: no se descargan ni se copian. La función pagina explícitamente con `--no-paginate` y `--key-marker`/`--version-id-marker` hasta que no queden marcadores; si se prefiere la paginación automática de la CLI v2, no usar `--no-paginate` y verificar que la salida no conserve `NextKeyMarker`/`NextVersionIdMarker`.
 
 ```bash
-: > manifiesto-objetos.tsv
-N=0
-while IFS=$'\t' read -r KEY VERSION_ID SIZE; do
-  [ -n "$KEY" ] || continue
-  N=$((N + 1))
-  aws s3api get-object-retention \
-    --bucket "$FORENSIC_BUCKET" --key "$KEY" --version-id "$VERSION_ID" \
-    --region "$REGION" --output json > "evidencia-retencion-${N}.json"
-  jq -e '.Retention.Mode == "COMPLIANCE" and (.Retention.RetainUntilDate != null)' \
-    "evidencia-retencion-${N}.json"
+list_all_versions() {
+  local bucket="$1" prefix="$2" out="$3"
+  local key_marker="" version_marker="" page=0
+  : > "${out}.pages.jsonl"
+  while :; do
+    page=$((page + 1))
+    if [ "$page" -gt 100000 ]; then
+      echo "Demasiadas páginas en list-object-versions; detenerse" >&2; return 1
+    fi
+    local page_file="${out}.page-${page}.json"
+    local args=(s3api list-object-versions --bucket "$bucket" --prefix "$prefix" \
+      --region "$REGION" --output json --no-paginate)
+    [ -n "$key_marker" ] && args+=(--key-marker "$key_marker")
+    [ -n "$version_marker" ] && args+=(--version-id-marker "$version_marker")
+    if ! aws "${args[@]}" > "$page_file"; then
+      echo "Fallo list-object-versions en $bucket/$prefix; detenerse" >&2
+      rm -f "$page_file"; return 1
+    fi
+    jq -c '{Versions: (.Versions // []), DeleteMarkers: (.DeleteMarkers // [])}' \
+      "$page_file" >> "${out}.pages.jsonl"
+    local next_key next_version
+    next_key="$(jq -r '.NextKeyMarker // empty' "$page_file")"
+    next_version="$(jq -r '.NextVersionIdMarker // empty' "$page_file")"
+    rm -f "$page_file"
+    if [ -z "$next_key" ] && [ -z "$next_version" ]; then
+      break
+    fi
+    key_marker="$next_key"
+    version_marker="$next_version"
+  done
+  jq -s '{Versions: ((map(.Versions) | add) // []),
+          DeleteMarkers: ((map(.DeleteMarkers) | add) // [])}' \
+    "${out}.pages.jsonl" > "$out"
+  rm -f "${out}.pages.jsonl"
+}
 
-  aws s3api head-object \
-    --bucket "$FORENSIC_BUCKET" --key "$KEY" --version-id "$VERSION_ID" \
-    --region "$REGION" --output json > "evidencia-head-${N}.json"
-
-  SHA256="$(aws s3 cp "s3://${FORENSIC_BUCKET}/${KEY}" - --region "$REGION" \
-    | sha256sum | awk '{print $1}')"
-  printf '%s\t%s\t%s\t%s\n' "$KEY" "$VERSION_ID" "$SIZE" "$SHA256" \
-    >> manifiesto-objetos.tsv
-done < objetos-copiados.tsv
+aws s3api get-bucket-versioning --bucket "$SOURCE_BUCKET" --region "$REGION" --output json \
+  > "evidencia-source-bucket-versioning.json"
+if ! jq -e '.Status == "Enabled"' "evidencia-source-bucket-versioning.json" >/dev/null; then
+  echo "GAP: el bucket de origen no tiene versionado Enabled; no se afirma preservación histórica y se detiene la copia por versión" >&2
+  exit 1
+fi
 ```
 
-Referencias CLI: [aws s3api list-object-versions](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/list-object-versions.html), [aws s3api get-object-retention](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-retention.html), [aws s3api head-object](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/head-object.html) y [aws s3 cp](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3/cp.html) (consultadas 2026-12-30 UTC; el comando `aws s3 cp` no admite `--generate-cli-skeleton` y se valida contra su referencia y ayuda propias). Si `SOURCE_LOG_URI` no es S3, sustituir el bloque de copia y registrar la limitación; `head-object` devuelve también `ObjectLockMode` y `ObjectLockRetainUntilDate` ([Amazon S3 — Managing Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), consultado 2026-12-30 UTC).
+**Procedimiento A — objeto S3 individual.** Se usa cuando `SOURCE_LOG_URI` identifica un único objeto (`s3://bucket/clave` sin prefijo). El inventario filtra exactamente esa clave y guarda los delete markers de esa clave en un registro aparte:
+
+```bash
+SOURCE_BUCKET="${SOURCE_LOG_URI#s3://}"
+SOURCE_BUCKET="${SOURCE_BUCKET%%/*}"
+SOURCE_KEY="${SOURCE_LOG_URI#s3://${SOURCE_BUCKET}/}"
+if [ "$SOURCE_KEY" = "$SOURCE_LOG_URI" ] || [ -z "$SOURCE_KEY" ] || [[ "$SOURCE_KEY" == */ ]]; then
+  echo "SOURCE_LOG_URI no identifica un objeto individual; usar el procedimiento de prefijo si corresponde" >&2
+  exit 1
+fi
+SOURCE_INVENTORY_RAW="evidencia-versiones-origen-raw.json"
+SOURCE_INVENTORY="evidencia-versiones-origen.json"
+SOURCE_DELETE_MARKERS="evidencia-versiones-origen-delete-markers.json"
+SOURCE_VERSIONS_TSV="source-versions.tsv"
+
+list_all_versions "$SOURCE_BUCKET" "$SOURCE_KEY" "$SOURCE_INVENTORY_RAW"
+jq --arg K "$SOURCE_KEY" '
+  {Versions: ((.Versions // []) | map(select(.Key == $K))),
+   DeleteMarkers: ((.DeleteMarkers // []) | map(select(.Key == $K)))}' \
+  "$SOURCE_INVENTORY_RAW" > "$SOURCE_INVENTORY"
+jq '{DeleteMarkers: (.DeleteMarkers // [])}' "$SOURCE_INVENTORY" > "$SOURCE_DELETE_MARKERS"
+jq -r '.Versions[]? | [.Key, .VersionId, (.Size | tostring), (.LastModified // "")] | @tsv' \
+  "$SOURCE_INVENTORY" > "$SOURCE_VERSIONS_TSV"
+```
+
+**Procedimiento B — prefijo S3.** Se usa cuando `SOURCE_LOG_URI` identifica un prefijo (`s3://bucket/prefijo/`). El inventario incluye todas las versiones bajo el prefijo y guarda todos los delete markers en un registro aparte:
+
+```bash
+SOURCE_BUCKET="${SOURCE_LOG_URI#s3://}"
+SOURCE_BUCKET="${SOURCE_BUCKET%%/*}"
+SOURCE_PREFIX="${SOURCE_LOG_URI#s3://${SOURCE_BUCKET}/}"
+case "$SOURCE_LOG_URI" in
+  s3://"$SOURCE_BUCKET"/*) ;;
+  *) echo "SOURCE_LOG_URI S3 inválido" >&2; exit 1 ;;
+esac
+[ "$SOURCE_LOG_URI" = "s3://${SOURCE_BUCKET}/${SOURCE_PREFIX}" ] && [ -z "$SOURCE_PREFIX" ] \
+  && echo "Prefijo vacío: se inventaría el bucket completo; confirmar alcance" >&2
+SOURCE_INVENTORY_RAW="evidencia-versiones-origen-raw.json"
+SOURCE_INVENTORY="evidencia-versiones-origen.json"
+SOURCE_DELETE_MARKERS="evidencia-versiones-origen-delete-markers.json"
+SOURCE_VERSIONS_TSV="source-versions.tsv"
+
+list_all_versions "$SOURCE_BUCKET" "$SOURCE_PREFIX" "$SOURCE_INVENTORY_RAW"
+jq --arg P "$SOURCE_PREFIX" '
+  {Versions: ((.Versions // []) | map(select(.Key | startswith($P)))),
+   DeleteMarkers: ((.DeleteMarkers // []) | map(select(.Key | startswith($P))))}' \
+  "$SOURCE_INVENTORY_RAW" > "$SOURCE_INVENTORY"
+jq '{DeleteMarkers: (.DeleteMarkers // [])}' "$SOURCE_INVENTORY" > "$SOURCE_DELETE_MARKERS"
+jq -r '.Versions[]? | [.Key, .VersionId, (.Size | tostring), (.LastModified // "")] | @tsv' \
+  "$SOURCE_INVENTORY" > "$SOURCE_VERSIONS_TSV"
+```
+
+En ambos procedimientos, si el inventario de versiones está vacío o alguna versión carece de `VersionId` válido (`null`), detenerse y registrar el GAP; los delete markers quedan solo en `$SOURCE_DELETE_MARKERS` (clave, `VersionId`, fecha, `IsLatest`) y no entran a `$SOURCE_VERSIONS_TSV`. Antes de descargar, verificar espacio temporal suficiente para el total de bytes de las versiones a copiar:
+
+```bash
+NEEDED_BYTES="$(awk -F'\t' '{s += $3} END {print s + 0}' "$SOURCE_VERSIONS_TSV")"
+AVAILABLE_BYTES="$(df -Pk "$EVIDENCE_WORK_DIR" | awk 'NR == 2 {print $4 * 1024}')"
+awk -v need="$NEEDED_BYTES" -v avail="$AVAILABLE_BYTES" 'BEGIN {exit !(avail >= need)}' || {
+  echo "GAP: espacio temporal insuficiente ($AVAILABLE_BYTES < $NEEDED_BYTES bytes); detenerse" >&2
+  exit 1;
+}
+jq -e '(.Versions // []) | length > 0 and all(.[]; ((.VersionId // "") != "" and .VersionId != "null"))' \
+  "$SOURCE_INVENTORY" >/dev/null || {
+  echo "GAP: inventario de versiones vacío o con VersionId inválido; detenerse" >&2; exit 1;
+}
+```
+
+#### 5.3.3 Copia por versión, verificación de retención y manifiesto
+
+Para cada fila de `$SOURCE_VERSIONS_TSV` (clave, `VersionId`, tamaño, fecha) se ejecuta exactamente este método, sirva para objeto individual o prefijo y para cualquier tamaño:
+
+1. Calcular el SHA-256 de los **bytes UTF-8 exactos del `VersionId` de origen** y construir la clave de destino única por versión: `<EVIDENCE_PREFIX>/source-logs/<clave de origen>/<sha256 hex del VersionId de origen>`. Verificar que la clave resultante no supere 1024 bytes en UTF-8; si los supera, detenerse y registrar el GAP sin subir.
+2. Verificar que la clave de destino no existe todavía (`list-object-versions` sobre el prefijo y comparación exacta de `Key`); si existe, detenerse sin sobrescribir ni mezclar ejecuciones.
+3. Descargar la **versión exacta** de origen con `aws s3api get-object --version-id` a un archivo temporal dentro de `$EVIDENCE_WORK_DIR` (directorio restringido fuera del repositorio) y calcular el SHA-256 local.
+4. Subir ese archivo local (no stream) con `aws s3 cp` a la clave de destino única por versión; no usar `--recursive`.
+5. Obtener el `VersionId` de destino con `head-object` sobre la clave única; descargar **esa versión exacta** de destino con `get-object --version-id` a otro temporal y calcular su SHA-256; debe coincidir con el de origen. El `ETag` no se usa como hash.
+6. Verificar la retención `COMPLIANCE` de la versión de destino (`get-object-retention` con `--version-id`), como en el procedimiento existente.
+7. Escribir la línea del manifiesto por versión con origen y destino (bucket, clave, `VersionId`, tamaño, SHA-256), retención y resultado; solo tras verificar se eliminan los temporales con el procedimiento de custodia (`shred -u` si está disponible; si no `rm -f`), registrando la limpieza en el manifiesto. Si cualquier paso falla, registrar el GAP/FAIL en el manifiesto y **detenerse sin continuar parcialmente**; no declarar evidencia completa.
+
+```bash
+secure_delete_temp() {
+  local file="$1" method="rm -f"
+  [ -f "$file" ] || return 0
+  if command -v shred >/dev/null 2>&1; then
+    method="shred -u"
+    shred -u "$file" || { rm -f "$file"; method="shred_failed_rm_f"; }
+  else
+    rm -f "$file" || return 1
+  fi
+  [ ! -e "$file" ] && printf '%s' "$method"
+}
+
+preserve_version() {
+  local src_bucket="$1" src_key="$2" src_version_id="$3" src_size="$4"
+  local version_id_hash dest_key dest_key_bytes existing
+  version_id_hash="$(printf '%s' "$src_version_id" | sha256sum | awk '{print $1}')"
+  dest_key="${EVIDENCE_PREFIX}/source-logs/${src_key}/${version_id_hash}"
+  dest_key_bytes="$(python3 -c 'import sys; print(len(sys.argv[1].encode("utf-8")))' "$dest_key")"
+  if [ "$dest_key_bytes" -gt 1024 ]; then
+    echo "GAP: clave destino de ${dest_key_bytes} bytes (>1024 UTF-8) para ${src_key}@${src_version_id}; detenerse" >&2
+    return 1
+  fi
+
+  if ! existing="$(aws s3api list-object-versions --bucket "$FORENSIC_BUCKET" \
+        --prefix "$dest_key" --region "$REGION" --output json)"; then
+    echo "GAP: no se pudo comprobar existencia de ${dest_key}; detenerse" >&2
+    return 1
+  fi
+  if jq -e --arg K "$dest_key" \
+      '((.Versions // []) + (.DeleteMarkers // [])) | any(.Key == $K)' \
+      <<<"$existing" >/dev/null; then
+    echo "GAP: la clave destino ${dest_key} ya existe; detenerse sin sobrescribir ni mezclar ejecuciones" >&2
+    return 1
+  fi
+
+  local src_tmp="${EVIDENCE_WORK_DIR}/source-${version_id_hash}.bin"
+  local dst_tmp="${EVIDENCE_WORK_DIR}/dest-${version_id_hash}.bin"
+  if ! aws s3api get-object --bucket "$src_bucket" --key "$src_key" \
+        --version-id "$src_version_id" --region "$REGION" "$src_tmp" \
+        > "${EVIDENCE_WORK_DIR}/get-object-source-${version_id_hash}.json"; then
+    echo "GAP: fallo get-object de origen ${src_key}@${src_version_id}; detenerse" >&2
+    return 1
+  fi
+  local src_sha src_size_local
+  src_sha="$(sha256sum "$src_tmp" | awk '{print $1}')"
+  src_size_local="$(wc -c < "$src_tmp" | tr -d ' ')"
+  if [ "$src_size_local" != "$src_size" ]; then
+    echo "GAP: tamaño de origen descargado (${src_size_local}) no coincide con inventario (${src_size})" >&2
+    return 1
+  fi
+
+  if ! aws s3 cp "$src_tmp" "s3://${FORENSIC_BUCKET}/${dest_key}" --region "$REGION"; then
+    echo "GAP: fallo aws s3 cp de ${src_key}@${src_version_id}; detenerse" >&2
+    return 1
+  fi
+
+  local dest_head="${EVIDENCE_WORK_DIR}/head-dest-${version_id_hash}.json"
+  if ! aws s3api head-object --bucket "$FORENSIC_BUCKET" --key "$dest_key" \
+        --region "$REGION" --output json > "$dest_head"; then
+    echo "GAP: fallo head-object de destino ${dest_key}; detenerse" >&2
+    return 1
+  fi
+  local dest_version_id
+  dest_version_id="$(jq -r '.VersionId // empty' "$dest_head")"
+  if [ -z "$dest_version_id" ]; then
+    echo "GAP: destino sin VersionId tras la subida de ${dest_key}; detenerse" >&2
+    return 1
+  fi
+
+  if ! aws s3api get-object --bucket "$FORENSIC_BUCKET" --key "$dest_key" \
+        --version-id "$dest_version_id" --region "$REGION" "$dst_tmp" \
+        > "${EVIDENCE_WORK_DIR}/get-object-dest-${version_id_hash}.json"; then
+    echo "GAP: fallo get-object de destino ${dest_key}@${dest_version_id}; detenerse" >&2
+    return 1
+  fi
+  local dst_sha dst_size_local
+  dst_sha="$(sha256sum "$dst_tmp" | awk '{print $1}')"
+  dst_size_local="$(wc -c < "$dst_tmp" | tr -d ' ')"
+  if [ "$src_sha" != "$dst_sha" ]; then
+    echo "FAIL: SHA-256 origen (${src_sha}) distinto de destino (${dst_sha}) para ${dest_key}; registrar GAP y detenerse" >&2
+    return 1
+  fi
+
+  local retention_file="${EVIDENCE_WORK_DIR}/retention-dest-${version_id_hash}.json"
+  if ! aws s3api get-object-retention --bucket "$FORENSIC_BUCKET" --key "$dest_key" \
+        --version-id "$dest_version_id" --region "$REGION" --output json > "$retention_file"; then
+    echo "GAP: fallo get-object-retention de destino ${dest_key}@${dest_version_id}; detenerse" >&2
+    return 1
+  fi
+  if ! jq -e '.Retention.Mode == "COMPLIANCE" and (.Retention.RetainUntilDate != null)' \
+        "$retention_file" >/dev/null; then
+    echo "GAP: retención de destino ${dest_key}@${dest_version_id} no es COMPLIANCE; detenerse" >&2
+    return 1
+  fi
+  local retention_mode retain_until
+  retention_mode="$(jq -r '.Retention.Mode' "$retention_file")"
+  retain_until="$(jq -r '.Retention.RetainUntilDate' "$retention_file")"
+
+  local cleanup_method
+  cleanup_method="$(secure_delete_temp "$src_tmp")"
+  secure_delete_temp "$dst_tmp" >/dev/null
+  if [ ! -e "$src_tmp" ] && [ ! -e "$dst_tmp" ]; then
+    cleanup_method="${cleanup_method:-rm -f};dest_removed"
+  else
+    cleanup_method="cleanup_incomplete"
+  fi
+
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$src_bucket" "$src_key" "$src_version_id" "$src_size" "$src_sha" \
+    "$FORENSIC_BUCKET" "$dest_key" "$dest_version_id" "$dst_size_local" "$dst_sha" \
+    "$retention_mode" "$retain_until" "$cleanup_method" >> "$MANIFIESTO_VERSIONES"
+  if [ "$cleanup_method" = "cleanup_incomplete" ]; then
+    echo "GAP: temporales no eliminados completamente para ${dest_key}; registrar GAP" >&2
+    return 1
+  fi
+  return 0
+}
+
+while IFS=$'\t' read -r SRC_KEY SRC_VERSION_ID SRC_SIZE SRC_LAST_MODIFIED; do
+  [ -n "$SRC_KEY" ] || continue
+  preserve_version "$SOURCE_BUCKET" "$SRC_KEY" "$SRC_VERSION_ID" "$SRC_SIZE" || exit 1
+done < "$SOURCE_VERSIONS_TSV"
+```
+
+Si `SOURCE_LOG_URI` no es S3, sustituir el bloque de copia por el mecanismo del origen real y registrar en el manifiesto la limitación y que `list-object-versions`/`get-object --version-id` no aplican. Si el origen S3 no tiene versionado habilitado, el GAP queda registrado en 5.3.2 y no se afirma preservación histórica ni cadena de custodia por versión. Referencias de las operaciones de destino (retención `COMPLIANCE` y `head-object` con `VersionId`): [Amazon S3 — Managing Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), [AWS CLI v2 — s3api head-object](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/head-object.html) y [AWS CLI v2 — s3api get-object-retention](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-retention.html) (consultadas 2026-12-31 UTC).
 
 ### 5.4 Exportar los log groups de CloudWatch Logs con `create-export-task`
 
@@ -846,12 +1086,12 @@ El manifiesto debe registrar, como mínimo, los campos exigidos. Se construye en
 | Fecha y hora UTC | `date -u +%Y-%m-%dT%H:%M:%SZ` al generar el manifiesto. |
 | Origen | `SOURCE_LOG_URI` real (marcador; no asumir `fleetpay-prod-drivers`), más los log groups exportados. |
 | Destino | `s3://$FORENSIC_BUCKET/$EVIDENCE_PREFIX/...` y snapshots EBS con sus IDs. |
-| Objetos | Cada `Key` y `VersionId` de `evidencia-objetos-copiados.json` y de los objetos exportados de CloudWatch Logs; tamaño (`Size`/`ContentLength`). |
-| Versiones de origen (si existen) | `VersionId` de origen obtenidos con `aws s3api list-object-versions` si `SOURCE_LOG_URI` es S3 y el bucket tiene versionado; si no aplica o no se conoce, `no disponible/desconocido`. |
-| Cantidad | Número total de objetos (`jq '[.Versions[]?] | length'` sobre cada listado) y número de snapshots. |
-| SHA-256 de cada archivo | Hash calculado en 5.3 para cada objeto copiado; para snapshots no hay archivo descargable: registrar `SnapshotId`, `VolumeId`, estado, tamaño, cifrado y etiquetas, y explicar que el hash de archivo no aplica al snapshot EBS. |
+| Objetos | Cada versión de `manifiesto-versiones.tsv` (origen y destino: bucket, clave, `VersionId`, tamaño, SHA-256), los delete markers de `evidencia-versiones-origen-delete-markers.json` en registro aparte (nunca tratados como contenido) y los objetos exportados de CloudWatch Logs; tamaño (`Size`/`ContentLength`). |
+| Versiones de origen (si existen) | `VersionId` de origen obtenidos con el inventario paginado `aws s3api list-object-versions` (`evidencia-versiones-origen.json`) si `SOURCE_LOG_URI` es S3 y el bucket tiene versionado; si no hay versionado, `no disponible/desconocido` y GAP registrado sin afirmar preservación histórica; si no aplica, `no aplica`. |
+| Cantidad | Número total de versiones de contenido (`jq '[.Versions[]?] | length'` sobre el inventario de origen y `manifiesto-versiones.tsv`), número de delete markers en su registro aparte y número de snapshots. |
+| SHA-256 de cada archivo | SHA-256 local de la versión exacta de origen y de la versión exacta descargada del destino (`get-object --version-id`) en `manifiesto-versiones.tsv`, con la clave única por versión; el `ETag` no se usa como hash; para snapshots no hay archivo descargable: registrar `SnapshotId`, `VolumeId`, estado, tamaño, cifrado y etiquetas, y explicar que el hash de archivo no aplica al snapshot EBS. |
 | Snapshots | `VolumeId`, `SnapshotId`, `State`, `StartTime`, `VolumeSize`, `Encrypted`, `KmsKeyId` y `Tags` de `evidencia-snapshot-*.json`. |
-| Resultado de verificaciones | Versionado `Enabled`, Object Lock `Enabled`, retención por defecto `COMPLIANCE` y duración observada vs. `<RETENTION_PERIOD>`, retención `COMPLIANCE` + `RetainUntilDate` de cada objeto, estado `completed` de cada snapshot, estados finales de cada export task y resultado `PASS/FAIL`; si hay algún `FAIL`, no declarar evidencia completa. |
+| Resultado de verificaciones | Versionado `Enabled`, Object Lock `Enabled`, retención por defecto `COMPLIANCE` y duración observada vs. `<RETENTION_PERIOD>`, retención `COMPLIANCE` + `RetainUntilDate` de cada versión de destino, comparación de tamaños y SHA-256 origen/destino, limpieza de temporales registrada, precondiciones de 5.3.1, delete markers separados, limitaciones de eventos/regiones del Paso 3 y estado `completed` de cada snapshot, estados finales de cada export task y resultado `PASS/FAIL`; si hay algún `FAIL` o GAP, no declarar evidencia completa. |
 
 ### Por qué el Paso 5 no tiene rollback
 
@@ -876,10 +1116,12 @@ La validación estática sin credenciales (versión exacta de AWS CLI v2, `--gen
 | iam list-user-policies | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-user-policies.html |
 | iam put-user-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-user-policy.html |
 | iam delete-user-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-user-policy.html |
+| iam get-user | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-user.html |
 | iam get-role | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/get-role.html |
 | iam list-role-policies | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/list-role-policies.html |
 | iam put-role-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/put-role-policy.html |
 | iam delete-role-policy | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/iam/delete-role-policy.html |
+| ec2 describe-regions | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-regions.html |
 | ec2 describe-instances | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-instances.html |
 | ec2 describe-network-interfaces | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-network-interfaces.html |
 | ec2 describe-security-groups | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/ec2/describe-security-groups.html |
@@ -897,10 +1139,11 @@ La validación estática sin credenciales (versión exacta de AWS CLI v2, `--gen
 | s3 cp | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3/cp.html |
 | s3api get-bucket-versioning | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-bucket-versioning.html |
 | s3api get-object-lock-configuration | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-lock-configuration.html |
+| s3api get-object | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object.html |
 | s3api list-object-versions | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/list-object-versions.html |
 | s3api head-object | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/head-object.html |
 | s3api get-object-retention | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/get-object-retention.html |
 | logs create-export-task | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/create-export-task.html |
 | logs describe-export-tasks | https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/describe-export-tasks.html |
 
-Fuentes no-CLI consultadas el 2026-12-30 UTC: [CloudTrail sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html), [CloudTrail user identity](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html), [IAM role session revocation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), [IAM condition keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html), [IAM policy evaluation](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html), [IAM effect element](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_effect.html), [IAM eventual consistency](https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_general.html), [IAM password management](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_admin-change-user.html), [IAM access key updates](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html), [IAM Identity Center revoke access](https://docs.aws.amazon.com/singlesignon/latest/userguide/revoke-user-permissions.html), [IAM Identity Center disable user](https://docs.aws.amazon.com/singlesignon/latest/userguide/disableuser.html), [IAM Identity Center sessions](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html), [EC2 connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html), [VPC security group rules](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html), [VPC network ACLs](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html), [VPC create NACL](https://docs.aws.amazon.com/vpc/latest/userguide/create-network-acl.html), [VPC NACL associations](https://docs.aws.amazon.com/vpc/latest/userguide/network-acl-associations.html), [EC2 stop/start](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Stop_Start.html), [EBS snapshots](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-snapshots.html), [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), [S3 Object Lock configuration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), [S3 Object Lock management](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), [CloudWatch Logs S3 export](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3Export.html), [CloudWatch Logs quotas](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch_limits_cwl.html), [CloudWatch Logs CreateExportTask](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateExportTask.html).
+Fuentes no-CLI consultadas el 2026-12-30 y 2026-12-31 UTC: [IAM CloudTrail integration](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html), [IAM switch role console](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-console.html), [CloudTrail LookupEvents API](https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_LookupEvents.html), [AWS CLI retry mode](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-retries.html), [CloudTrail sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html), [CloudTrail user identity](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html), [IAM role session revocation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html), [IAM condition keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html), [IAM policy evaluation](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html), [IAM effect element](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_effect.html), [IAM eventual consistency](https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_general.html), [IAM password management](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_admin-change-user.html), [IAM access key updates](https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html), [IAM Identity Center revoke access](https://docs.aws.amazon.com/singlesignon/latest/userguide/revoke-user-permissions.html), [IAM Identity Center disable user](https://docs.aws.amazon.com/singlesignon/latest/userguide/disableuser.html), [IAM Identity Center sessions](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html), [EC2 connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html), [VPC security group rules](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html), [VPC network ACLs](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html), [VPC create NACL](https://docs.aws.amazon.com/vpc/latest/userguide/create-network-acl.html), [VPC NACL associations](https://docs.aws.amazon.com/vpc/latest/userguide/network-acl-associations.html), [EC2 stop/start](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Stop_Start.html), [EBS snapshots](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-snapshots.html), [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), [S3 Object Lock configuration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html), [S3 Object Lock management](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html), [CloudWatch Logs S3 export](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3Export.html), [CloudWatch Logs quotas](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch_limits_cwl.html), [CloudWatch Logs CreateExportTask](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateExportTask.html).
