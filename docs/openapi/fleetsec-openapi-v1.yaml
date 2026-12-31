@@ -390,6 +390,12 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Usuario ya registrado (restricción UNIQUE; solo Secure)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: username_taken }
         '413':
           description: Cuerpo de la petición mayor a 8192 bytes (límite de transporte Kestrel; solo Secure)
   /api/v1/admin/users:
