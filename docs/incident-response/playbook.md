@@ -362,7 +362,16 @@ python3 docs/incident-response/reconstruct_role_chain.py \
   > "$ROLE_CHAIN_JSON"
 ```
 
-La salida del script es JSON. Si falta alguna región consultada, falló o no hubo permiso, la salida declara `reconstruction_status: "incomplete"` y `reconstruction_message: "reconstrucción incompleta"`; se registra el GAP con `regions_failed`, `regions_missing` y `limitations`, se reintenta la recolección de las regiones faltantes antes de cerrar el alcance y se deja constancia en el expediente. Si hay `limitations` (eventos malformados o con campos faltantes) también se registra la limitación; nunca se asume que la cadena está completa sin revisar `reconstruction_status`.
+La salida del script es JSON. Si falta alguna región consultada, falló o no hubo permiso, la salida declara `reconstruction_status: "incomplete"` y `reconstruction_message: "reconstrucción incompleta"`; se registra el GAP con `regions_failed`, `regions_missing` y `limitations`, se reintenta la recolección de las regiones faltantes antes de cerrar el alcance y se deja constancia en el expediente. Si hay `limitations` (eventos malformados, con campos faltantes o con anomalías de identidad de evento) también se registra la limitación; nunca se asume que la cadena está completa sin revisar `reconstruction_status`.
+
+**Identidad de evento y duplicados.** La identidad de cada evento es el campo `eventID` interno del objeto `CloudTrailEvent` decodificado (no el `EventId` del wrapper de `lookup-events`). El script aplica estas reglas y deja constancia en `limitations` y en el expediente:
+
+- Falta el `eventID` interno (ausente, no es cadena o está vacío): se registra una limitación y el registro se excluye.
+- El `EventId` del wrapper difiere del `eventID` interno: se registra una limitación con ambos valores y el registro se excluye.
+- Duplicados idénticos (mismo `eventID` interno y mismo contenido): se procesan una sola vez, sin duplicar saltos, intentos ni `source_event_ids`; no marcan la reconstrucción como incompleta.
+- Mismo `eventID` interno con contenido distinto: anomalía de identidad registrada como limitación; ambos registros en conflicto se excluyen de la propagación.
+
+Cualquiera de estos casos (salvo los duplicados idénticos) marca la reconstrucción como incompleta (`reconstruction_status: "incomplete"`).
 
 Extraer los roles locales y los de otra cuenta sin `jq` (solo Python 3):
 
@@ -434,7 +443,7 @@ Referencias CLI: [aws iam get-role](https://awscli.amazonaws.com/v2/documentatio
 **Casos no reconstruibles (declararlos en el expediente):**
 - Identidad inicial de consola desconocida (`INITIAL_CONSOLE_IAM_USER="UNKNOWN"`): los roles asumidos por esa identidad no son descubribles con las semillas disponibles, salvo que coincidan por otra identidad de la cadena; registrar el GAP.
 - Sesiones creadas sin un `AssumeRole` registrado en CloudTrail dentro de la ventana del incidente: credenciales de larga duración, root, `AssumeRoleWithSAML`/`AssumeRoleWithWebIdentity`, sesiones federadas o de IAM Identity Center no cubiertas por el filtro `EventName=AssumeRole`, o eventos anteriores a la ventana o a los 90 días de historial de CloudTrail.
-- Regiones fallidas, sin permiso o faltantes, o eventos malformados/limitaciones reportados por el script: reconstrucción incompleta.
+- Regiones fallidas, sin permiso o faltantes, o eventos malformados/limitaciones reportados por el script, incluidas las anomalías de identidad de evento (`eventID` interno ausente, desajuste con el `EventId` del wrapper o mismo `eventID` con contenido distinto): reconstrucción incompleta; los duplicados idénticos se procesan una sola vez y no la marcan como incompleta.
 - Roles y sesiones de otra cuenta: solo inventario y escalamiento; las sesiones de esos roles y sus recursos se revocan en la cuenta propietaria.
 - Rol de servicio o rol gestionado por IAM Identity Center detectado entre los saltos: seguir 3.3; no se edita con `put-role-policy`.
 

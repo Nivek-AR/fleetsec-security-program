@@ -18,6 +18,13 @@ AssumeRole (no errorCode, with credentials.accessKeyId and assumedRoleUser.arn)
 propagates the chain and adds a role to the inventory. Failed AssumeRole calls from
 chain identities are recorded as attempts, not as issued sessions or roles to revoke.
 
+Event identity is the internal `eventID` field of the decoded `CloudTrailEvent` JSON.
+A missing internal eventID or a wrapper `EventId` that differs from it is recorded as
+a limitation and the record is excluded. Identical duplicates (same internal eventID
+and same content) are processed once without marking the reconstruction incomplete;
+same internal eventID with different content is an identity anomaly recorded as a
+limitation and every occurrence is excluded from propagation.
+
 The script reads only the fields it needs and never writes or prints session tokens or
 other secrets. It uses only the Python standard library.
 """
@@ -62,8 +69,12 @@ def limitation(region: str, event_id: str | None, reason: str) -> dict:
     return {"region": region, "event_id": event_id, "reason": reason}
 
 
-def load_region_events(region: str, path: Path, limitations: list[dict]) -> tuple[list[dict], bool]:
-    """Decode one lookup-events JSON file and return normalized AssumeRole records.
+def canonical_event_signature(decoded: dict) -> str:
+    return json.dumps(decoded, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def decode_region_events(region: str, path: Path, limitations: list[dict]) -> tuple[list[dict], bool]:
+    """Decode one lookup-events file into identity-checked CloudTrail events.
 
     The boolean is False when the file cannot be used as a CloudTrail lookup-events
     response (region gap), and True otherwise.
@@ -83,119 +94,143 @@ def load_region_events(region: str, path: Path, limitations: list[dict]) -> tupl
         limitations.append(limitation(region, None, "events file exceeds the supported event count"))
         return [], False
 
-    records: list[dict] = []
+    entries: list[dict] = []
     for wrapper in events:
-        event_id = wrapper.get("EventId") if isinstance(wrapper, dict) else None
-        if not isinstance(event_id, str):
-            event_id = None
+        wrapper_event_id = wrapper.get("EventId") if isinstance(wrapper, dict) else None
+        if not isinstance(wrapper_event_id, str) or not wrapper_event_id:
+            wrapper_event_id = None
         if not isinstance(wrapper, dict) or not isinstance(wrapper.get("CloudTrailEvent"), str):
-            limitations.append(limitation(region, event_id, "missing or non-string CloudTrailEvent"))
+            limitations.append(limitation(region, wrapper_event_id, "missing or non-string CloudTrailEvent"))
             continue
         try:
             decoded = json.loads(wrapper["CloudTrailEvent"])
         except json.JSONDecodeError:
-            limitations.append(limitation(region, event_id, "CloudTrailEvent is not valid JSON"))
+            limitations.append(limitation(region, wrapper_event_id, "CloudTrailEvent is not valid JSON"))
             continue
         if not isinstance(decoded, dict):
-            limitations.append(limitation(region, event_id, "CloudTrailEvent is not a JSON object"))
+            limitations.append(limitation(region, wrapper_event_id, "CloudTrailEvent is not a JSON object"))
             continue
 
-        event_source = decoded.get("eventSource")
-        event_name = decoded.get("eventName")
-        if not isinstance(event_source, str):
-            limitations.append(limitation(region, event_id, "missing eventSource"))
+        internal_event_id = decoded.get("eventID")
+        if not isinstance(internal_event_id, str) or not internal_event_id:
+            limitations.append(limitation(region, wrapper_event_id, "missing internal eventID"))
             continue
-        if not isinstance(event_name, str):
-            limitations.append(limitation(region, event_id, "missing eventName"))
-            continue
-        if event_source != "sts.amazonaws.com" or event_name != "AssumeRole":
-            continue
-
-        user_identity = decoded.get("userIdentity")
-        if not isinstance(user_identity, dict):
-            limitations.append(limitation(region, event_id, "missing userIdentity object"))
-            continue
-        user_arn = user_identity.get("arn")
-        user_access_key_id = user_identity.get("accessKeyId")
-        user_arn = user_arn if isinstance(user_arn, str) and user_arn else None
-        user_access_key_id = (
-            user_access_key_id
-            if isinstance(user_access_key_id, str) and user_access_key_id
-            else None
-        )
-        if not user_arn and not user_access_key_id:
-            limitations.append(limitation(region, event_id, "userIdentity without arn or accessKeyId"))
-            continue
-
-        request_parameters = decoded.get("requestParameters")
-        role_arn = (
-            request_parameters.get("roleArn")
-            if isinstance(request_parameters, dict)
-            else None
-        )
-        role_arn = role_arn if isinstance(role_arn, str) and role_arn else None
-
-        error_code = decoded.get("errorCode")
-        error_code = error_code if isinstance(error_code, str) and error_code else None
-
-        response_elements = decoded.get("responseElements")
-        credentials = response_elements.get("credentials") if isinstance(response_elements, dict) else None
-        issued_access_key_id = (
-            credentials.get("accessKeyId") if isinstance(credentials, dict) else None
-        )
-        issued_access_key_id = (
-            issued_access_key_id
-            if isinstance(issued_access_key_id, str) and issued_access_key_id
-            else None
-        )
-        assumed_role_user = (
-            response_elements.get("assumedRoleUser") if isinstance(response_elements, dict) else None
-        )
-        assumed_role_arn = (
-            assumed_role_user.get("arn") if isinstance(assumed_role_user, dict) else None
-        )
-        assumed_role_arn = (
-            assumed_role_arn
-            if isinstance(assumed_role_arn, str) and assumed_role_arn
-            else None
-        )
-
-        if error_code is None and (issued_access_key_id is None or assumed_role_arn is None):
+        wrapper_mismatch = wrapper_event_id != internal_event_id
+        if wrapper_mismatch:
             limitations.append(
                 limitation(
                     region,
-                    event_id,
-                    "successful AssumeRole missing credentials.accessKeyId or assumedRoleUser.arn",
+                    internal_event_id,
+                    (
+                        f"wrapper EventId {wrapper_event_id!r} differs from "
+                        f"internal eventID {internal_event_id!r}"
+                    ),
                 )
             )
-            continue
 
-        if role_arn is None:
-            limitations.append(limitation(region, event_id, "missing requestParameters.roleArn"))
-            if error_code is not None:
-                continue
-
-        event_time = decoded.get("eventTime")
-        event_time = event_time if isinstance(event_time, str) else None
-        decoded_event_id = decoded.get("eventID")
-        if not event_id and isinstance(decoded_event_id, str):
-            event_id = decoded_event_id
-
-        records.append(
+        entries.append(
             {
                 "region": region,
-                "event_id": event_id,
-                "event_time": event_time,
-                "user_arn": user_arn,
-                "user_access_key_id": user_access_key_id,
-                "role_arn": role_arn,
-                "assumed_role_arn": assumed_role_arn,
-                "issued_access_key_id": issued_access_key_id,
-                "error_code": error_code,
-                "successful": error_code is None,
+                "event_id": internal_event_id,
+                "decoded": decoded,
+                "signature": canonical_event_signature(decoded),
+                "invalid_wrapper": wrapper_mismatch,
             }
         )
-    return records, True
+    return entries, True
+
+
+def normalize_assume_role(entry: dict, limitations: list[dict]) -> dict | None:
+    region = entry["region"]
+    event_id = entry["event_id"]
+    decoded = entry["decoded"]
+
+    event_source = decoded.get("eventSource")
+    event_name = decoded.get("eventName")
+    if not isinstance(event_source, str):
+        limitations.append(limitation(region, event_id, "missing eventSource"))
+        return None
+    if not isinstance(event_name, str):
+        limitations.append(limitation(region, event_id, "missing eventName"))
+        return None
+    if event_source != "sts.amazonaws.com" or event_name != "AssumeRole":
+        return None
+
+    user_identity = decoded.get("userIdentity")
+    if not isinstance(user_identity, dict):
+        limitations.append(limitation(region, event_id, "missing userIdentity object"))
+        return None
+    user_arn = user_identity.get("arn")
+    user_access_key_id = user_identity.get("accessKeyId")
+    user_arn = user_arn if isinstance(user_arn, str) and user_arn else None
+    user_access_key_id = (
+        user_access_key_id
+        if isinstance(user_access_key_id, str) and user_access_key_id
+        else None
+    )
+    if not user_arn and not user_access_key_id:
+        limitations.append(limitation(region, event_id, "userIdentity without arn or accessKeyId"))
+        return None
+
+    request_parameters = decoded.get("requestParameters")
+    role_arn = (
+        request_parameters.get("roleArn") if isinstance(request_parameters, dict) else None
+    )
+    role_arn = role_arn if isinstance(role_arn, str) and role_arn else None
+
+    error_code = decoded.get("errorCode")
+    error_code = error_code if isinstance(error_code, str) and error_code else None
+
+    response_elements = decoded.get("responseElements")
+    credentials = response_elements.get("credentials") if isinstance(response_elements, dict) else None
+    issued_access_key_id = (
+        credentials.get("accessKeyId") if isinstance(credentials, dict) else None
+    )
+    issued_access_key_id = (
+        issued_access_key_id
+        if isinstance(issued_access_key_id, str) and issued_access_key_id
+        else None
+    )
+    assumed_role_user = (
+        response_elements.get("assumedRoleUser") if isinstance(response_elements, dict) else None
+    )
+    assumed_role_arn = (
+        assumed_role_user.get("arn") if isinstance(assumed_role_user, dict) else None
+    )
+    assumed_role_arn = (
+        assumed_role_arn if isinstance(assumed_role_arn, str) and assumed_role_arn else None
+    )
+
+    if error_code is None and (issued_access_key_id is None or assumed_role_arn is None):
+        limitations.append(
+            limitation(
+                region,
+                event_id,
+                "successful AssumeRole missing credentials.accessKeyId or assumedRoleUser.arn",
+            )
+        )
+        return None
+
+    if role_arn is None:
+        limitations.append(limitation(region, event_id, "missing requestParameters.roleArn"))
+        if error_code is not None:
+            return None
+
+    event_time = decoded.get("eventTime")
+    event_time = event_time if isinstance(event_time, str) else None
+
+    return {
+        "region": region,
+        "event_id": event_id,
+        "event_time": event_time,
+        "user_arn": user_arn,
+        "user_access_key_id": user_access_key_id,
+        "role_arn": role_arn,
+        "assumed_role_arn": assumed_role_arn,
+        "issued_access_key_id": issued_access_key_id,
+        "error_code": error_code,
+        "successful": error_code is None,
+    }
 
 
 def analyze(
@@ -209,17 +244,48 @@ def analyze(
         raise ValueError("at least one non-empty --seed-arn is required")
 
     limitations: list[dict] = []
-    records: list[dict] = []
+    entries: list[dict] = []
     processed_regions: list[str] = []
     region_failed: set[str] = {region for region in failed_regions if region}
 
     for region, path in event_sources:
-        records_for_region, usable = load_region_events(region, path, limitations)
+        region_entries, usable = decode_region_events(region, path, limitations)
         if usable:
             processed_regions.append(region)
-            records.extend(records_for_region)
+            entries.extend(region_entries)
         else:
             region_failed.add(region)
+
+    entries_by_event_id: dict[str, list[dict]] = {}
+    for entry in entries:
+        entries_by_event_id.setdefault(entry["event_id"], []).append(entry)
+
+    resolved_entries: list[dict] = []
+    for event_id in sorted(entries_by_event_id):
+        occurrences = entries_by_event_id[event_id]
+        if len({occurrence["signature"] for occurrence in occurrences}) > 1:
+            conflict_regions = sorted({occurrence["region"] for occurrence in occurrences})
+            limitations.append(
+                limitation(
+                    ",".join(conflict_regions),
+                    event_id,
+                    (
+                        f"identity anomaly: same internal eventID {event_id!r} "
+                        "with different content; all occurrences excluded"
+                    ),
+                )
+            )
+            continue
+        valid_occurrences = [item for item in occurrences if not item["invalid_wrapper"]]
+        if not valid_occurrences:
+            continue
+        resolved_entries.append(min(valid_occurrences, key=lambda item: item["region"]))
+
+    records: list[dict] = []
+    for entry in sorted(resolved_entries, key=lambda item: (item["region"], item["event_id"])):
+        record = normalize_assume_role(entry, limitations)
+        if record is not None:
+            records.append(record)
 
     seed_accounts = {account for arn in seed_set if (account := account_of(arn))}
     expected = {region for region in expected_regions if region}
