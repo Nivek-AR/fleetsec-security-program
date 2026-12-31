@@ -1,28 +1,29 @@
-# Local verification — PR #49 correction round
-# date_utc: 2026-12-31T02:16:31Z
-# tested_commit: 3c7f4dcbfd08165008faa44946ca4ffe30f31201
+# Local verification — PR #49 correction round 2
+# date_utc: 2026-12-31T04:01:31Z
+# tested_commit: 163475dce913643ecaa2b645a93a16ede960cfcc
 # exit_code: 0
 
-== git diff --check (origin/main...HEAD) ==
-exit=0 (no output)
+== git diff --check ==
+exit=0 (no whitespace errors in tracked/committed diff)
 
 == protected paths unchanged (README.md, modules, infra, workflows, watchdog) ==
 count=0
 
 == .NET tests ==
 command: dotnet test tests/FleetSec.Api.Secure.Tests/FleetSec.Api.Secure.Tests.csproj --no-restore -v q --nologo
-result: Correctas! - Con error: 0, Superado: 234, Omitido: 0, Total: 234 (net10.0)
+result: Correctas! - Con error: 0, Superado: 244, Omitido: 0, Total: 244 (net10.0)
 exit=0
+focused logging/SQLi: dotnet test --filter "FullyQualifiedName~PiiJsonLoggingTests|FullyQualifiedName~PiiLoggingTests|FullyQualifiedName~SqlInjectionTelemetryTests" -> 45/45
 
 == Python unittest discover (CI suite) ==
-command: python -m unittest discover -s .github/security/tests -p 'test_*.py'
-result: Ran 355 tests ... OK
+command: python -m unittest discover -s .github/security/tests -p 'test_*.py' -q
+result: Ran 362 tests ... OK
 exit=0
-new tests: test_role_chain_reconstruction.py (9 tests) plus existing sigma/pipeline/security policy suite
+role chain: test_role_chain_reconstruction.py 16/16 (7 new S9 cases for eventID identity, duplicates, mismatches, conflicts and missing internal eventID)
 
 == compose fleetsec health ==
-GET http://127.0.0.1:18002/api/v1/health/ready -> 200
-fleetsec-secure healthy; fleetsec-secrets-broker and sims-secure restarted after their in-memory broker server certificate expired (1-day validity); only fleetsec project services touched
+GET http://127.0.0.1:18002/api/v1/health/ready -> 200 {"status":"ready","ready":true,"service":"FleetSec.Api.Secure","version":"1.0.0"}
+fleetsec-secure rebuilt/recreated and healthy; only fleetsec project services touched while regenerating rule 3 runtime evidence
 
 == sigma check (see sigma-check.txt) ==
 command: clean ~/.cache/pysigma/mitre_attack cache directory (outside repo) then local/ir/venv-sigma/Scripts/sigma.exe check detections/sigma --fail-on-error
@@ -31,16 +32,21 @@ result: 0 errors, 0 condition errors, 0 issues
 exit=0
 
 == rule 3 runtime telemetry (see rule3-telemetry.txt) ==
-compose secure built and restarted; JSON lines include populated sanitized State with Indicator, RouteTemplate, ParameterName; payload and concrete route id absent
+command: docker compose build secure && docker compose up -d --no-deps --force-recreate secure; curl requests against 127.0.0.1:18002
+result: 4 events with populated sanitized State (Indicator, RouteTemplate, ParameterName, {OriginalFormat}); payload and concrete route id absent; response body/status unchanged; Sigma rule 3 keywords remain present
 
 == AWS CLI v2 static validation (see aws-cli-validation.txt) ==
 commands validated: 40 (39 service commands + 1 high-level s3 cp), 0 failures, no AWS API calls
-new/updated commands validated: iam get-user, ec2 describe-regions, s3api get-object (help + botocore; streaming output has no skeleton), s3api list-object-versions markers (skeleton + botocore)
+changed invocation validated: aws s3api list-object-versions (conditional --prefix for non-empty prefix; authorized full-bucket inventory omits --prefix); no new AWS CLI commands
+
+== playbook shell validation ==
+all 34 bash blocks: bash -n passed, 0 failures
+S3 URI selection tested with mocks: s3://bucket exits nonzero; s3://bucket/ requires ALLOW_FULL_BUCKET_INVENTORY=yes + FULL_BUCKET_INVENTORY_AUTHORIZATION_REF non-empty + responsible and records authorization; prefix/object URIs select expected mode
 
 == internal reference cleanup (see reference-cleanup-check.txt) ==
 development-instruction reference grep: no matches, exit=1 (expected)
 old internal path grep on docs/: no matches, exit=1 (expected)
 
 == GitHub CI for tested code ==
-Security Scan run 52880724216 success 13/13 jobs
-Security Policy Publisher run 52881533748 success; security-policy status 62915704261 success
+Security Scan run 52892652312 success 13/13 jobs (https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52892652312)
+Security Policy Publisher run 52893487918 success (https://github.com/Nivek-AR/fleetsec-security-program/actions/runs/52893487918); security-policy status 62919668200 success (2026-12-31T03:24:17Z)
