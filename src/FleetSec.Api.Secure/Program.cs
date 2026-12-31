@@ -7,6 +7,7 @@ using System.Xml;
 using FleetSec.Api.Secure;
 using FleetSec.Api.Secure.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Data.Sqlite;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
@@ -599,7 +600,17 @@ app.MapPost("/api/v1/users", async (HttpContext ctx, ILogger<Program> log) =>
     }
 
     const string role = "driver";
-    var id = Db.InsertUser(username, PasswordHasher.Hash(password), role, displayName ?? username);
+    int id;
+    try
+    {
+        id = Db.InsertUser(username, PasswordHasher.Hash(password), role, displayName ?? username);
+    }
+    catch (SqliteException ex) when (SqliteErrors.IsUniqueConstraintViolation(ex))
+    {
+        log.LogInformation("users.create conflict");
+        return Results.Json(new { error = "username_taken" }, statusCode: StatusCodes.Status409Conflict);
+    }
+
     log.LogInformation("users.create id={Id} role={Role}", id, role);
     return Results.Json(new { id, username, role }, statusCode: StatusCodes.Status201Created);
 }).RequireAuthorization();
