@@ -1470,8 +1470,3 @@ cumplidas:
   costo y activación.
 - DNS Firewall: no se hizo porque la ficha no lo pide; la exfiltración por DNS del escenario 04 se
   detecta con GuardDuty (`Trojan:EC2/DNSDataExfiltration`).
-
-### Pendiente aparte
-
-- `POST /api/v1/users` con usuario duplicado devuelve `500` (corregir en otro cambio, fuera de este
-  PR).
