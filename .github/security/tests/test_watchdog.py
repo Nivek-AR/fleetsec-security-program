@@ -526,6 +526,7 @@ class WatchdogApiBudgetTests(WatchdogTestCase):
         )
         hourly_limit = max(1, int(cfg["api_hourly_limit"]))
         reserve = max(0, int(cfg["api_reserve_requests"]))
+        worst_peak = max(max_single, peak_chain_tail, peak_initial)
         expected = {
             "transport_attempts": transport,
             "artifact_http_requests": artifact_http,
@@ -544,13 +545,14 @@ class WatchdogApiBudgetTests(WatchdogTestCase):
             "next_chunk_start": next_chunk_start_http,
             "peak_chain_tail": peak_chain_tail,
             "peak_initial": peak_initial,
+            "worst_peak": worst_peak,
             "max_single": max_single,
             "full_chain_calls": full_chain_http,
             "chain_hours": chain_hours,
             "hourly_limit": hourly_limit,
             "reserve_requests": reserve,
             "margin_single_operation": hourly_limit - max_single,
-            "available_for_other_workflows": hourly_limit - max_single - reserve,
+            "available_for_other_workflows": hourly_limit - worst_peak - reserve,
         }
         for field, value in expected.items():
             self.assertEqual(budget[field], value, field)
@@ -572,13 +574,18 @@ class WatchdogApiBudgetTests(WatchdogTestCase):
         self.assertEqual(budget["next_chunk_start"], 303)
         self.assertEqual(budget["peak_chain_tail"], 753)
         self.assertEqual(budget["peak_initial"], 799)
+        self.assertEqual(budget["worst_peak"], 799)
         self.assertEqual(budget["max_single"], 531)
         self.assertEqual(budget["full_chain_calls"], 4350)
         self.assertAlmostEqual(budget["chain_hours"], 27.5)
         self.assertEqual(budget["hourly_limit"], 1000)
         self.assertEqual(budget["reserve_requests"], 200)
         self.assertEqual(budget["margin_single_operation"], 469)
-        self.assertEqual(budget["available_for_other_workflows"], 269)
+        self.assertEqual(budget["available_for_other_workflows"], 1)
+        self.assertEqual(
+            budget["available_for_other_workflows"],
+            budget["hourly_limit"] - budget["worst_peak"] - budget["reserve_requests"],
+        )
 
         available = budget["hourly_limit"] - budget["reserve_requests"]
         for key in ("max_single", "peak_chain_tail", "peak_initial"):
@@ -611,6 +618,23 @@ class WatchdogApiBudgetTests(WatchdogTestCase):
                     ),
                     available,
                 )
+
+    def test_available_for_other_workflows_uses_worst_peak_not_max_single(self) -> None:
+        budget = publish_policy.watchdog_api_budget(self.policy)
+        self.assertEqual(
+            budget["worst_peak"],
+            max(budget["max_single"], budget["peak_chain_tail"], budget["peak_initial"]),
+        )
+        self.assertEqual(budget["worst_peak"], 799)
+        self.assertEqual(budget["available_for_other_workflows"], 1)
+        self.assertEqual(
+            budget["available_for_other_workflows"],
+            budget["hourly_limit"] - budget["worst_peak"] - budget["reserve_requests"],
+        )
+        self.assertNotEqual(
+            budget["available_for_other_workflows"],
+            budget["hourly_limit"] - budget["max_single"] - budget["reserve_requests"],
+        )
 
     def test_new_required_job_exceeds_budget_until_reviewed(self) -> None:
         budget = publish_policy.watchdog_api_budget(self.policy)

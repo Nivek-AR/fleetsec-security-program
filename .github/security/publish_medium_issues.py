@@ -47,8 +47,10 @@ def ensure_label(client: GitHubClient, name: str, color: str, description: str) 
 
 
 def list_labeled_issues(client: GitHubClient, label: str) -> list[dict]:
+    """List every labeled non-PR issue by reading pages until the last short page."""
     issues: list[dict] = []
-    for page in range(1, 21):
+    page = 1
+    while True:
         batch = client.request(
             "GET",
             f"/repos/{client.repo}/issues?state=all&labels={urllib.parse.quote(label, safe='')}&per_page=100&page={page}",
@@ -60,6 +62,7 @@ def list_labeled_issues(client: GitHubClient, label: str) -> list[dict]:
                 issues.append(item)
         if len(batch) < 100:
             break
+        page += 1
     return issues
 
 

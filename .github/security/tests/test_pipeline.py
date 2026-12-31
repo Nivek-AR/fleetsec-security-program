@@ -213,6 +213,51 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(blocking, ["zap:40018:GET:/api/v1/vehicles"])
         self.assertEqual(errors, [])
 
+    def test_duplicate_finding_ids_fail_closed_in_recompute_and_trusted_validation(self) -> None:
+        first = common.make_finding(
+            scanner="zap",
+            rule="10038:Medium finding",
+            severity="LOW",
+            path="GET /api/v1/drivers/1",
+            message="first duplicate",
+        )
+        second = common.make_finding(
+            scanner="zap",
+            rule="10038:Medium finding",
+            severity="HIGH",
+            path="GET /api/v1/drivers/1",
+            message="second duplicate would block",
+        )
+        self.assertEqual(first["id"], second["id"])
+        report = common.make_report(
+            tool="zap",
+            tool_version="ZAP-2.17.1",
+            commit="d" * 40,
+            findings=[first, second],
+            blocking=[],
+            complete=True,
+            metadata={
+                "coverage": {
+                    "protected_total": 9,
+                    "coverage_ratio": 1.0,
+                    "meets_threshold": True,
+                }
+            },
+        )
+        with self.assertRaisesRegex(common.PipelineError, "duplicate finding id"):
+            evaluate_core.recompute_blocking("zap", report, self.policy)
+        with self.assertRaisesRegex(common.PipelineError, "duplicate finding id"):
+            evaluate_core.validate_trusted_report(
+                {"tool": "zap"}, report, "d" * 40, self.policy, security_dir=SECURITY_DIR
+            )
+
+    def test_trusted_workflow_events_exclude_manual_security_scan_dispatch(self) -> None:
+        self.assertEqual(
+            self.policy["trusted_workflow"]["allowed_events"],
+            ["pull_request", "push", "schedule"],
+        )
+        self.assertNotIn("workflow_dispatch", self.policy["trusted_workflow"]["allowed_events"])
+
     def _zap_message(self, method: str, path: str, status: int, token: str = "Tok3n") -> dict:
         return {
             "requestHeader": f"{method} http://secure:8080{path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\n",

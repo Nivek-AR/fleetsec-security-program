@@ -445,7 +445,6 @@ def main() -> int:
         if not protected:
             raise PipelineError("no protected OpenAPI operations classified")
 
-        build_env = dict(os.environ)
         for kind, dockerfile in (
             ("secure", "docker/Dockerfile.secure"),
             ("init", "docker/Dockerfile.dynamo-init"),
@@ -768,11 +767,6 @@ def main() -> int:
             for line in detail.splitlines()[-120:]:
                 print("zap-log:", __import__("common").sanitize_text(line, 400), flush=True)
             raise PipelineError("ZAP runPlan failed")
-        plan_response = None
-        try:
-            plan_response = json.loads(plan_proc.stdout) if plan_proc.stdout.strip() else None
-        except Exception:  # noqa: BLE001
-            plan_response = None
         deadline = time.time() + 380
         while time.time() < deadline:
             if raw_report_path.is_file() and raw_report_path.stat().st_size > 0:

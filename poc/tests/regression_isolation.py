@@ -161,17 +161,6 @@ def main() -> int:
 
     # ------------------------------------------------------------------ 1. Docker topology
     networks = inspect_networks()
-    zone_map = {
-        "fleetsec-vulnerable": "vuln",
-        "fleetsec-sims-vulnerable": "vuln",
-        "fleetsec-secure": "secure",
-        "fleetsec-secrets-broker": "secure",
-        "fleetsec-sims-secure": "secure",
-        "fleetsec-dynamodb-local": "secure",
-        "fleetsec-dynamodb-init": "secure",
-        "fleetsec-vulnerable-edge-proxy": "vuln-edge",
-        "fleetsec-secure-edge-proxy": "secure-edge",
-    }
     record(
         "vulnerable workload containers join only internal zone + ingress networks (never an edge network)",
         all(

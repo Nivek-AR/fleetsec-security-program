@@ -547,7 +547,7 @@ def validate_exception(
                 user = client.request("GET", f"/users/{urllib.parse.quote(login)}")
                 if not isinstance(user, dict) or int(user.get("id") or 0) != expected_id or str(user.get("login") or "").lower() != login.lower():
                     errors.append(f"break-glass approver identity mismatch for {login}")
-            except Exception as exc:  # noqa: BLE001
+            except Exception:  # noqa: BLE001
                 errors.append(f"break-glass approver {login} unverifiable")
                 continue
             if author_id == expected_id:
@@ -558,7 +558,7 @@ def validate_exception(
                 role = str((perm or {}).get("role_name") or "")
                 if permission not in ("admin", "maintain", "write") and role not in ("admin", "maintain", "write"):
                     errors.append(f"break-glass approver {login} lacks write access")
-            except Exception as exc:  # noqa: BLE001
+            except Exception:  # noqa: BLE001
                 errors.append(f"break-glass collaborator permission unverifiable for {login}")
                 continue
             for path in changed_paths:
@@ -944,6 +944,7 @@ def watchdog_api_budget(policy: dict) -> dict:
     )
     hourly_limit = max(1, int(cfg.get("api_hourly_limit", 1000)))
     reserve = max(0, int(cfg.get("api_reserve_requests", 200)))
+    worst_peak = max(max_single, peak_chain_tail, peak_initial)
     return {
         "transport_attempts": transport,
         "artifact_http_requests": artifact_http,
@@ -962,13 +963,14 @@ def watchdog_api_budget(policy: dict) -> dict:
         "next_chunk_start": next_chunk_start_http,
         "peak_chain_tail": peak_chain_tail,
         "peak_initial": peak_initial,
+        "worst_peak": worst_peak,
         "max_single": max_single,
         "full_chain_calls": full_chain_http,
         "chain_hours": chain_hours,
         "hourly_limit": hourly_limit,
         "reserve_requests": reserve,
         "margin_single_operation": hourly_limit - max_single,
-        "available_for_other_workflows": hourly_limit - max_single - reserve,
+        "available_for_other_workflows": hourly_limit - worst_peak - reserve,
     }
 
 

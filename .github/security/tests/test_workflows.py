@@ -82,6 +82,18 @@ class SecurityPolicyWorkflowTests(unittest.TestCase):
         self.assertEqual(concurrency.get("queue"), "max")
         self.assertIs(concurrency.get("cancel-in-progress"), False)
 
+    def test_manual_security_scan_dispatch_is_not_a_trusted_event_but_publisher_manual_reevaluation_remains(self):
+        policy = json.loads((SECURITY_DIR / "policy.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            policy["trusted_workflow"]["allowed_events"],
+            ["pull_request", "push", "schedule"],
+        )
+        scan = load_workflow("security-scan.yml")
+        self.assertIn("workflow_dispatch", triggers(scan))
+        publisher_triggers = triggers(self.workflow)
+        self.assertIn("workflow_dispatch", publisher_triggers)
+        self.assertIn("pr_number", publisher_triggers["workflow_dispatch"]["inputs"])
+
 
 class BreakGlassWatchdogWorkflowTests(unittest.TestCase):
     def setUp(self):
@@ -362,8 +374,29 @@ class ArtifactAndCacheContractTests(unittest.TestCase):
                 with_ = save["with"]
                 path = with_["path"]
                 restore_id = restore_by_path[path]["id"]
+                self.assertEqual(with_["key"], restore_by_path[path]["with"]["key"], job_name)
                 self.assertIn(f"steps.{restore_id}.outputs.cache-hit", save.get("if", ""), job_name)
                 self.assertTrue(with_["key"].startswith(expected_prefixes[path]), job_name)
+
+    def test_build_and_test_pip_cache_uses_exact_versioned_key_for_restore_and_save(self):
+        steps = self.workflow["jobs"]["build-and-test"]["steps"]
+        restore = next(
+            step
+            for step in steps
+            if step.get("id") == "pip-cache"
+            and str(step.get("uses") or "").startswith("actions/cache/restore@")
+        )
+        save = next(
+            step
+            for step in steps
+            if str(step.get("uses") or "").startswith("actions/cache/save@")
+            and (step.get("with") or {}).get("path") == "~/.cache/pip"
+        )
+        expected_key = "pip-${{ runner.os }}-3.12-pyyaml-6.0.3-ruff-0.17.8"
+        self.assertEqual(restore["with"]["key"], expected_key)
+        self.assertEqual(save["with"]["key"], expected_key)
+        self.assertNotIn("restore-keys", restore["with"])
+        self.assertIn("steps.pip-cache.outputs.cache-hit != 'true'", save.get("if", ""))
 
 
 class TerraformJobContractTests(unittest.TestCase):

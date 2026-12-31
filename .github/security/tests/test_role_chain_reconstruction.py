@@ -91,7 +91,7 @@ class RoleChainReconstructionTests(unittest.TestCase):
         chain_c = "arn:aws:iam::999988887777:role/OtherAccountAdmin"
         self.assertIn(SEED_ARN, result["principal_arns"])
         self.assertIn(chain_a, result["principal_arns"])
-        self.assertIn("arn:aws:sts::111122223333:assumed-role/ChainRoleB/session-b", result["principal_arns"])
+        self.assertIn(chain_b, result["principal_arns"])
         self.assertIn("arn:aws:sts::111122223333:assumed-role/ChainRoleC/session-c", result["principal_arns"])
         self.assertIn(
             "arn:aws:sts::111122223333:assumed-role/ConsoleSwitchRole/console-session",

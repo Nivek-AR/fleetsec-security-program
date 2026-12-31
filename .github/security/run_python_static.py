@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, atomic_write_json, load_policy, make_finding, make_report, normalize_path  # noqa: E402
 
 TARGET_DIRS = (".github/security", "scripts", "poc")
-RUFF_RULES = "F401,F821,F822,F823"
+RUFF_RULES = "F401,F821,F822,F823,F841"
 
 
 def _python_files(repo: Path, relative_dir: str) -> list[Path]:

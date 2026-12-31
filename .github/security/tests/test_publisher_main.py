@@ -298,11 +298,23 @@ class PublishPolicyMainTests(PublisherMainCase):
         self.assertEqual(result["results"][0]["state"], "failure")
         self.assertIn("require break-glass", self.api.statuses[-1]["description"])
 
-    def test_workflow_run_unsupported_source_event_and_event_name(self):
+    def test_workflow_run_manual_security_scan_dispatch_is_untrusted_and_not_published(self):
         self.api.register_scan_run(1008, HEAD, event="workflow_dispatch", head_branch="main")
         rc, out, err, result = self.call_main(publish_policy, "workflow_run", {"workflow_run": {"id": 1008}})
         self.assertEqual(rc, 1)
-        self.assertIn("unsupported workflow_run event", result["errors"][0])
+        self.assertIn("untrusted workflow event", result["errors"][0])
+        self.assertEqual(self.api.statuses, [])
+        permissive = json.loads(json.dumps(self.policy))
+        permissive["trusted_workflow"]["allowed_events"].append("workflow_dispatch")
+        plan = publish_policy.build_plan(
+            self.api,
+            permissive,
+            "workflow_run",
+            {"workflow_run": {"id": 1008}},
+            common.iso_now(),
+            security_dir=SECURITY_DIR,
+        )
+        self.assertTrue(any("unsupported workflow_run event" in item for item in plan["errors"]))
         rc, out, err, result = self.call_main(publish_policy, "push", {})
         self.assertEqual(rc, 1)
         self.assertIn("unsupported event: push", result["errors"][0])
@@ -353,6 +365,7 @@ class PublishPolicyMainTests(PublisherMainCase):
         )
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(result["results"][0]["publish"], "published")
+        self.assertEqual(self.api.statuses[-1]["state"], "success")
         self.assertEqual(result["watchdog_dispatches"], [])
         rc, out, err, result = self.call_main(publish_policy, "workflow_dispatch", {"inputs": {}})
         self.assertEqual(rc, 0, out + err)
@@ -1365,7 +1378,7 @@ class PublishMediumMainTests(PublisherMainCase):
         self.assertIn("medium publisher failed", err)
         self.assertEqual(self.api.issues, {})
 
-    def test_unsupported_event_and_source_event_skip(self):
+    def test_unsupported_event_and_untrusted_manual_scan_do_not_publish(self):
         rc, out, err, _ = self.call_main(
             publish_medium_issues, "pull_request_review", {"pull_request": {"number": 17}}
         )
@@ -1373,8 +1386,9 @@ class PublishMediumMainTests(PublisherMainCase):
         self.assertIn("only runs on workflow_run or schedule", out)
         self.api.register_scan_run(2000, HEAD, event="workflow_dispatch", head_branch="main")
         rc, out, err, _ = self.call_main(publish_medium_issues, "workflow_run", {"workflow_run": {"id": 2000}})
-        self.assertEqual(rc, 0, out + err)
-        self.assertIn("unsupported_source_event_skipped", out)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("untrusted workflow event", err)
+        self.assertNotIn("unsupported_source_event_skipped", out)
         self.assertEqual(self.api.issues, {})
 
 
@@ -1468,7 +1482,7 @@ class PublishCriticalMainTests(PublisherMainCase):
         self.assertIn("critical publisher failed", err)
         self.assertEqual(self.api.issues, {})
 
-    def test_unsupported_event_and_source_event_skip(self):
+    def test_unsupported_event_and_untrusted_manual_scan_do_not_publish(self):
         rc, out, err, _ = self.call_main(
             publish_critical_issues, "pull_request_review", {"pull_request": {"number": 17}}
         )
@@ -1476,8 +1490,9 @@ class PublishCriticalMainTests(PublisherMainCase):
         self.assertIn("only runs on workflow_run or schedule", out)
         self.api.register_scan_run(3000, HEAD, event="workflow_dispatch", head_branch="main")
         rc, out, err, _ = self.call_main(publish_critical_issues, "workflow_run", {"workflow_run": {"id": 3000}})
-        self.assertEqual(rc, 0, out + err)
-        self.assertIn("unsupported_source_event_skipped", out)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("untrusted workflow event", err)
+        self.assertNotIn("unsupported_source_event_skipped", out)
         self.assertEqual(self.api.issues, {})
 
 

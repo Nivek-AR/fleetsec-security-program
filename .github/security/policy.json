@@ -7,8 +7,7 @@
     "allowed_events": [
       "pull_request",
       "push",
-      "schedule",
-      "workflow_dispatch"
+      "schedule"
     ],
     "publisher_workflow": ".github/workflows/security-policy.yml"
   },

@@ -80,14 +80,17 @@ class FakeIssueClient:
             return payload
         if method == "GET" and p == f"/repos/{self.repo}/issues":
             label = (q.get("labels") or [""])[0]
+            per_page = max(1, int((q.get("per_page") or ["100"])[0]))
+            page = max(1, int((q.get("page") or ["1"])[0]))
             with self.store.lock:
                 items = []
-                for issue in self.store.issues.values():
+                for issue in sorted(self.store.issues.values(), key=lambda item: int(item["number"])):
                     names = [str(x.get("name")) for x in issue.get("labels", [])]
                     if label in names and not issue.get("pull_request"):
                         items.append(copy.deepcopy(issue))
+            start = (page - 1) * per_page
             time.sleep(0.005)
-            return items
+            return items[start : start + per_page]
         if method == "POST" and p == f"/repos/{self.repo}/issues":
             issue = self.store.add_issue(payload["title"], payload["body"], payload.get("labels", []))
             time.sleep(0.005)
@@ -329,12 +332,95 @@ class RecurrentIssueTests(unittest.TestCase):
             self.medium(run_id=2)
         self.assertEqual(self.store.issues[number]["state"], "closed")
 
+    def test_medium_paginates_beyond_2000_issues_and_updates_matching_issue_on_last_page(self):
+        for index in range(2050):
+            self.store.add_issue(
+                f"[SECURITY][MEDIUM] decoy {index}",
+                f"decoy body {index}",
+                ["security/medium"],
+            )
+        target = self.store.add_issue(
+            "[SECURITY][MEDIUM] old title",
+            "<!-- fleetsec-security:medium:zap:10038:GET:/api/v1/drivers/1 -->\nold body",
+            ["security/medium"],
+        )
+        all_issues = publish_medium_issues.list_labeled_issues(self.client, "security/medium")
+        self.assertEqual(len(all_issues), 2051)
+        self.assertIn(target["number"], [issue["number"] for issue in all_issues])
+        results = self.medium(run_id=77)
+        self.assertEqual(results[0]["action"], "updated")
+        self.assertEqual(results[0]["number"], target["number"])
+        self.assertEqual(len(self.store.issues), 2051)
+        self.assertIn("runs/77", self.store.issues[target["number"]]["body"])
+        self.assertEqual(self.store.comments[target["number"]], [])
+
+    def test_critical_paginates_beyond_2000_issues_and_updates_matching_issue_on_last_page(self):
+        for index in range(2050):
+            self.store.add_issue(
+                f"[SECURITY][CRITICAL] decoy {index}",
+                f"decoy body {index}",
+                ["security/critical"],
+            )
+        target = self.store.add_issue(
+            "[SECURITY][CRITICAL] old title",
+            "<!-- fleetsec-security:critical:pr-42 -->\nold body",
+            ["security/critical"],
+        )
+        result = self.critical(run_id=88)
+        self.assertEqual(result["action"], "updated")
+        self.assertEqual(result["number"], target["number"])
+        self.assertEqual(len(self.store.issues), 2051)
+        self.assertIn("runs/88", self.store.issues[target["number"]]["body"])
+        self.assertEqual(self.store.comments[target["number"]], [])
+
     def test_stale_head_blocks_publication(self):
         with self.store.lock:
             self.store.pulls[42]["head"]["sha"] = NEW_SHA
         with self.assertRaises(publish_policy.StaleRunError):
             self.medium()
         self.assertEqual(self.store.issues, {})
+
+
+class TrustedWorkflowEventTests(unittest.TestCase):
+    def setUp(self):
+        self.policy = common.load_policy(SECURITY_DIR)
+
+    def test_manual_security_scan_dispatch_is_untrusted_and_not_processed(self):
+        run = {
+            "id": 42,
+            "name": "Security Scan",
+            "path": ".github/workflows/security-scan.yml",
+            "repository": {"full_name": REPO},
+            "event": "workflow_dispatch",
+            "status": "completed",
+            "head_sha": HEAD_SHA,
+        }
+
+        class RunClient:
+            repo = REPO
+
+            def __init__(self):
+                self.calls = []
+
+            def request(self, method, path, payload=None, expected=(200,)):
+                self.calls.append((method, path))
+                if method == "GET" and path == f"/repos/{REPO}/actions/runs/42":
+                    return copy.deepcopy(run)
+                raise AssertionError(f"unexpected request {method} {path}")
+
+        client = RunClient()
+        with self.assertRaisesRegex(common.PipelineError, "untrusted workflow event"):
+            publish_policy.verify_run(client, self.policy, 42)
+        self.assertEqual(client.calls, [("GET", f"/repos/{REPO}/actions/runs/42")])
+        for processor in (
+            publish_medium_issues.process_medium_run,
+            publish_critical_issues.process_critical_run,
+        ):
+            proc_client = RunClient()
+            with self.assertRaisesRegex(common.PipelineError, "untrusted workflow event"):
+                processor(proc_client, self.policy, 42, SECURITY_DIR)
+            self.assertEqual(proc_client.calls, [("GET", f"/repos/{REPO}/actions/runs/42")])
+        self.assertNotIn("workflow_dispatch", self.policy["trusted_workflow"]["allowed_events"])
 
 
 if __name__ == "__main__":
